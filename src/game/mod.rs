@@ -7,6 +7,7 @@ pub mod combat;
 pub mod enemies;
 pub mod headless;
 pub mod items;
+pub mod loot;
 pub mod magic;
 pub mod player;
 pub mod save;

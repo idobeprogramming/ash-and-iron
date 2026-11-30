@@ -4,7 +4,8 @@
 
 use crate::engine::input::{BufferedAction, FrameInput, InputManager, RumbleKind};
 use crate::engine::mesh::{
-    build_boss_mesh, build_enemy_mesh, build_player_mesh, build_slash_ribbon, build_wall_block,
+    build_boss_mesh, build_enemy_mesh, build_loot_drop_orb, build_player_mesh, build_slash_ribbon,
+    build_wall_block,
 };
 use crate::engine::particles3d::ParticleSystem3D;
 use crate::engine::raytracer::{
@@ -30,14 +31,15 @@ use crate::game::items::{
     FLASHBANG_THROW_SPEED, PITCH_FIREBOMB_THROW_SPEED, THROWING_DAGGER_DAMAGE,
     THROWING_DAGGER_POISE_DAMAGE, THROWING_DAGGER_SPEED,
 };
+use crate::game::loot::{roll_enemy_loot_drop, LootReward, WorldDrop};
 use crate::game::player::{AttackKind, Player, PlayerAction};
 use crate::game::save::{
     default_save_path, delete_profile_at, list_profile_summaries, load_or_default_at_path,
     profile_save_path, profiles_dir, save_to_path, BloodstainData, ProfileSummary, SaveData,
-    SaveLoadStatus, BOSS_COUNT, DESTROYABLE_WALL_COUNT, INVADER_COUNT, MAX_PROFILES,
+    SaveLoadStatus, BOSS_COUNT, CHEST_COUNT, DESTROYABLE_WALL_COUNT, INVADER_COUNT, MAX_PROFILES,
     SHORTCUT_COUNT, TOMB_COUNT,
 };
-use crate::game::weapons::{DamageType, ElementKind};
+use crate::game::weapons::{DamageType, ElementKind, SmithingMaterial};
 use crate::game::world3d::{
     InteractableKind, InteractablePrompt, PickupReward, TrapKind, World3D, ZoneId,
 };
@@ -131,6 +133,9 @@ pub struct GameState {
     pub defeated_bosses: [bool; BOSS_COUNT],
     pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
     pub defeated_invaders: [bool; INVADER_COUNT],
+    pub opened_chests: [bool; CHEST_COUNT],
+    pub world_drops: Vec<WorldDrop>,
+    pub loot_roll_counter: u64,
     pub pending_invader: Option<PendingInvader>,
     pub trap_hit_cooldown: f32,
     pub collected_pickups: Vec<u32>,
@@ -231,6 +236,13 @@ impl GameState {
         let defeated_bosses = save_data.defeated_bosses;
         let destroyed_walls = save_data.destroyed_walls;
         let defeated_invaders = save_data.defeated_invaders;
+        let opened_chests = save_data.opened_chests;
+        let mut world = world;
+        for (i, &opened) in opened_chests.iter().enumerate() {
+            if opened && i < world.chest_open_t.len() {
+                world.chest_open_t[i] = 1.0;
+            }
+        }
         let collected_pickups = save_data.collected_pickups.clone();
 
         Self {
@@ -258,6 +270,9 @@ impl GameState {
             defeated_bosses,
             destroyed_walls,
             defeated_invaders,
+            opened_chests,
+            world_drops: Vec::new(),
+            loot_roll_counter: 1,
             pending_invader: None,
             trap_hit_cooldown: 0.0,
             collected_pickups,
@@ -334,6 +349,7 @@ impl GameState {
         self.save_data.defeated_bosses = self.defeated_bosses;
         self.save_data.destroyed_walls = self.destroyed_walls;
         self.save_data.defeated_invaders = self.defeated_invaders;
+        self.save_data.opened_chests = self.opened_chests;
         self.save_data.collected_pickups = self.collected_pickups.clone();
         self.save_data.rt_mode = self.rt_config.mode;
         self.save_data.rt_quality = self.rt_config.quality;
@@ -399,6 +415,13 @@ impl GameState {
         self.defeated_bosses = self.save_data.defeated_bosses;
         self.destroyed_walls = self.save_data.destroyed_walls;
         self.defeated_invaders = self.save_data.defeated_invaders;
+        self.opened_chests = self.save_data.opened_chests;
+        for (i, &opened) in self.opened_chests.iter().enumerate() {
+            if i < self.world.chest_open_t.len() {
+                self.world.chest_open_t[i] = if opened { 1.0 } else { 0.0 };
+            }
+        }
+        self.world_drops.clear();
         self.pending_invader = None;
         self.collected_pickups = self.save_data.collected_pickups.clone();
         self.enemies = spawn_world_enemies(&self.defeated_bosses);
@@ -426,6 +449,11 @@ impl GameState {
         self.defeated_bosses = [false; BOSS_COUNT];
         self.destroyed_walls = [false; DESTROYABLE_WALL_COUNT];
         self.defeated_invaders = [false; INVADER_COUNT];
+        self.opened_chests = [false; CHEST_COUNT];
+        for t in &mut self.world.chest_open_t {
+            *t = 0.0;
+        }
+        self.world_drops.clear();
         self.pending_invader = None;
         self.trap_hit_cooldown = 0.0;
         self.collected_pickups.clear();
@@ -1788,6 +1816,9 @@ impl GameState {
             }
         }
 
+        // Snapshot alive enemies so newly killed enemies roll rarity-tiered Loot Drop Orbs!
+        let alive_before: Vec<bool> = self.enemies.iter().map(|e| e.alive).collect();
+
         // Update enemies & AI FSM
         self.step_enemies(dt, dt_ms, &mut outcomes);
 
@@ -1806,18 +1837,45 @@ impl GameState {
             &mut outcomes,
         );
 
+        // Spawn rarity-tiered 3D Loot Drop Orbs on every newly slain enemy (scaled by LCK Discovery!)
+        let disc = self.player.item_discovery();
+        for (idx, e) in self.enemies.iter().enumerate() {
+            let was_alive = alive_before.get(idx).copied().unwrap_or(false);
+            if was_alive && !e.alive {
+                self.loot_roll_counter = self.loot_roll_counter.wrapping_add(1);
+                let seed = self.loot_roll_counter ^ ((idx as u64) << 16) ^ (self.ticks_simulated << 3);
+                if let Some((rarity, reward, label)) =
+                    roll_enemy_loot_drop(e.archetype, e.zone, disc, seed)
+                {
+                    let drop_pos = e.pos + Vec3::new(0.0, 0.05, 0.0);
+                    self.particles.spawn_sparks(drop_pos + Vec3::Y * 0.6, rarity.orb_color(), 14);
+                    self.world_drops.push(WorldDrop {
+                        pos: drop_pos,
+                        zone: e.zone,
+                        rarity,
+                        reward,
+                        label: label.clone(),
+                        age_sec: 0.0,
+                    });
+                    outcomes.events.push(format!("Enemy dropped {}", label));
+                }
+            }
+        }
+        // Animate opened Treasure Chest lids & age WorldDrops
+        for (i, &opened) in self.opened_chests.iter().enumerate() {
+            if opened && i < self.world.chest_open_t.len() && self.world.chest_open_t[i] < 1.0 {
+                self.world.chest_open_t[i] = (self.world.chest_open_t[i] + dt * 2.4).min(1.0);
+            }
+        }
+        for d in &mut self.world_drops {
+            d.age_sec += dt;
+        }
+
         // Apply combat outcomes (hitstop, shake, flash, rumble, boss drop banner, death)
         self.apply_outcomes(outcomes);
 
-        // Update nearest interactable prompt
-        let bs_pos = self.player.bloodstain.map(|b| b.pos);
-        self.nearest_prompt = self.world.find_nearest_interactable(
-            self.player.pos,
-            &self.unlocked_shortcuts,
-            &self.defeated_bosses,
-            &self.collected_pickups,
-            bs_pos,
-        );
+        // Update nearest interactable prompt (Tombs, Shortcuts, Pickups, Chests & Loot Drops!)
+        self.refresh_nearest_prompt();
 
         // Update 3D orbital camera with spring-arm collision
         let lock_pos = self.locked_target_idx.map(|i| self.enemies[i].pos);
@@ -2123,15 +2181,92 @@ impl GameState {
         }
     }
 
-    pub fn try_interact_now(&mut self) {
+    pub fn refresh_nearest_prompt(&mut self) {
         let bs_pos = self.player.bloodstain.map(|b| b.pos);
-        self.nearest_prompt = self.world.find_nearest_interactable(
+        let mut best = self.world.find_nearest_interactable(
             self.player.pos,
             &self.unlocked_shortcuts,
             &self.defeated_bosses,
             &self.collected_pickups,
             bs_pos,
         );
+        let max_range = 3.8f32;
+        for ch in &self.world.chests {
+            if self.opened_chests.get(ch.id).copied().unwrap_or(false) {
+                continue;
+            }
+            let d = self.player.pos.distance(ch.pos);
+            if d <= max_range && best.as_ref().map_or(true, |b| d < b.distance) {
+                best = Some(InteractablePrompt {
+                    kind: InteractableKind::Chest(ch.id),
+                    label: format!("Open {} [{}]", ch.name, ch.rarity.label()),
+                    world_pos: ch.pos,
+                    distance: d,
+                });
+            }
+        }
+        for (di, drop) in self.world_drops.iter().enumerate() {
+            let d = self.player.pos.distance(drop.pos);
+            if d <= max_range && best.as_ref().map_or(true, |b| d < b.distance) {
+                best = Some(InteractablePrompt {
+                    kind: InteractableKind::LootDrop(di),
+                    label: format!("Loot {}", drop.label),
+                    world_pos: drop.pos,
+                    distance: d,
+                });
+            }
+        }
+        self.nearest_prompt = best;
+    }
+
+    pub fn grant_loot_reward(&mut self, reward: LootReward) -> String {
+        match reward {
+            LootReward::Weapon(w) => {
+                self.player.unlock_weapon(w);
+                format!("Weapon: {}", w.stats().name)
+            }
+            LootReward::Shield(s) => {
+                self.player.unlock_shield(s);
+                format!("Shield: {}", s.stats().name)
+            }
+            LootReward::Catalyst(c) => {
+                self.player.unlock_catalyst(c);
+                format!("Catalyst: {}", c.name())
+            }
+            LootReward::Armor(a) => {
+                self.player.unlock_armor(a);
+                format!("Armor Set: {}", a.stats().name)
+            }
+            LootReward::Cape(c) => {
+                self.player.unlock_cape(c);
+                format!("Cape: {} ({})", c.stats().name, c.stats().rarity)
+            }
+            LootReward::Spell(s) => {
+                self.player.unlock_spell(s);
+                format!("Spell: {}", s.stats().name)
+            }
+            LootReward::Item(i, qty) => {
+                self.player.item_belt.add_item(i, qty);
+                format!("{} x{}", i.name(), qty)
+            }
+            LootReward::SmithingMat(m, qty) => {
+                match m {
+                    SmithingMaterial::IronShard => self.player.black_iron_shards += qty,
+                    SmithingMaterial::LargeIronShard => self.player.large_iron_shards += qty,
+                    SmithingMaterial::BlackIronChunk => self.player.black_iron_chunks += qty,
+                    SmithingMaterial::PaleAshSlab => self.player.pale_ash_slabs += qty,
+                }
+                format!("{} x{}", m.label(), qty)
+            }
+            LootReward::AshBundle(amt) => {
+                self.player.ash = self.player.ash.saturating_add(amt);
+                format!("{} Ash", amt)
+            }
+        }
+    }
+
+    pub fn try_interact_now(&mut self) {
+        self.refresh_nearest_prompt();
         let mut out = CombatOutcomes::default();
         self.try_interact(&mut out);
         self.apply_outcomes(out);
@@ -2245,6 +2380,37 @@ impl GameState {
                         self.particles.spawn_sparks(p.pos + Vec3::Y, Rgb::GOLD, 16);
                         self.auto_save();
                     }
+                }
+            }
+            InteractableKind::Chest(cid) => {
+                if cid < self.opened_chests.len() && !self.opened_chests[cid] {
+                    self.opened_chests[cid] = true;
+                    if let Some(ch) = self.world.chests.get(cid).cloned() {
+                        let main_desc = self.grant_loot_reward(ch.reward);
+                        let msg = if let Some(bonus) = ch.bonus_reward {
+                            let bdesc = self.grant_loot_reward(bonus);
+                            format!("Opened {}: {} + {}!", ch.name, main_desc, bdesc)
+                        } else {
+                            format!("Opened {}: {}!", ch.name, main_desc)
+                        };
+                        self.last_interaction_message = msg.clone();
+                        self.particles
+                            .spawn_sparks(ch.pos + Vec3::Y * 0.9, ch.rarity.orb_color(), 24);
+                        out.events.push(msg);
+                        self.auto_save();
+                    }
+                }
+            }
+            InteractableKind::LootDrop(di) => {
+                if di < self.world_drops.len() {
+                    let drop = self.world_drops.swap_remove(di);
+                    let desc = self.grant_loot_reward(drop.reward);
+                    let msg = format!("Looted [{}] {}!", drop.rarity.label(), desc);
+                    self.last_interaction_message = msg.clone();
+                    self.particles
+                        .spawn_sparks(drop.pos + Vec3::Y * 0.6, drop.rarity.orb_color(), 18);
+                    out.events.push(msg);
+                    self.auto_save();
                 }
             }
         }
@@ -2670,6 +2836,19 @@ impl GameState {
             }
         }
 
+        // 5b. Dynamic glowing rarity-tiered Enemy Loot Drop Orbs
+        for (di, drop) in self.world_drops.iter().enumerate() {
+            if self.renderer.is_sphere_visible(drop.pos + Vec3::Y * 0.5, 1.2) {
+                let orb = build_loot_drop_orb(drop.rarity.orb_color(), self.time * 3.4 + di as f32);
+                let mat = Mat4::from_translation(drop.pos + Vec3::new(0.0, 0.55, 0.0));
+                if submit_cpu_raster {
+                    self.renderer
+                        .submit_triangles_transformed(&orb, mat, None, 0.0);
+                }
+                self.rt_scene.push_dynamic_triangles(&orb, mat, None, 0.0);
+            }
+        }
+
         self.rt_scene.finalize_dynamic();
 
         // 6. Collect all dynamic 3D lights
@@ -2767,6 +2946,17 @@ impl GameState {
                 10.0,
                 1.8,
             ));
+        }
+        // Glowing Enemy Loot Drop Orb RT Lights (color-coded by rarity!)
+        for drop in &self.world_drops {
+            if drop.pos.distance_squared(self.player.pos) <= 36.0 * 36.0 {
+                self.lights_scratch.push(PointLight::new(
+                    drop.pos + Vec3::new(0.0, 0.65, 0.0),
+                    drop.rarity.orb_color(),
+                    5.5,
+                    1.25,
+                ));
+            }
         }
         // World braziers & Spike Tomb glows
         self.world.collect_lights(self.time, &mut self.lights_scratch);

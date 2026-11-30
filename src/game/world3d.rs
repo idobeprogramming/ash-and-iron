@@ -17,7 +17,8 @@ use crate::engine::mesh::{
     build_moving_platform, build_obsidian_spire, build_pantheon_column, build_pantheon_dome_rib,
     build_pendulum_blade, build_pillar, build_prison_bars, build_snow_peak, build_snow_pine,
     build_spike_tomb_base, build_spike_tomb_lid, build_spike_trap, build_staircase,
-    build_stone_parapet, build_wall_block, build_water_disk_ring, build_water_quad,
+    build_stone_parapet, build_treasure_chest, build_wall_block, build_water_disk_ring,
+    build_water_quad,
     compute_bounding_radius, transform_mesh,
 };
 use crate::engine::raytracer::{RtScene, RtSourceTri};
@@ -604,6 +605,8 @@ pub enum InteractableKind {
     LiftRide(usize, bool), // (shortcut_idx, going_to_b)
     FogGate(usize),
     Pickup(u32),
+    Chest(usize),
+    LootDrop(usize),
     Bloodstain,
 }
 
@@ -623,6 +626,8 @@ pub struct World3D {
     pub shortcuts: Vec<ShortcutPoint>,
     pub fog_gates: Vec<FogGatePoint>,
     pub pickups: Vec<WorldPickup>,
+    pub chests: Vec<crate::game::loot::WorldChest>,
+    pub chest_open_t: Vec<f32>,
     pub destroyable_walls: Vec<DestroyableWallPoint>,
     pub moving_platforms: Vec<MovingPlatform>,
     pub traps: Vec<DungeonTrap>,
@@ -2448,6 +2453,8 @@ impl World3D {
             shortcuts,
             fog_gates,
             pickups,
+            chests: crate::game::loot::build_world_chests(),
+            chest_open_t: vec![0.0; crate::game::loot::CHEST_COUNT],
             destroyable_walls,
             moving_platforms,
             traps,
@@ -2577,6 +2584,23 @@ impl World3D {
                 }
                 _ => {}
             }
+        }
+        // 5. Physical 3D Treasure Chests (22 across all 19 zones with animated opening lids!)
+        for ch in &self.chests {
+            if (ch.pos - cam_pos).length_squared() > 75.0 * 75.0 {
+                continue;
+            }
+            let open_t = self.chest_open_t.get(ch.id).copied().unwrap_or(0.0);
+            let rare_gold = matches!(
+                ch.rarity,
+                crate::game::loot::LootRarity::Rare | crate::game::loot::LootRarity::UltraRare
+            );
+            let mesh = build_treasure_chest(open_t, rare_gold);
+            let mat = Mat4::from_translation(ch.pos) * Mat4::from_rotation_y(ch.yaw);
+            if submit_cpu_raster {
+                renderer.submit_triangles_transformed(&mesh, mat, None, 0.0);
+            }
+            rt_scene.push_dynamic_triangles(&mesh, mat, None, 0.0);
         }
     }
 
@@ -3377,6 +3401,23 @@ mod tests {
                 !world.point_intersects_solid_wall(e.pos, 0.40, &locked, &alive_bosses, &intact_walls),
                 "Enemy {} at {:?} clips inside a solid wall!",
                 e.id, e.pos
+            );
+        }
+
+        // 6. All 22 Treasure Chests stand cleanly on walkable floors and never clip inside walls!
+        assert_eq!(world.chests.len(), crate::game::loot::CHEST_COUNT);
+        for ch in &world.chests {
+            let g = world.sample_ground_full(ch.pos.x, ch.pos.y, ch.pos.z, &locked, &intact_walls);
+            assert!(g.is_some(), "Chest #{} ({}) at {:?} has no walkable floor!", ch.id, ch.name, ch.pos);
+            assert!(
+                (g.unwrap().0 - ch.pos.y).abs() <= 0.35,
+                "Chest #{} ({}) Y mismatch: chest={} floor={}",
+                ch.id, ch.name, ch.pos.y, g.unwrap().0
+            );
+            assert!(
+                !world.point_intersects_solid_wall(ch.pos, 0.45, &locked, &alive_bosses, &intact_walls),
+                "Chest #{} ({}) at {:?} clips inside a solid wall!",
+                ch.id, ch.name, ch.pos
             );
         }
     }
