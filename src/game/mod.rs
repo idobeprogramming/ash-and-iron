@@ -2,6 +2,7 @@
 
 pub mod armors;
 pub mod camera;
+pub mod classes;
 pub mod combat;
 pub mod enemies;
 pub mod headless;

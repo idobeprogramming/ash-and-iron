@@ -156,13 +156,16 @@ impl GpuWindowApp {
             bg: Rgb::BLACK,
             bold: false,
         });
-        if self.state.app_state != AppState::Title {
+        if !matches!(
+            self.state.app_state,
+            AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation
+        ) {
             draw_hud(&self.state, &mut self.overlay_term);
         }
         draw_overlays(&self.state, &mut self.overlay_term);
 
         let menu_dim = match self.state.app_state {
-            AppState::Title => Some(0.55),
+            AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation => Some(0.55),
             AppState::SpikeTombMenu | AppState::Inventory | AppState::Victory => Some(0.45),
             AppState::Dead => Some(0.30),
             AppState::Playing | AppState::SpikeTombAnim => None,

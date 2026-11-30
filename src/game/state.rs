@@ -16,6 +16,7 @@ use crate::engine::renderer3d::{
 use crate::engine::terminal::{Rgb, TerminalBuffer};
 use crate::game::armors::RollTier;
 use crate::game::camera::{wrap_angle, Camera3D, CameraMode};
+use crate::game::classes::CharacterClass;
 use crate::game::combat::{
     collect_combat_lights, resolve_enemy_hit_on_player, resolve_player_attack_release,
     tick_projectiles, ActiveFirePatch, ActiveFlashbang, CombatOutcomes, Projectile3D,
@@ -31,8 +32,10 @@ use crate::game::items::{
 };
 use crate::game::player::{AttackKind, Player, PlayerAction};
 use crate::game::save::{
-    default_save_path, load_or_default_at_path, save_to_path, BloodstainData, SaveData,
-    SaveLoadStatus, BOSS_COUNT, DESTROYABLE_WALL_COUNT, INVADER_COUNT, SHORTCUT_COUNT, TOMB_COUNT,
+    default_save_path, delete_profile_at, list_profile_summaries, load_or_default_at_path,
+    profile_save_path, profiles_dir, save_to_path, BloodstainData, ProfileSummary, SaveData,
+    SaveLoadStatus, BOSS_COUNT, DESTROYABLE_WALL_COUNT, INVADER_COUNT, MAX_PROFILES,
+    SHORTCUT_COUNT, TOMB_COUNT,
 };
 use crate::game::weapons::{DamageType, ElementKind};
 use crate::game::world3d::{
@@ -44,6 +47,8 @@ use std::path::PathBuf;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppState {
     Title,
+    ProfileSelect,
+    CharacterCreation,
     Playing,
     SpikeTombAnim,
     SpikeTombMenu,
@@ -56,6 +61,8 @@ impl AppState {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Title => "Title",
+            Self::ProfileSelect => "ProfileSelect",
+            Self::CharacterCreation => "CharacterCreation",
             Self::Playing => "Playing",
             Self::SpikeTombAnim => "SpikeTombAnim",
             Self::SpikeTombMenu => "SpikeTombMenu",
@@ -147,8 +154,15 @@ pub struct GameState {
     pub boss_banner: Option<(String, f32)>,
     pub event_log: Vec<String>,
 
-    // Menu cursors
+    // Menu cursors & multi-profile / character creation state
     pub title_cursor: usize,
+    pub profile_cursor: usize,
+    pub active_profile_slot: usize,
+    pub profile_summaries: Vec<ProfileSummary>,
+    pub create_class_idx: usize,
+    pub create_name: String,
+    pub create_slot: usize,
+    pub auto_save_flash_timer: f32,
     pub tomb_menu_cursor: usize,
     pub tomb_sub_cursor: usize,
     pub inv_cursor: usize,
@@ -259,6 +273,13 @@ impl GameState {
             boss_banner: None,
             event_log,
             title_cursor: 0,
+            profile_cursor: 0,
+            active_profile_slot: 0,
+            profile_summaries: list_profile_summaries(&profiles_dir()),
+            create_class_idx: 0,
+            create_name: "AshenOne".to_string(),
+            create_slot: 0,
+            auto_save_flash_timer: 0.0,
             tomb_menu_cursor: 0,
             tomb_sub_cursor: 0,
             inv_cursor: 0,
@@ -314,6 +335,75 @@ impl GameState {
         self.save_data.rt_quality = self.rt_config.quality;
         let _ = save_to_path(&self.save_path, &self.save_data);
         self.has_existing_save = true;
+        self.auto_save_flash_timer = 1.25;
+    }
+
+    pub fn refresh_profiles(&mut self) {
+        self.profile_summaries = list_profile_summaries(&profiles_dir());
+    }
+
+    pub fn begin_character_creation(&mut self, slot: usize) {
+        self.refresh_profiles();
+        self.create_slot = slot.min(MAX_PROFILES - 1);
+        self.create_class_idx = 0;
+        self.create_name = format!("AshKnight{}", self.create_slot + 1);
+        self.app_state = AppState::CharacterCreation;
+    }
+
+    pub fn start_profile_with_class(&mut self, slot: usize, class: CharacterClass, name: &str) {
+        let rt_mode = self.rt_config.mode;
+        let rt_quality = self.rt_config.quality;
+        let mut save = class.build_new_save(name);
+        save.rt_mode = rt_mode;
+        save.rt_quality = rt_quality;
+        self.active_profile_slot = slot.min(MAX_PROFILES - 1);
+        self.save_path = profile_save_path(self.active_profile_slot);
+        self.load_from_save_data(save);
+        self.app_state = AppState::Playing;
+        self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.2));
+        self.push_event(format!(
+            "Created {} ({}) in Profile Slot {}",
+            self.save_data.profile_name,
+            class.spec().name,
+            self.active_profile_slot + 1
+        ));
+        self.auto_save();
+        self.refresh_profiles();
+    }
+
+    pub fn load_profile_slot(&mut self, slot: usize) {
+        let s = slot.min(MAX_PROFILES - 1);
+        let path = profile_save_path(s);
+        let (save, status) = load_or_default_at_path(&path);
+        if matches!(status, SaveLoadStatus::Loaded) {
+            self.active_profile_slot = s;
+            self.save_path = path;
+            self.load_from_save_data(save);
+            self.continue_game();
+        } else {
+            self.begin_character_creation(s);
+        }
+    }
+
+    fn load_from_save_data(&mut self, save: SaveData) {
+        self.save_data = save;
+        self.player = Player::from_save(&self.save_data);
+        self.discovered_tombs = self.save_data.discovered_tombs;
+        self.last_tomb = self.save_data.last_tomb.min(TOMB_COUNT - 1);
+        self.at_tomb_index = None;
+        self.unlocked_shortcuts = self.save_data.unlocked_shortcuts;
+        self.defeated_bosses = self.save_data.defeated_bosses;
+        self.destroyed_walls = self.save_data.destroyed_walls;
+        self.defeated_invaders = self.save_data.defeated_invaders;
+        self.pending_invader = None;
+        self.collected_pickups = self.save_data.collected_pickups.clone();
+        self.enemies = spawn_world_enemies(&self.defeated_bosses);
+        self.projectiles.clear();
+        self.flashbangs.clear();
+        self.fire_patches.clear();
+        self.particles.clear_decals();
+        self.active_boss_idx = None;
+        self.locked_target_idx = None;
     }
 
     pub fn start_new_game(&mut self) {
@@ -373,7 +463,13 @@ impl GameState {
             return;
         }
 
-        // Decay screen flash & banners
+        // Decay screen flash, auto-save badge & banners
+        if self.auto_save_flash_timer > 0.0 {
+            self.auto_save_flash_timer = (self.auto_save_flash_timer - dt).max(0.0);
+        }
+        if self.app_state == AppState::Playing {
+            self.save_data.playtime_sec += dt;
+        }
         if self.screen_flash_strength > 0.0 {
             self.screen_flash_strength = (self.screen_flash_strength - dt * 2.1).max(0.0);
         }
@@ -424,6 +520,14 @@ impl GameState {
                 self.camera.update_title_orbit(self.time);
                 self.handle_title_input(input);
             }
+            AppState::ProfileSelect => {
+                self.camera.update_title_orbit(self.time);
+                self.handle_profile_select_input(input);
+            }
+            AppState::CharacterCreation => {
+                self.camera.update_title_orbit(self.time);
+                self.handle_character_creation_input(input);
+            }
             AppState::SpikeTombAnim => {
                 self.step_spike_tomb_ritual(dt);
             }
@@ -465,7 +569,7 @@ impl GameState {
     }
 
     fn handle_title_input(&mut self, input: &FrameInput) {
-        let max_items = 5usize; // New Game, Continue, RT Mode, RT Quality, Quit
+        let max_items = 6usize; // New Journey (Create), Load Profile, Continue, RT Mode, RT Quality, Quit
         if input.nav_up {
             self.title_cursor = (self.title_cursor + max_items - 1) % max_items;
         }
@@ -473,27 +577,88 @@ impl GameState {
             self.title_cursor = (self.title_cursor + 1) % max_items;
         }
         if input.nav_left || input.nav_right {
-            if self.title_cursor == 2 {
+            if self.title_cursor == 3 {
                 self.cycle_rt_mode(if input.nav_right { 1 } else { -1 });
-            } else if self.title_cursor == 3 {
+            } else if self.title_cursor == 4 {
                 self.cycle_rt_quality(if input.nav_right { 1 } else { -1 });
             }
         }
         if input.confirm {
             match self.title_cursor {
-                0 => self.start_new_game(),
+                0 => {
+                    self.refresh_profiles();
+                    let next_free = self
+                        .profile_summaries
+                        .iter()
+                        .position(|p| !p.exists)
+                        .unwrap_or(0);
+                    self.begin_character_creation(next_free);
+                }
                 1 => {
+                    self.refresh_profiles();
+                    self.profile_cursor = 0;
+                    self.app_state = AppState::ProfileSelect;
+                }
+                2 => {
                     if self.has_existing_save {
                         self.continue_game();
                     } else {
-                        self.start_new_game();
+                        self.begin_character_creation(0);
                     }
                 }
-                2 => self.cycle_rt_mode(1),
-                3 => self.cycle_rt_quality(1),
-                4 => self.quit_requested = true,
+                3 => self.cycle_rt_mode(1),
+                4 => self.cycle_rt_quality(1),
+                5 => self.quit_requested = true,
                 _ => {}
             }
+        }
+    }
+
+    fn handle_profile_select_input(&mut self, input: &FrameInput) {
+        if input.nav_up {
+            self.profile_cursor = (self.profile_cursor + MAX_PROFILES - 1) % MAX_PROFILES;
+        }
+        if input.nav_down {
+            self.profile_cursor = (self.profile_cursor + 1) % MAX_PROFILES;
+        }
+        if input.confirm {
+            self.load_profile_slot(self.profile_cursor);
+        } else if input.use_item || input.backspace_pressed {
+            // Delete selected profile slot cleanly
+            if let Some(p) = self.profile_summaries.get(self.profile_cursor) {
+                if p.exists {
+                    let _ = delete_profile_at(&p.path);
+                    self.refresh_profiles();
+                }
+            }
+        } else if input.cancel {
+            self.app_state = AppState::Title;
+        }
+    }
+
+    fn handle_character_creation_input(&mut self, input: &FrameInput) {
+        let cc = CharacterClass::ALL.len();
+        if input.nav_left || input.nav_up {
+            self.create_class_idx = (self.create_class_idx + cc - 1) % cc;
+        }
+        if input.nav_right || input.nav_down {
+            self.create_class_idx = (self.create_class_idx + 1) % cc;
+        }
+        for &ch in &input.typed_chars {
+            if self.create_name.len() < 16 {
+                self.create_name.push(ch);
+            }
+        }
+        if input.backspace_pressed {
+            self.create_name.pop();
+        }
+        if input.confirm {
+            let class = CharacterClass::from_index(self.create_class_idx);
+            let slot = self.create_slot;
+            let name = self.create_name.clone();
+            self.start_profile_with_class(slot, class, &name);
+        } else if input.cancel {
+            self.app_state = AppState::Title;
         }
     }
 

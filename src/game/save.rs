@@ -3,6 +3,7 @@
 
 use crate::engine::raytracer::{RtMode, RtQuality};
 use crate::game::armors::ArmorId;
+use crate::game::classes::CharacterClass;
 use crate::game::items::ItemBelt;
 use crate::game::weapons::{WeaponId, MAX_TEMPER_LEVEL, WEAPON_COUNT};
 use glam::Vec3;
@@ -22,6 +23,75 @@ pub const BOSS_COUNT: usize = 4;
 pub const ZONE_COUNT: usize = 19;
 pub const DESTROYABLE_WALL_COUNT: usize = 6;
 pub const INVADER_COUNT: usize = 5;
+pub const MAX_PROFILES: usize = 6;
+
+fn default_profile_name() -> String {
+    "Ashen Wanderer".to_string()
+}
+
+#[derive(Debug, Clone)]
+pub struct ProfileSummary {
+    pub slot: usize,
+    pub path: PathBuf,
+    pub exists: bool,
+    pub profile_name: String,
+    pub class_id: CharacterClass,
+    pub level: u32,
+    pub zone_idx: usize,
+    pub bosses_defeated: usize,
+    pub playtime_sec: f32,
+}
+
+pub fn profiles_dir() -> PathBuf {
+    PathBuf::from("saves")
+}
+
+pub fn profile_save_path(slot: usize) -> PathBuf {
+    profiles_dir().join(format!("profile_{}.json", slot.min(MAX_PROFILES - 1)))
+}
+
+pub fn list_profile_summaries(base_dir: &Path) -> Vec<ProfileSummary> {
+    let mut out = Vec::with_capacity(MAX_PROFILES);
+    for slot in 0..MAX_PROFILES {
+        let path = base_dir.join(format!("profile_{}.json", slot));
+        if path.exists() {
+            if let Ok(data) = load_from_path(&path) {
+                let bosses = data.defeated_bosses.iter().filter(|&&b| b).count();
+                out.push(ProfileSummary {
+                    slot,
+                    path,
+                    exists: true,
+                    profile_name: data.profile_name,
+                    class_id: data.class_id,
+                    level: data.level,
+                    zone_idx: data.zone_idx,
+                    bosses_defeated: bosses,
+                    playtime_sec: data.playtime_sec,
+                });
+                continue;
+            }
+        }
+        out.push(ProfileSummary {
+            slot,
+            path,
+            exists: false,
+            profile_name: String::new(),
+            class_id: CharacterClass::VagabondKnight,
+            level: 1,
+            zone_idx: 0,
+            bosses_defeated: 0,
+            playtime_sec: 0.0,
+        });
+    }
+    out
+}
+
+pub fn delete_profile_at(path: &Path) -> io::Result<()> {
+    if path.exists() {
+        fs::remove_file(path)?;
+    }
+    Ok(())
+}
 
 fn default_discovered_tombs() -> [bool; TOMB_COUNT] {
     let mut a = [false; TOMB_COUNT];
@@ -86,6 +156,14 @@ pub type BloodstainSave = BloodstainData;
 pub struct SaveData {
     #[serde(default = "default_save_version")]
     pub version: u32,
+
+    // Multi-profile identity (auto-save only, zero manual save)
+    #[serde(default = "default_profile_name")]
+    pub profile_name: String,
+    #[serde(default)]
+    pub class_id: CharacterClass,
+    #[serde(default)]
+    pub playtime_sec: f32,
 
     // Player 8 Souls-like stats & currencies (vit = VIG, arc = LCK for V1 backward compat)
     pub level: u32,
@@ -154,6 +232,9 @@ impl Default for SaveData {
     fn default() -> Self {
         Self {
             version: SAVE_VERSION,
+            profile_name: default_profile_name(),
+            class_id: CharacterClass::VagabondKnight,
+            playtime_sec: 0.0,
             level: 1,
             vit: 10,
             mnd: 10,
@@ -223,6 +304,19 @@ impl SaveData {
     /// Clamps indices, stats, HP, temper levels, weapon unlocks, and belt slots.
     pub fn sanitize(&mut self) {
         self.version = SAVE_VERSION;
+        if self.profile_name.trim().is_empty() {
+            self.profile_name = default_profile_name();
+        } else {
+            self.profile_name = self
+                .profile_name
+                .chars()
+                .filter(|c| c.is_ascii() && !c.is_control())
+                .take(16)
+                .collect();
+        }
+        if !self.playtime_sec.is_finite() || self.playtime_sec < 0.0 {
+            self.playtime_sec = 0.0;
+        }
         self.level = self.level.max(1);
         self.vit = self.vit.clamp(1, 99);
         self.mnd = self.mnd.clamp(1, 99);
@@ -731,6 +825,29 @@ mod tests {
         save_to_path(&path, &data).expect("save roundtrip");
         let loaded = load_from_path(&path).expect("load roundtrip");
         assert_eq!(loaded, data);
+    }
+
+    #[test]
+    fn multi_profile_slots_create_list_delete_and_upgrade_v1_saves() {
+        let dir = TempDirGuard::new("multi_profile");
+        let p0 = dir.path.join("profile_0.json");
+        let p2 = dir.path.join("profile_2.json");
+
+        let s0 = CharacterClass::SawHunter.build_new_save("VexHunter");
+        save_to_path(&p0, &s0).expect("save slot 0");
+        let s2 = CharacterClass::PaleScholar.build_new_save("SelenMage");
+        save_to_path(&p2, &s2).expect("save slot 2");
+
+        let list = list_profile_summaries(&dir.path);
+        assert_eq!(list.len(), MAX_PROFILES);
+        assert!(list[0].exists && list[0].profile_name == "VexHunter");
+        assert!(!list[1].exists);
+        assert!(list[2].exists && list[2].class_id == CharacterClass::PaleScholar);
+
+        delete_profile_at(&p0).expect("delete slot 0");
+        let list2 = list_profile_summaries(&dir.path);
+        assert!(!list2[0].exists);
+        assert!(list2[2].exists);
     }
 
     #[test]

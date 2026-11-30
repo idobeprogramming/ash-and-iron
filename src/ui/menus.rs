@@ -13,6 +13,8 @@ const SELECT_BG: Rgb = Rgb::new(42, 18, 22);
 pub fn draw_overlays(state: &GameState, term: &mut TerminalBuffer) {
     match state.app_state {
         AppState::Title => draw_title_screen(state, term),
+        AppState::ProfileSelect => draw_profile_select(state, term),
+        AppState::CharacterCreation => draw_character_creation(state, term),
         AppState::SpikeTombAnim => draw_tomb_ritual_overlay(state, term),
         AppState::SpikeTombMenu => draw_spike_tomb_menu(state, term),
         AppState::Inventory => draw_inventory_menu(state, term),
@@ -70,9 +72,10 @@ fn draw_title_screen(state: &GameState, term: &mut TerminalBuffer) {
     );
 
     let options = [
-        "New Game".to_string(),
+        "New Journey (Character Creation)".to_string(),
+        "Load Profile (6 Auto-Save Slots)".to_string(),
         if state.has_existing_save {
-            "Continue".to_string()
+            format!("Continue ({})", state.save_data.profile_name)
         } else {
             "Continue (No Save Yet)".to_string()
         },
@@ -97,10 +100,148 @@ fn draw_title_screen(state: &GameState, term: &mut TerminalBuffer) {
         term.draw_text(bx + 4, y, &line, fg, bg, selected);
     }
 
-    let hint = "D-Pad / Arrows: Navigate   |   [A] / Enter: Confirm   |   Left/Right: Toggle RT";
+    let hint = "AUTO-SAVE ONLY (No Manual Save) | Arrows/D-Pad: Nav | Enter/[A]: Select";
     if by + box_h >= 2 {
         term.draw_centered_text(by + box_h - 2, hint, Rgb::STONE, PANEL_BG, false);
     }
+}
+
+fn draw_profile_select(state: &GameState, term: &mut TerminalBuffer) {
+    let w = term.width;
+    let h = term.height;
+    let box_w = 78usize.min(w.saturating_sub(2));
+    let box_h = 18usize.min(h.saturating_sub(2));
+    let bx = w.saturating_sub(box_w) / 2;
+    let by = h.saturating_sub(box_h) / 2;
+
+    term.dim_rect(0, 0, w, h, 0.50);
+    term.draw_box(
+        bx,
+        by,
+        box_w,
+        box_h,
+        Rgb::GOLD,
+        PANEL_BG,
+        Some("SAVE PROFILES (AUTO-SAVE ONLY)"),
+    );
+
+    for (i, p) in state.profile_summaries.iter().enumerate() {
+        let y = by + 2 + i * 2;
+        if y >= by + box_h - 3 {
+            break;
+        }
+        let sel = i == state.profile_cursor;
+        let prefix = if sel { ">> " } else { "   " };
+        let line = if p.exists {
+            let mins = (p.playtime_sec / 60.0) as u32;
+            let zname = crate::game::world3d::ZoneId::from_index(p.zone_idx)
+                .map(|z| z.code_name())
+                .unwrap_or("AshenSanctuary");
+            format!(
+                "{}Slot {}: {:<14} | {:<15} | LV {:<2} | Boss:{}/4 | {:>2}m | {}",
+                prefix,
+                i + 1,
+                p.profile_name,
+                p.class_id.spec().name,
+                p.level,
+                p.bosses_defeated,
+                mins,
+                zname
+            )
+        } else {
+            format!("{}Slot {}: [ EMPTY - Create New Journey ]", prefix, i + 1)
+        };
+        let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
+        term.draw_text(
+            bx + 2,
+            y,
+            &clipped,
+            if sel { Rgb::GOLD } else if p.exists { Rgb::ASH } else { Rgb::STONE },
+            if sel { SELECT_BG } else { PANEL_BG },
+            sel,
+        );
+    }
+
+    let hint = "Enter/[A]: Load or Create | Backspace/[X]: Delete Profile | Esc/[B]: Back";
+    term.draw_text(bx + 2, by + box_h - 2, hint, Rgb::STONE, PANEL_BG, false);
+}
+
+fn draw_character_creation(state: &GameState, term: &mut TerminalBuffer) {
+    let w = term.width;
+    let h = term.height;
+    let box_w = 78usize.min(w.saturating_sub(2));
+    let box_h = 22usize.min(h.saturating_sub(2));
+    let bx = w.saturating_sub(box_w) / 2;
+    let by = h.saturating_sub(box_h) / 2;
+
+    term.dim_rect(0, 0, w, h, 0.50);
+    let title = format!("CHARACTER CREATION - PROFILE SLOT {}", state.create_slot + 1);
+    term.draw_box(bx, by, box_w, box_h, Rgb::EMBER, PANEL_BG, Some(&title));
+
+    let class = crate::game::classes::CharacterClass::from_index(state.create_class_idx);
+    let s = class.spec();
+
+    let name_line = format!("Profile Name (Type ASCII): [ {}_ ]", state.create_name);
+    term.draw_text(bx + 3, by + 2, &name_line, Rgb::GOLD, PANEL_BG, true);
+
+    let class_line = format!(
+        "Starting Class:  < {} >   (Starting Soul Level {})",
+        s.name, s.start_level
+    );
+    term.draw_text(bx + 3, by + 4, &class_line, Rgb::FLASH_WHITE, SELECT_BG, true);
+    let sub_clip: String = s.subtitle.chars().take(box_w.saturating_sub(6)).collect();
+    term.draw_text(bx + 3, by + 5, &sub_clip, Rgb::ASH, PANEL_BG, false);
+
+    let stat_a = format!(
+        "VIG: {:<2} (HP {:.0})   MND: {:<2} (FP {:.0})   END: {:<2} (STM {:.0})   STR: {:<2}",
+        s.vig,
+        crate::game::player::Player::calc_max_hp(s.vig),
+        s.mnd,
+        crate::game::player::Player::calc_max_fp(s.mnd),
+        s.end,
+        crate::game::player::Player::calc_max_stamina(s.end),
+        s.str_stat
+    );
+    let stat_b = format!(
+        "DEX: {:<2}             INT: {:<2}            FTH: {:<2}             LCK: {:<2} (Disc {})",
+        s.dex,
+        s.int,
+        s.fth,
+        s.lck,
+        100 + s.lck.saturating_sub(10) * 8
+    );
+    term.draw_text(bx + 3, by + 7, &stat_a, Rgb::PALE_FLAME, PANEL_BG, false);
+    term.draw_text(bx + 3, by + 8, &stat_b, Rgb::PALE_FLAME, PANEL_BG, false);
+
+    let gear_a = format!(
+        "Starting Weapons: {} / {}",
+        s.primary_weapon.stats().name,
+        s.secondary_weapon.stats().name
+    );
+    let gear_b = format!(
+        "Starting Offhand: {}   |   Starting Spell: {}",
+        s.start_shield_hint, s.start_spell_hint
+    );
+    let gear_c = "Starting Armor: Tattered Shroud (Discover higher-tier armor & capes in the world)";
+    term.draw_text(bx + 3, by + 10, &gear_a, Rgb::GOLD, PANEL_BG, false);
+    term.draw_text(bx + 3, by + 11, &gear_b, Rgb::ASH, PANEL_BG, false);
+    term.draw_text(bx + 3, by + 12, gear_c, Rgb::STONE, PANEL_BG, false);
+
+    // Compact class carousel bar
+    let mut bar = String::from("Classes: ");
+    for (idx, c) in crate::game::classes::CharacterClass::ALL.iter().enumerate() {
+        if idx == state.create_class_idx {
+            bar.push_str(&format!("[{}] ", c.spec().name));
+        } else {
+            bar.push_str(&format!("{} ", c.spec().name.split_whitespace().next().unwrap_or("")));
+        }
+    }
+    let bar_clip: String = bar.chars().take(box_w.saturating_sub(6)).collect();
+    term.draw_text(bx + 3, by + 15, &bar_clip, Rgb::EMBER, PANEL_BG, false);
+
+    let hint = "Left/Right: Cycle Class | Type: Name | Enter/[A]: Awaken in Pantheon | Esc/[B]: Back";
+    let hclip: String = hint.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + box_h - 2, &hclip, Rgb::STONE, PANEL_BG, false);
 }
 
 fn draw_tomb_ritual_overlay(state: &GameState, term: &mut TerminalBuffer) {

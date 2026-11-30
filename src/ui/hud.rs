@@ -175,6 +175,11 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
     if ax > res_line.len() + 2 {
         term.draw_text(ax, 2, &arm_line, Rgb::IRON, HUD_BG, false);
     }
+    if state.auto_save_flash_timer > 0.05 {
+        let tag = "[AUTO-SAVE]";
+        let sx = w.saturating_sub(tag.len() + 1);
+        term.draw_text(sx, 3, tag, Rgb::EMBER, HUD_BG, true);
+    }
 
     // 4. Center Banners (Zone arrival / Boss weapon drop)
     if let Some((ref zname, _)) = state.zone_banner {
