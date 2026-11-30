@@ -3,6 +3,7 @@
 
 use crate::engine::mesh::{ActorPose, BossMeshKind, EnemyMeshKind};
 use crate::engine::terminal::Rgb;
+use crate::game::enemy_ai::EnemyBrain;
 use crate::game::weapons::{DamageType, ElementKind, StatusKind, WeaponId};
 use crate::game::world3d::ZoneId;
 use glam::Vec3;
@@ -140,6 +141,13 @@ pub enum EnemyAiState {
         remaining_ms: u32,
         parried: bool,
     },
+    /// Backstep / combat roll away from an incoming swing.
+    Dodge {
+        remaining_ms: u32,
+        total_ms: u32,
+    },
+    /// Leashed: walking back to the spawn point.
+    Returning,
 }
 
 #[derive(Debug, Clone)]
@@ -191,6 +199,9 @@ pub struct Enemy {
     pub invader_idx: Option<usize>,
     pub invader_heals_left: u8,
     pub custom_display_name: Option<String>,
+
+    /// Tactical AI memory, movesets & telegraph state (see `enemy_ai`).
+    pub brain: EnemyBrain,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -343,6 +354,7 @@ impl Enemy {
             invader_idx: None,
             invader_heals_left: 0,
             custom_display_name: None,
+            brain: EnemyBrain::new(id, pos, max_hp),
         }
     }
 
@@ -365,6 +377,9 @@ impl Enemy {
         e.invader_idx = Some(trig.index);
         e.invader_heals_left = 1;
         e.custom_display_name = Some(format!("Dark Spirit {}", trig.name));
+        e.brain.last_hp = e.hp;
+        // Dark Spirits arrive hunting: no sneaking past an invader.
+        e.brain.alerted = true;
         e
     }
 
@@ -388,6 +403,8 @@ impl Enemy {
         self.active_statuses.clear();
         self.ai_state = EnemyAiState::Idle;
         self.attack_cooldown = 0.6;
+        self.brain.reset_combat(self.max_hp);
+        self.yaw = self.brain.home_yaw;
     }
 
     pub fn reset_boss_after_player_death(&mut self) {
@@ -410,6 +427,8 @@ impl Enemy {
         self.active_statuses.clear();
         self.ai_state = EnemyAiState::Idle;
         self.attack_cooldown = 0.8;
+        self.brain.reset_combat(self.max_hp);
+        self.yaw = self.brain.home_yaw;
     }
 
     #[inline]
@@ -503,38 +522,18 @@ impl Enemy {
             ..Default::default()
         };
 
-        match self.ai_state {
-            EnemyAiState::Windup {
-                remaining_ms,
-                total_ms,
-                ..
-            } => {
-                let frac = 1.0 - (remaining_ms as f32 / total_ms.max(1) as f32);
-                pose.attack_t = (frac * 0.55).clamp(0.05, 0.6);
-                // Telegraph flash near strike release
-                if remaining_ms <= 160 {
-                    pose.hit_flash = true;
-                }
-            }
-            EnemyAiState::Recover { remaining_ms } => {
-                let frac = 1.0 - (remaining_ms as f32 / 500.0).clamp(0.0, 1.0);
-                pose.attack_t = 0.6 + frac * 0.4;
-            }
-            EnemyAiState::Staggered { remaining_ms, .. } => {
-                pose.stagger_t = (remaining_ms as f32 / 1400.0).clamp(0.2, 1.0);
-            }
-            _ => {}
-        }
-
         if self.burn_timer > 0.0 {
             pose.resin_color = Some(Rgb::EMBER);
         } else if self.frost_timer > 0.0 {
             pose.resin_color = Some(Rgb::PALE_FLAME);
         }
+        // Windup / hold / follow-through, dodge rolls, perilous crimson glow, frenzy.
+        crate::game::enemy_ai::decorate_pose(self, &mut pose);
         pose
     }
 
-    /// Selects the next telegraphed attack pattern for this enemy/boss.
+    /// Legacy fixed attack rotation (kept for tooling / scripted fixtures).
+    /// The live AI picks moves from `enemy_ai::moveset` with weighted, situational selection.
     pub fn choose_attack(&mut self) -> (EnemyAttackKind, u32) {
         self.attack_seq = self.attack_seq.wrapping_add(1);
         match self.archetype {

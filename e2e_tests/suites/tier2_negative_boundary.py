@@ -818,9 +818,9 @@ class TestTier2F12PlayerBoundaries(AshAndIronTestCase):
         st = self.session.run_steps(
             "zero_stamina_block",
             [
+                # Drain stamina in the enemy-free Torch Processional: in the Graveyard the
+                # Bone Crossbowman's leading shots hit a sprinting player and stagger the RT press.
                 {"action": "NewGame"},
-                {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
-                {"action": "ApproachLandmark", "target": "HollowHusk"},
                 {"action": "Hold", "button": "B", "duration_ms": 0},
                 {"action": "Move", "x": 0.0, "y": 1.0, "duration_ms": 6000},
                 {"action": "Release", "button": "B"},

@@ -5,6 +5,7 @@ pub mod camera;
 pub mod classes;
 pub mod combat;
 pub mod enemies;
+pub mod enemy_ai;
 pub mod headless;
 pub mod items;
 pub mod loot;

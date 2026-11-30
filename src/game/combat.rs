@@ -284,7 +284,7 @@ pub fn apply_damage_to_enemy(
 
     // Poise break -> Stagger
     enemy.poise = (enemy.poise - poise_damage).max(0.0);
-    if enemy.poise <= 0.0 && !enemy.is_staggered() {
+    if enemy.poise <= 0.0 && !enemy.is_staggered() && !crate::game::enemy_ai::has_hyper_armor(enemy) {
         enemy.poise = enemy.max_poise;
         enemy.ai_state = EnemyAiState::Staggered {
             remaining_ms: 1400,
@@ -1240,9 +1240,8 @@ pub fn tick_projectiles(
             let p_center = player.pos + Vec3::new(0.0, 1.0, 0.0);
             if p_center.distance(new_pos) <= 0.75 {
                 hit_actor = true;
-                if let Some(src) = enemies.iter_mut().find(|e| e.alive && e.zone == p_zone) {
-                    resolve_enemy_hit_on_player(src, EnemyAttackKind::Bolt, player, particles, out);
-                }
+                // Attribute the hit to the shooter (not just the first enemy in the zone).
+                crate::game::enemy_ai::resolve_enemy_projectile_hit(enemies, p_zone, player, particles, out);
             }
         }
 

@@ -19,12 +19,13 @@ use crate::game::armors::RollTier;
 use crate::game::camera::{wrap_angle, Camera3D, CameraMode};
 use crate::game::classes::CharacterClass;
 use crate::game::combat::{
-    collect_combat_lights, resolve_enemy_hit_on_player, resolve_player_attack_release,
+    collect_combat_lights, resolve_player_attack_release,
     tick_projectiles, ActiveFirePatch, ActiveFlashbang, CombatOutcomes, Projectile3D,
     ProjectileKind,
 };
+use crate::game::enemy_ai;
 use crate::game::enemies::{
-    spawn_world_enemies, Enemy, EnemyAiState, EnemyArchetype, EnemyAttackKind, INVADER_TRIGGERS,
+    spawn_world_enemies, Enemy, EnemyArchetype, INVADER_TRIGGERS,
 };
 use crate::game::items::{
     ItemId, ResinBuff, ASHEN_VIAL_HEAL_AMOUNT, ASHEN_VIAL_HEAL_RATIO, CINDER_SHARD_ASH_VALUE,
@@ -2244,11 +2245,8 @@ impl GameState {
                     self.boss_banner = Some((format!("=== DARK SPIRIT {} VANQUISHED ===", name), 3.4));
                     self.last_interaction_message = format!("Banished Dark Spirit {}!", name);
                     out.events.push(format!("Defeated Dark Spirit {}", name));
-                } else if e.alive && e.invader_heals_left > 0 && e.hp < e.max_hp * 0.35 {
-                    e.invader_heals_left -= 1;
-                    e.hp = (e.hp + e.max_hp * 0.45).min(e.max_hp);
-                    self.particles.spawn_sparks(e.pos + Vec3::Y, Rgb::GOLD, 18);
                 }
+                // Healing is driven by the invader AI (InvaderDrinkVial: a punishable drink animation).
             }
         }
         if invader_slain {
@@ -2662,6 +2660,8 @@ impl GameState {
             .flashbangs
             .iter()
             .any(|fb| fb.zone == player_zone && fb.remaining_sec() > 0.0);
+        let player_read = enemy_ai::PlayerRead::from_player(&self.player);
+        let mut allies = enemy_ai::snapshot_allies(&self.enemies);
 
         for i in 0..self.enemies.len() {
             if !self.enemies[i].alive {
@@ -2713,131 +2713,26 @@ impl GameState {
                 continue;
             }
 
-            // Advance enemy FSM
-            let mut released_attack: Option<EnemyAttackKind> = None;
-            let mut desired_move = Vec3::ZERO;
-
-            match &mut e.ai_state {
-                EnemyAiState::Staggered { remaining_ms, .. } => {
-                    *remaining_ms = remaining_ms.saturating_sub(dt_ms);
-                    if *remaining_ms == 0 {
-                        e.ai_state = EnemyAiState::Idle;
-                    }
-                }
-                EnemyAiState::Recover { remaining_ms } => {
-                    *remaining_ms = remaining_ms.saturating_sub(dt_ms);
-                    if *remaining_ms == 0 {
-                        e.ai_state = EnemyAiState::Idle;
-                    }
-                }
-                EnemyAiState::Windup {
-                    kind,
-                    remaining_ms,
-                    ..
-                } => {
-                    let to_p = player_pos - e.pos;
-                    if to_p.length_squared() > 0.01 {
-                        e.yaw = to_p.x.atan2(to_p.z);
-                    }
-                    *remaining_ms = remaining_ms.saturating_sub(dt_ms);
-                    if *remaining_ms == 0 {
-                        released_attack = Some(*kind);
-                        e.ai_state = EnemyAiState::Recover { remaining_ms: 560 };
-                        e.attack_cooldown = if e.phase >= 2 { 0.85 } else { 1.35 };
-                    }
-                }
-                EnemyAiState::Idle | EnemyAiState::Chase => {
-                    if dist <= e.aggro_range && e.zone == player_zone && !e.blinded {
-                        let to_p = Vec3::new(player_pos.x - e.pos.x, 0.0, player_pos.z - e.pos.z);
-                        if to_p.length_squared() > 0.01 {
-                            e.yaw = to_p.x.atan2(to_p.z);
-                        }
-                        if dist <= e.attack_range && e.attack_cooldown <= 0.0 {
-                            let (kind, windup_ms) = e.choose_attack();
-                            e.ai_state = EnemyAiState::Windup {
-                                kind,
-                                remaining_ms: windup_ms,
-                                total_ms: windup_ms,
-                            };
-                        } else if dist > (e.attack_range * 0.78).max(1.5) {
-                            e.ai_state = EnemyAiState::Chase;
-                            let speed_mult = if e.phase >= 2 { 1.18 } else { 1.0 };
-                            let dir = to_p.normalize_or_zero();
-                            desired_move = dir * e.move_speed * speed_mult * dt;
-                            e.walk_phase += dt * e.move_speed * 2.2;
-                        }
-                    } else {
-                        e.ai_state = EnemyAiState::Idle;
-                    }
-                }
-            }
-
-            if desired_move.length_squared() > 1e-8 {
-                let (new_pos, _, _) = self.world.move_actor(
-                    e.pos,
-                    desired_move,
-                    e.collision_radius,
-                    &self.unlocked_shortcuts,
-                    &self.defeated_bosses,
-                );
-                e.pos = new_pos;
-            }
-
-            if let Some(akind) = released_attack {
-                if akind == EnemyAttackKind::Bolt {
-                    let origin = e.pos + Vec3::new(0.0, 1.25, 0.0);
-                    let dir = ((player_pos + Vec3::new(0.0, 1.0, 0.0)) - origin).normalize_or_zero();
-                    self.projectiles.push(Projectile3D {
-                        kind: ProjectileKind::EnemyCrossbowBolt,
-                        pos: origin + dir * 0.6,
-                        vel: dir * 18.0,
-                        gravity: -0.6,
-                        damage: e.base_damage,
-                        poise_damage: 18.0,
-                        damage_type: DamageType::Thrust,
-                        element: ElementKind::Physical,
-                        color: Rgb::GOLD,
-                        life: 2.0,
-                        from_player: false,
-                        zone: e.zone,
-                    });
-                } else {
-                    if akind == EnemyAttackKind::Slam {
-                        self.particles
-                            .spawn_shockwave_ring(e.pos, 4.2, Rgb::EMBER, 22);
-                        out.shake_intensity = out.shake_intensity.max(0.30);
-                        out.shake_duration = out.shake_duration.max(0.30);
-                        out.add_rumble(RumbleKind::BossShockwave);
-                    } else if akind == EnemyAttackKind::DarknessCast {
-                        self.particles
-                            .spawn_shockwave_ring(e.pos, 5.2, Rgb::PALE_FLAME, 26);
-                        self.fire_patches.push(ActiveFirePatch {
-                            pos: player_pos,
-                            zone: e.zone,
-                            radius: 2.5,
-                            remaining_sec: 4.0,
-                            tick_acc: 0.0,
-                            color: Rgb::PALE_FLAME,
-                            from_player: false,
-                        });
-                    }
-                    let reach = match akind {
-                        EnemyAttackKind::Slam => e.attack_range + 1.4,
-                        EnemyAttackKind::DarknessCast => e.attack_range + 3.5,
-                        _ => e.attack_range + 0.65,
-                    };
-                    if e.pos.distance(player_pos) <= reach && !e.blinded {
-                        resolve_enemy_hit_on_player(
-                            e,
-                            akind,
-                            &mut self.player,
-                            &mut self.particles,
-                            out,
-                        );
-                    }
-                }
-            }
+            // Tactical AI: perception, spacing, movesets, combos, dodges & telegraphed releases
+            let nav = enemy_ai::Nav {
+                world: &self.world,
+                unlocked_shortcuts: &self.unlocked_shortcuts,
+                defeated_bosses: &self.defeated_bosses,
+                destroyed_walls: &self.destroyed_walls,
+            };
+            let mut fx = enemy_ai::Fx {
+                player: &mut self.player,
+                particles: &mut self.particles,
+                projectiles: &mut self.projectiles,
+                fire_patches: &mut self.fire_patches,
+                out: &mut *out,
+            };
+            enemy_ai::tick_enemy(&mut self.enemies[i], i, &player_read, &allies, &nav, &mut fx, dt, dt_ms);
+            allies[i] = enemy_ai::AllySnap::of(&self.enemies[i]);
         }
+
+        enemy_ai::propagate_alerts(&mut self.enemies);
+        enemy_ai::apply_enemy_hazards(&self.fire_patches, &mut self.player, out, dt);
     }
 
     pub fn apply_outcomes(&mut self, outcomes: CombatOutcomes) {
@@ -2993,7 +2888,8 @@ impl GameState {
             } else {
                 continue;
             };
-            let mat = Mat4::from_translation(e.pos) * Mat4::from_rotation_y(e.yaw);
+            let mat = Mat4::from_translation(e.pos + Vec3::new(0.0, e.brain.air_height, 0.0))
+                * Mat4::from_rotation_y(e.yaw);
             let tint = if e.invader_idx.is_some() {
                 Some(Rgb::new(225, 36, 52))
             } else if e.archetype == EnemyArchetype::Syrith && !e.illuminated {
@@ -3014,6 +2910,15 @@ impl GameState {
             }
             self.rt_scene
                 .push_dynamic_triangles(&tris, mat, tint, em_boost);
+            // Enemy weapon trail ribbon right after a melee release
+            if let Some(trail) = e.brain.trail {
+                let ribbon = build_slash_ribbon(&trail.pts, trail.width, trail.color);
+                if submit_cpu_raster {
+                    self.renderer.submit_triangles(&ribbon);
+                }
+                self.rt_scene
+                    .push_dynamic_triangles(&ribbon, Mat4::IDENTITY, None, 0.4);
+            }
         }
 
         // 5. Bloodstain 3D crimson beacon
