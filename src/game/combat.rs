@@ -15,7 +15,8 @@ use crate::game::items::{
     PITCH_FIREBOMB_RADIUS, THROWING_DAGGER_DAMAGE, THROWING_DAGGER_POISE_DAMAGE,
 };
 use crate::game::player::{AttackKind, Player, PlayerAction};
-use crate::game::weapons::{DamageType, ElementKind, StatusKind, WeaponArtKind, WeaponId};
+use crate::game::shields::{compute_shield_bash, HandEquipment};
+use crate::game::weapons::{compute_weapon_damage, DamageType, ElementKind, StatusKind, WeaponArtKind, WeaponId};
 use crate::game::world3d::{World3D, ZoneId};
 use glam::Vec3;
 
@@ -386,6 +387,136 @@ pub fn resolve_player_attack_release(
     let stats = w_id.stats();
     let breakdown = player.active_weapon_damage_breakdown();
 
+    // Handle Shield Bash / Greatshield Slam (Left-Hand Attack with any of 7 Shields!)
+    if let AttackKind::ShieldBash(sid) = kind {
+        let s = sid.stats();
+        let temper = player.shield_temper_levels[sid.index()];
+        let (bash_dmg, bash_poise, bash_dtype, bash_elem, bash_status) =
+            compute_shield_bash(sid, temper, player.str_stat);
+        let forward = player.forward();
+        let reach: f32 = if s.is_greatshield { 2.55 } else { 2.05 };
+        if s.bash_shockwave_radius > 0.1 {
+            let col = if bash_elem == ElementKind::Fire { Rgb::EMBER } else { Rgb::GOLD };
+            particles.spawn_shockwave_ring(
+                player.pos + forward * 1.1,
+                s.bash_shockwave_radius,
+                col,
+                22,
+            );
+            if bash_elem == ElementKind::Fire {
+                fire_patches.push(ActiveFirePatch {
+                    pos: player.pos + forward * 1.4,
+                    zone: player.zone,
+                    radius: s.bash_shockwave_radius,
+                    remaining_sec: 3.0,
+                    tick_acc: 0.0,
+                    color: Rgb::EMBER,
+                    from_player: true,
+                });
+            }
+            out.shake_intensity = out.shake_intensity.max(0.28);
+            out.shake_duration = out.shake_duration.max(0.25);
+        } else {
+            particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.1, 0.0) + forward * 0.8, Rgb::IRON, 10);
+        }
+        out.events.push(format!("{} bash!", s.name));
+        for e in enemies.iter_mut() {
+            if !e.alive || e.zone != player.zone {
+                continue;
+            }
+            let to_e = Vec3::new(e.pos.x - player.pos.x, 0.0, e.pos.z - player.pos.z);
+            let dist = to_e.length();
+            let max_d = reach.max(s.bash_shockwave_radius) + e.collision_radius + 0.35;
+            if dist <= max_d && (dist < 1.2 || s.bash_shockwave_radius > 0.1 || to_e.normalize_or_zero().dot(forward) >= 0.25) {
+                apply_damage_to_enemy(
+                    e,
+                    player,
+                    bash_dmg,
+                    bash_poise,
+                    bash_dtype,
+                    bash_elem,
+                    bash_status,
+                    s.is_greatshield,
+                    false,
+                    if s.is_greatshield { 1.85 } else { 1.30 },
+                    defeated_bosses,
+                    particles,
+                    out,
+                );
+            }
+        }
+        return;
+    }
+
+    // Handle Left-Hand Weapon Attack & Dual-Wield Powerstance Strike!
+    if matches!(kind, AttackKind::LeftWeaponLight | AttackKind::DualPowerstance) {
+        let forward = player.forward();
+        let is_powerstance = kind == AttackKind::DualPowerstance;
+        let (l_dmg, l_poise, l_range, l_arc, l_dtype, l_elem, l_status) =
+            match player.active_left_hand() {
+                HandEquipment::Weapon(lwid) => {
+                    let ls = lwid.stats();
+                    let lbd = compute_weapon_damage(
+                        lwid,
+                        player.temper_levels[lwid.index()],
+                        player.str_stat,
+                        player.dex,
+                        player.arc,
+                        None,
+                    );
+                    if is_powerstance {
+                        (
+                            (lbd.total + breakdown.total) * 0.82,
+                            (ls.poise_damage + stats.poise_damage) * 0.78,
+                            ls.range.max(stats.range) + 0.25,
+                            ls.swing_arc_rad.max(stats.swing_arc_rad).max(1.8),
+                            ls.damage_type,
+                            lbd.active_element,
+                            lbd.applied_status.or(breakdown.applied_status),
+                        )
+                    } else {
+                        (
+                            lbd.total,
+                            ls.poise_damage,
+                            ls.range + 0.15,
+                            ls.swing_arc_rad.max(1.2),
+                            ls.damage_type,
+                            lbd.active_element,
+                            lbd.applied_status,
+                        )
+                    }
+                }
+                _ => (14.0 + player.str_stat as f32 * 0.6, 12.0, 1.55, 1.4, DamageType::Strike, ElementKind::Physical, None),
+            };
+        let cos_half = (l_arc * 0.5).cos().min(0.45);
+        particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.1, 0.0) + forward * 0.85, if is_powerstance { Rgb::GOLD } else { Rgb::IRON }, if is_powerstance { 16 } else { 8 });
+        for e in enemies.iter_mut() {
+            if !e.alive || e.zone != player.zone {
+                continue;
+            }
+            let to_e = Vec3::new(e.pos.x - player.pos.x, 0.0, e.pos.z - player.pos.z);
+            let dist = to_e.length();
+            if dist <= l_range + e.collision_radius + 0.35 && (dist < 1.15 || to_e.normalize_or_zero().dot(forward) >= cos_half) {
+                apply_damage_to_enemy(
+                    e,
+                    player,
+                    l_dmg,
+                    l_poise,
+                    l_dtype,
+                    l_elem,
+                    l_status,
+                    is_powerstance,
+                    false,
+                    1.15,
+                    defeated_bosses,
+                    particles,
+                    out,
+                );
+            }
+        }
+        return;
+    }
+
     // Ranged primary weapons (Bows, Greatbows, Crossbows, Siege Arbalests, Censer) launch 3D projectiles
     if stats.is_ranged && !matches!(kind, AttackKind::WeaponArt(_)) {
         let dir = if let Some(ti) = locked_target_idx.filter(|&i| i < enemies.len() && enemies[i].alive) {
@@ -394,8 +525,14 @@ pub fn resolve_player_attack_release(
         } else {
             player.forward()
         };
-        let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy);
-        let dmg = breakdown.total * if is_heavy { stats.heavy_damage_mult } else { 1.0 };
+        let charge_bonus = match kind {
+            AttackKind::ChargedHeavy { charge_ratio_pct } => {
+                1.0 + 0.65 * (charge_ratio_pct as f32 / 100.0)
+            }
+            _ => 1.0,
+        };
+        let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy | AttackKind::ChargedHeavy { .. });
+        let dmg = breakdown.total * if is_heavy { stats.heavy_damage_mult } else { 1.0 } * charge_bonus;
         let burst = stats.burst_count.max(1) as i32;
         let proj_kind = if stats.explosive_radius > 0.5 {
             ProjectileKind::ExplosiveBolt
@@ -414,10 +551,10 @@ pub fn resolve_player_attack_release(
             projectiles.push(Projectile3D {
                 kind: proj_kind,
                 pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + rot_dir * 0.65,
-                vel: rot_dir * stats.projectile_speed.max(16.0),
+                vel: rot_dir * stats.projectile_speed.max(16.0) * (1.0 + (charge_bonus - 1.0) * 0.35),
                 gravity: if stats.weight >= 14.0 { -2.2 } else { -1.4 },
                 damage: dmg,
-                poise_damage: stats.poise_damage * if is_heavy { 1.35 } else { 1.0 },
+                poise_damage: stats.poise_damage * if is_heavy { 1.35 * charge_bonus } else { 1.0 },
                 damage_type: stats.damage_type,
                 element: breakdown.active_element,
                 color: stats.trail_color,
@@ -590,11 +727,22 @@ pub fn resolve_player_attack_release(
         stats.active_element(player.weapon_transformed)
     };
 
-    let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy | AttackKind::TransformAttack);
+    let is_heavy = matches!(
+        kind,
+        AttackKind::Heavy
+            | AttackKind::ChargedHeavy { .. }
+            | AttackKind::GuardCounter
+            | AttackKind::JumpHeavy
+            | AttackKind::TransformAttack
+    );
     let is_jump = matches!(kind, AttackKind::JumpLight | AttackKind::JumpHeavy);
     let combo_mult = match kind {
         AttackKind::Light(2) => 1.18,
         AttackKind::Heavy => stats.heavy_damage_mult,
+        AttackKind::ChargedHeavy { charge_ratio_pct } => {
+            stats.heavy_damage_mult * (1.0 + 0.65 * (charge_ratio_pct as f32 / 100.0))
+        }
+        AttackKind::GuardCounter => (stats.heavy_damage_mult * 1.18).max(1.60),
         AttackKind::JumpLight => 1.32,
         AttackKind::JumpHeavy => (stats.heavy_damage_mult * 1.15).max(1.55),
         AttackKind::TransformAttack => 1.48,
@@ -604,8 +752,17 @@ pub fn resolve_player_attack_release(
     let cos_half = (active_arc.max(0.85) * 0.5).cos().min(0.45);
     let forward = player.forward();
 
-    // Great Hammer heavy shockwave, Transform Attack sparks, or Jump Heavy aerial plunge impact ring
-    if matches!(kind, AttackKind::TransformAttack) {
+    // Charged Heavy full-release burst, Guard Counter chime, Transform Attack sparks, or Hammer/Jump shockwave
+    if let AttackKind::ChargedHeavy { charge_ratio_pct } = kind {
+        if charge_ratio_pct >= 80 {
+            particles.spawn_shockwave_ring(player.pos + forward * (active_range * 0.6), 2.8, Rgb::GOLD, 20);
+            out.shake_intensity = out.shake_intensity.max(0.24);
+            out.shake_duration = out.shake_duration.max(0.22);
+        }
+    } else if matches!(kind, AttackKind::GuardCounter) {
+        particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.2, 0.0) + forward * 0.9, Rgb::GOLD, 22);
+        out.events.push("Guard Counter!".to_string());
+    } else if matches!(kind, AttackKind::TransformAttack) {
         particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.1, 0.0) + forward * 1.0, Rgb::GOLD, 18);
     }
     if (stats.shockwave_radius > 0.1 && is_heavy) || matches!(kind, AttackKind::JumpHeavy) {
@@ -649,6 +806,10 @@ pub fn resolve_player_attack_release(
         let poise_dmg = stats.poise_damage
             * tf_poise_mult
             * match kind {
+                AttackKind::ChargedHeavy { charge_ratio_pct } => {
+                    1.45 + 0.85 * (charge_ratio_pct as f32 / 100.0)
+                }
+                AttackKind::GuardCounter => 1.85,
                 AttackKind::JumpHeavy => 1.75,
                 AttackKind::TransformAttack => 1.55,
                 AttackKind::JumpLight => 1.35,
@@ -726,9 +887,21 @@ pub fn resolve_enemy_hit_on_player(
     };
     let mitigated_dmg = (raw_dmg * (1.0 - def_ratio)).max(1.0);
 
-    if player.is_guarding {
-        let stam_cost = if attack_kind == EnemyAttackKind::Slam { 28.0 } else { 18.0 };
-        if player.stamina < 10.0 {
+    if player.is_guarding || player.is_shield_bash_guarding() {
+        let shield_st = player.equipped_shield().map(|s| s.stats());
+        let stam_mult = shield_st.map_or(1.0, |s| s.guard_stamina_mult);
+        let block_ratio = match shield_st {
+            Some(s) => {
+                if attack_kind == EnemyAttackKind::DarknessCast {
+                    s.elem_block
+                } else {
+                    s.phys_block
+                }
+            }
+            None => 0.72,
+        };
+        let stam_cost = (if attack_kind == EnemyAttackKind::Slam { 28.0 } else { 18.0 }) * stam_mult;
+        if player.stamina < 10.0 && !player.is_shield_bash_guarding() {
             player.guard_broken = true;
             player.is_guarding = false;
             player.stamina = 0.0;
@@ -740,8 +913,9 @@ pub fn resolve_enemy_hit_on_player(
             out.events.push("Guard broken".to_string());
         } else {
             player.stamina = (player.stamina - stam_cost).max(0.0);
-            player.stamina_regen_delay = 0.6;
-            player.hp = (player.hp - mitigated_dmg * 0.15).max(0.0);
+            player.stamina_regen_delay = 0.55;
+            player.guard_counter_window = 0.65; // Enables golden Guard-Counter on next Heavy!
+            player.hp = (player.hp - mitigated_dmg * (1.0 - block_ratio)).max(0.0);
             particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.15, 0.0), Rgb::IRON, 12);
             out.add_rumble(RumbleKind::LightHit);
             out.events.push("Guarded incoming strike".to_string());
@@ -1136,5 +1310,83 @@ mod tests {
             matches!(heavy_player.action, PlayerAction::Idle),
             "BlackIronJuggernaut poise should withstand first melee hit without staggering"
         );
+    }
+
+    #[test]
+    fn hold_to_charge_shield_bash_dual_wield_and_guard_counter_work() {
+        use crate::game::shields::ShieldId;
+        let save = SaveData::default();
+        let mut p = Player::from_save(&save);
+        p.pos = Vec3::ZERO;
+        p.yaw = 0.0;
+        p.zone = ZoneId::AshenSanctuary;
+        p.left_hand = HandEquipment::Shield(ShieldId::SpikedBoneShield);
+
+        // 1. Hold-to-charge builds charge_t pose and deals boosted damage!
+        p.try_start_charge_heavy().expect("start charge");
+        if let PlayerAction::Charging { elapsed_ms, max_charge_ms, .. } = &mut p.action {
+            *elapsed_ms = *max_charge_ms;
+        }
+        assert!(p.build_pose().charge_t >= 0.99);
+        let pct = p.release_charge_attack().expect("release charge");
+        assert_eq!(pct, 100);
+        assert!(matches!(
+            p.action,
+            PlayerAction::Attacking { kind: AttackKind::ChargedHeavy { charge_ratio_pct: 100 }, .. }
+        ));
+
+        // 2. Shield Bash deals real damage + Bleed + grants guard frames!
+        p.action = PlayerAction::Idle;
+        p.stamina = p.max_stamina;
+        let label = p.try_start_left_hand_attack().expect("shield bash");
+        assert_eq!(label, "Shield Bash");
+        assert!(p.is_shield_bash_guarding());
+        let mut target = Enemy::spawn("Husk", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 1.5), false);
+        let start_hp = target.hp;
+        let mut projs = Vec::new();
+        let mut fbs = Vec::new();
+        let mut fps = Vec::new();
+        let mut parts = ParticleSystem3D::new();
+        let mut bosses = [false; 4];
+        let mut out = CombatOutcomes::default();
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::ShieldBash(ShieldId::SpikedBoneShield),
+            std::slice::from_mut(&mut target),
+            &mut projs,
+            &mut fbs,
+            &mut fps,
+            &mut parts,
+            &mut bosses,
+            None,
+            false,
+            &mut out,
+        );
+        assert!(target.hp < start_hp - 30.0, "Spiked Bone Shield bash must deal real damage");
+        assert!(target.bleed_buildup > 0.0, "Spiked Bone Shield bash must apply Bleed");
+
+        // 3. Guarding opens Guard-Counter window -> Heavy triggers GuardCounter!
+        p.action = PlayerAction::Idle;
+        p.is_guarding = true;
+        p.stamina = p.max_stamina;
+        resolve_enemy_hit_on_player(&mut target, EnemyAttackKind::Melee, &mut p, &mut parts, &mut out);
+        assert!(p.guard_counter_window > 0.5);
+        p.try_start_charge_heavy().expect("guard counter");
+        assert!(matches!(
+            p.action,
+            PlayerAction::Attacking { kind: AttackKind::GuardCounter, .. }
+        ));
+
+        // 4. Dual-wielding Left-Hand weapon triggers Powerstance Strike!
+        p.action = PlayerAction::Idle;
+        p.guard_counter_window = 0.0;
+        p.stamina = p.max_stamina;
+        p.left_hand = HandEquipment::Weapon(WeaponId::BloodlettingDirk);
+        let ps_label = p.try_start_left_hand_attack().expect("powerstance");
+        assert_eq!(ps_label, "Dual Powerstance Strike");
+        assert!(matches!(
+            p.action,
+            PlayerAction::Attacking { kind: AttackKind::DualPowerstance, .. }
+        ));
     }
 }

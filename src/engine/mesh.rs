@@ -2721,6 +2721,18 @@ pub struct ActorPose {
     pub roll_tier: u8,
     /// Whether a Bloodborne-style Trick Weapon is in its transformed state.
     pub weapon_transformed: bool,
+    /// Hold-to-charge animation progress `[0.0, 1.0]` for charged weapon/bow/magic attacks.
+    pub charge_t: f32,
+    /// True when charging a magic spell (both hands channel a glowing orb).
+    pub charge_is_magic: bool,
+    /// Independent Left-Hand attack / Shield-Bash progress `[0.0, 1.0]`.
+    pub left_attack_t: f32,
+    /// Optional weapon rendered in the player's Left Hand for dual-wielding / Powerstance.
+    pub left_weapon_mesh: Option<WeaponMeshKind>,
+    /// Shield mesh style index `0..=6` matching `ShieldId`.
+    pub shield_style: u8,
+    /// Optional spell catalyst (`Some(0)` = Pale Glint Staff, `Some(1)` = Ember Ash Talisman) in Left Hand.
+    pub left_catalyst_style: Option<u8>,
 }
 
 impl Default for ActorPose {
@@ -2744,6 +2756,12 @@ impl Default for ActorPose {
             weapon_weight: 4.5,
             roll_tier: 0,
             weapon_transformed: false,
+            charge_t: 0.0,
+            charge_is_magic: false,
+            left_attack_t: 0.0,
+            left_weapon_mesh: None,
+            shield_style: 2,
+            left_catalyst_style: None,
         }
     }
 }
@@ -4414,6 +4432,26 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
             kf.torso_pitch += overshoot * 0.55;
             kf.w_pitch += overshoot * 0.45;
         }
+    } else if pose.charge_t > 0.001 {
+        // Distinct Hold-to-Charge animation per weapon/magic category!
+        let ct = sanitize_unit(pose.charge_t);
+        let tremor = (ct * 38.0).sin() * 0.025 * ct;
+        if pose.charge_is_magic {
+            kf.hip_drop = -0.06 * ct;
+            kf.torso_pitch = -0.10 * ct;
+            kf.r_pitch = lerpf(kf.r_pitch, -1.55, ct) + tremor;
+            kf.r_yaw = lerpf(kf.r_yaw, 0.35, ct);
+            kf.r_roll = lerpf(kf.r_roll, 0.25, ct);
+            kf.r_elbow = lerpf(kf.r_elbow, 0.65, ct);
+        } else {
+            let (k_wind, _, _) = weapon_attack_keyframes(pose.weapon_anim, 3, weight_norm);
+            let deep = smoothstep01(ct);
+            kf = idle_kf.lerp(k_wind, deep);
+            kf.hip_drop -= 0.06 * deep;
+            kf.torso_yaw -= 0.18 * deep;
+            kf.r_pitch += tremor;
+            kf.w_pitch += tremor * 1.4;
+        }
     } else {
         // Subtle natural locomotion counter-swing on idle weapon carry
         kf.r_pitch += stride * (0.28 - weight_norm * 0.12);
@@ -4423,11 +4461,42 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
     let mut l_pitch = -stride * 0.35;
     let mut l_roll = 0.0f32;
     let mut l_elbow_bend = 0.45f32;
-    let mut two_handed = default_two_handed && !pose.guard && stagger <= 0.001;
-    if atk > 0.001 && matches!(attack_tag, 3 | 4) && pose.weapon_anim != WeaponAnimKind::DaggerFlurry && !pose.guard {
+    let mut two_handed = default_two_handed
+        && !pose.guard
+        && stagger <= 0.001
+        && pose.left_weapon_mesh.is_none()
+        && pose.left_attack_t <= 0.001
+        && !pose.charge_is_magic;
+    if atk > 0.001
+        && matches!(attack_tag, 3 | 4)
+        && pose.weapon_anim != WeaponAnimKind::DaggerFlurry
+        && !pose.guard
+        && pose.left_weapon_mesh.is_none()
+        && pose.left_attack_t <= 0.001
+    {
         if pose.weapon_weight >= 7.5 {
             two_handed = true;
         }
+    }
+
+    if pose.charge_t > 0.001 && pose.charge_is_magic {
+        let ct = sanitize_unit(pose.charge_t);
+        two_handed = false;
+        l_pitch = lerpf(l_pitch, -1.52, ct);
+        l_roll = lerpf(0.0, -0.35, ct);
+        l_elbow_bend = 0.62;
+    }
+
+    if pose.left_attack_t > 0.001 {
+        let lat = sanitize_unit(pose.left_attack_t);
+        two_handed = false;
+        // Independent Left-Arm Shield Bash thrust or Left-Hand Weapon swing!
+        let arc = (lat * PI).sin();
+        l_pitch = lerpf(-0.35, -1.78, arc);
+        l_roll = lerpf(0.35, -0.45, lat);
+        l_elbow_bend = lerpf(0.85, 0.15, arc);
+        kf.torso_yaw += 0.35 * (lat * PI).sin();
+        kf.step_z += 0.16 * arc;
     }
 
     if pose.guard {
@@ -5157,6 +5226,56 @@ fn build_player_armor_upper(
     }
 }
 
+/// Builds one of 7 distinct 3D Shield meshes (`0..=6` matching `ShieldId`).
+pub fn build_shield_mesh(style: u8) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(32);
+    match style {
+        0 => {
+            // Tattered Buckler: compact octagonal dueling buckler
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.0, -0.025), Vec3::new(0.0, 0.0, 0.025), 0.19, 0.17, 6, true, true, Rgb::RUST, MAT_METAL, 0.0);
+            push_octahedron(&mut tris, Vec3::new(0.0, 0.0, 0.045), 0.06, 0.06, Rgb::IRON, MAT_METAL, 0.0);
+        }
+        1 => {
+            // Ashwood Round Shield: medium charred-oak round shield with iron rim boss
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.0, -0.028), Vec3::new(0.0, 0.0, 0.028), 0.27, 0.25, 8, true, true, Rgb::new(86, 56, 38), MAT_STONE, 0.0);
+            push_octahedron(&mut tris, Vec3::new(0.0, 0.0, 0.05), 0.08, 0.08, Rgb::IRON, MAT_METAL, 0.0);
+        }
+        3 => {
+            // Spiked Bone Shield: dark bone targe bristling with outward spikes!
+            push_box(&mut tris, Vec3::ZERO, Vec3::new(0.22, 0.30, 0.032), Rgb::ASH.lerp(Rgb::DARK_STONE, 0.45), MAT_STONE, 0.0);
+            for (sx, sy) in [(0.0f32, 0.0f32), (-0.11, 0.14), (0.11, 0.14), (-0.11, -0.14), (0.11, -0.14)] {
+                push_frustum_prism(&mut tris, Vec3::new(sx, sy, 0.032), Vec3::new(sx * 1.15, sy * 1.15, 0.18), 0.036, 0.0, 4, true, false, Rgb::BLOOD.lerp(Rgb::ASH, 0.55), MAT_METAL, 0.0);
+            }
+        }
+        4 => {
+            // Silver Crest Shield: mirror-polished reflective MAT_POLISHED_METAL heater shield
+            push_box(&mut tris, Vec3::ZERO, Vec3::new(0.23, 0.34, 0.034), Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+            push_box(&mut tris, Vec3::new(0.0, 0.04, 0.036), Vec3::new(0.05, 0.24, 0.014), Rgb::GOLD, MAT_POLISHED_METAL, 0.12);
+            push_box(&mut tris, Vec3::new(0.0, 0.08, 0.036), Vec3::new(0.15, 0.045, 0.014), Rgb::GOLD, MAT_POLISHED_METAL, 0.12);
+        }
+        5 => {
+            // Tower Greatshield: massive rectangular riveted iron fortress door!
+            push_box(&mut tris, Vec3::ZERO, Vec3::new(0.32, 0.58, 0.052), Rgb::new(62, 68, 80), MAT_METAL, 0.0);
+            push_box(&mut tris, Vec3::new(0.0, 0.0, 0.055), Vec3::new(0.06, 0.52, 0.018), Rgb::IRON, MAT_METAL, 0.0);
+            push_box(&mut tris, Vec3::new(0.0, 0.20, 0.055), Vec3::new(0.28, 0.045, 0.018), Rgb::RUST, MAT_METAL, 0.0);
+            push_box(&mut tris, Vec3::new(0.0, -0.20, 0.055), Vec3::new(0.28, 0.045, 0.018), Rgb::RUST, MAT_METAL, 0.0);
+        }
+        6 => {
+            // Obsidian Caldera Greatshield: volcanic monolith shield with glowing lava fissures!
+            push_box(&mut tris, Vec3::ZERO, Vec3::new(0.34, 0.62, 0.056), Rgb::ABYSS.lerp(Rgb::DARK_STONE, 0.35), MAT_METAL, 0.0);
+            push_box(&mut tris, Vec3::new(0.0, 0.0, 0.058), Vec3::new(0.045, 0.52, 0.018), Rgb::EMBER, MAT_EMISSIVE, 1.45);
+            push_box(&mut tris, Vec3::new(0.0, 0.12, 0.058), Vec3::new(0.26, 0.038, 0.018), Rgb::EMBER, MAT_EMISSIVE, 1.35);
+            push_octahedron(&mut tris, Vec3::new(0.0, 0.0, 0.085), 0.11, 0.14, Rgb::GOLD, MAT_EMISSIVE, 1.55);
+        }
+        _ => {
+            // 2: Iron Kite Shield (default classic steel kite)
+            push_box(&mut tris, Vec3::ZERO, Vec3::new(0.22, 0.34, 0.035), Rgb::DARK_STONE.lerp(Rgb::IRON, 0.48), MAT_METAL, 0.0);
+            push_box(&mut tris, Vec3::new(0.0, 0.0, 0.036), Vec3::new(0.035, 0.28, 0.012), Rgb::IRON, MAT_METAL, 0.0);
+        }
+    }
+    tris
+}
+
 pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triangle3D> {
     let a = compute_pose_angles(pose);
     let rig = compute_player_rig(pose);
@@ -5262,29 +5381,54 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         0.0,
     );
 
-    if pose.has_shield {
-        let shield_rot = if pose.guard {
+    if let Some(lw) = pose.left_weapon_mesh {
+        // Dual-wielding Left-Hand Weapon!
+        let lw_rot = l_arm_rot * Mat4::from_rotation_x(0.82 - pose.left_attack_t * 0.65);
+        let lw_socket = Mat4::from_translation(l_hand) * lw_rot;
+        append_weapon_in_socket(&mut upper, lw, lw_socket, 0.88, None);
+    } else if let Some(cat_style) = pose.left_catalyst_style {
+        // Left-Hand Spell Catalyst (Pale Glint Staff or Ember Ash Talisman)
+        let cat_mat = Mat4::from_translation(l_hand) * l_arm_rot * Mat4::from_rotation_x(0.75);
+        let mut c_tris = Vec::with_capacity(28);
+        if cat_style == 0 {
+            push_frustum_prism(&mut c_tris, Vec3::new(0.0, -0.32, 0.0), Vec3::new(0.0, 0.86, 0.0), 0.024, 0.022, 6, true, true, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            push_octahedron(&mut c_tris, Vec3::new(0.0, 0.94, 0.0), 0.09, 0.14, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.45);
+        } else {
+            push_box_bounds(&mut c_tris, Vec3::new(-0.07, -0.02, -0.02), Vec3::new(0.07, 0.22, 0.02), Rgb::GOLD, MAT_METAL, 0.2);
+            push_octahedron(&mut c_tris, Vec3::new(0.0, 0.14, 0.05), 0.07, 0.09, Rgb::EMBER, MAT_EMISSIVE, 1.45);
+        }
+        transform_mesh(&mut c_tris, cat_mat);
+        upper.extend(c_tris);
+    } else if pose.has_shield {
+        let bash_fwd = (sanitize_unit(pose.left_attack_t) * PI).sin();
+        let shield_rot = if pose.guard || bash_fwd > 0.05 {
             l_arm_rot * Mat4::from_rotation_x(0.88)
         } else {
             l_arm_rot * Mat4::from_rotation_y(0.72)
         };
-        let shield_offset = if pose.guard {
-            Vec3::new(-0.04, 0.02, 0.10)
+        let shield_offset = if pose.guard || bash_fwd > 0.05 {
+            Vec3::new(-0.04, 0.02, 0.10 + bash_fwd * 0.24)
         } else if rig.two_handed {
-            // Slung slightly outward on the left forearm while two-handing
             Vec3::new(0.14, -0.04, -0.08)
         } else {
             Vec3::new(0.06, 0.02, 0.08)
         };
         let shield_mat = Mat4::from_translation(l_hand + shield_offset) * shield_rot;
-        push_transformed_box(
-            &mut upper,
-            shield_mat,
-            Vec3::new(0.22, 0.34, 0.035),
-            Rgb::DARK_STONE.lerp(Rgb::IRON, 0.45),
-            MAT_METAL,
-            0.0,
-        );
+        let mut s_tris = build_shield_mesh(pose.shield_style);
+        transform_mesh(&mut s_tris, shield_mat);
+        upper.extend(s_tris);
+    }
+
+    // Glowing channeling orb between hands while charging a magic spell!
+    if pose.charge_t > 0.05 && pose.charge_is_magic {
+        let ct = sanitize_unit(pose.charge_t);
+        let orb_pos = (r_hand + l_hand) * 0.5 + Vec3::new(0.0, 0.05, 0.16);
+        let orb_col = if pose.left_catalyst_style == Some(1) {
+            Rgb::EMBER
+        } else {
+            Rgb::PALE_FLAME
+        };
+        push_octahedron(&mut upper, orb_pos, 0.06 + ct * 0.10, 0.06 + ct * 0.10, orb_col, MAT_EMISSIVE, 1.4 + ct * 0.9);
     }
 
     transform_mesh(&mut upper, torso_mat);
@@ -6328,7 +6472,13 @@ mod tests {
         };
         let m_with = build_player_mesh(&guard_with_shield, WeaponMeshKind::ForgottenBlade);
         let m_without = build_player_mesh(&guard_no_shield, WeaponMeshKind::ForgottenBlade);
-        assert_eq!(m_with.len(), m_without.len() + 12);
+        assert_eq!(
+            m_with.len(),
+            m_without.len() + build_shield_mesh(guard_with_shield.shield_style).len()
+        );
+        for style in 0..7u8 {
+            assert_valid_mesh(&build_shield_mesh(style), &format!("shield_{style}"));
+        }
         let shield_tris = &m_with[m_without.len()..];
         let mut z_sum = 0.0f32;
         let mut v_count = 0usize;

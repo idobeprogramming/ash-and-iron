@@ -9,6 +9,7 @@ use crate::game::armors::{
 };
 use crate::game::items::{ItemBelt, ItemId, ResinBuff};
 use crate::game::save::{BloodstainData, SaveData};
+use crate::game::shields::{CatalystId, HandEquipment, ShieldId, SHIELD_COUNT};
 use crate::game::weapons::{
     apply_temper, compute_weapon_damage, effective_damage, DamageBreakdown, TemperError,
     WeaponAnimStyle, WeaponArtKind, WeaponId, WEAPON_COUNT,
@@ -20,9 +21,14 @@ use glam::{Mat4, Vec3};
 pub enum AttackKind {
     Light(u8), // combo 0, 1, 2
     Heavy,
+    ChargedHeavy { charge_ratio_pct: u8 },
+    GuardCounter,
     JumpLight,
     JumpHeavy,
     TransformAttack,
+    LeftWeaponLight,
+    DualPowerstance,
+    ShieldBash(ShieldId),
     WeaponArt(WeaponArtKind),
 }
 
@@ -30,6 +36,12 @@ pub enum AttackKind {
 pub enum PlayerAction {
     Idle,
     Rolling { elapsed: u32, duration_ms: u32 },
+    Charging {
+        elapsed_ms: u32,
+        max_charge_ms: u32,
+        is_left: bool,
+        is_magic: bool,
+    },
     Attacking {
         kind: AttackKind,
         elapsed_ms: u32,
@@ -88,6 +100,12 @@ pub struct Player {
     pub weapon_transformed: bool,
     pub unlocked_weapons: Vec<WeaponId>,
     pub temper_levels: [u8; WEAPON_COUNT],
+    pub left_hand: HandEquipment,
+    pub left_hand_alt: HandEquipment,
+    pub active_left_slot: u8,
+    pub unlocked_shields: Vec<ShieldId>,
+    pub shield_temper_levels: [u8; SHIELD_COUNT],
+    pub unlocked_catalysts: Vec<CatalystId>,
     pub equipped_armor: ArmorId,
     pub unlocked_armors: Vec<ArmorId>,
     pub item_belt: ItemBelt,
@@ -100,6 +118,7 @@ pub struct Player {
     pub combo_reset_timer: f32,
     pub iframe_timer: f32,
     pub hit_flash_timer: f32,
+    pub guard_counter_window: f32,
     pub guard_broken: bool,
     pub bloodstain: Option<BloodstainData>,
 
@@ -192,6 +211,12 @@ impl Player {
             weapon_transformed: false,
             unlocked_weapons: unlocked,
             temper_levels: save.temper_levels,
+            left_hand: save.left_hand,
+            left_hand_alt: save.left_hand_alt,
+            active_left_slot: save.active_left_slot.min(1),
+            unlocked_shields: save.unlocked_shields.clone(),
+            shield_temper_levels: save.shield_temper_levels,
+            unlocked_catalysts: save.unlocked_catalysts.clone(),
             equipped_armor: save.equipped_armor,
             unlocked_armors,
             item_belt: save.item_belt.clone(),
@@ -202,6 +227,7 @@ impl Player {
             combo_reset_timer: 0.0,
             iframe_timer: 0.0,
             hit_flash_timer: 0.0,
+            guard_counter_window: 0.0,
             guard_broken: false,
             bloodstain: save.bloodstain,
             dodges_triggered: 0,
@@ -235,6 +261,12 @@ impl Player {
         save.player_pos = Some(self.pos);
         save.unlocked_weapons = self.unlocked_weapons.clone();
         save.temper_levels = self.temper_levels;
+        save.left_hand = self.left_hand;
+        save.left_hand_alt = self.left_hand_alt;
+        save.active_left_slot = self.active_left_slot;
+        save.unlocked_shields = self.unlocked_shields.clone();
+        save.shield_temper_levels = self.shield_temper_levels;
+        save.unlocked_catalysts = self.unlocked_catalysts.clone();
         save.equipped_armor = self.equipped_armor;
         save.unlocked_armors = self.unlocked_armors.clone();
         save.item_belt = self.item_belt.clone();
@@ -474,7 +506,71 @@ impl Player {
 
     #[inline]
     pub fn current_equip_load(&self) -> f32 {
-        self.equipped_armor.stats().weight + self.active_weapon().stats().weight
+        self.equipped_armor.stats().weight
+            + self.active_weapon().stats().weight
+            + self.active_left_hand().weight()
+    }
+
+    #[inline]
+    pub fn active_left_hand(&self) -> HandEquipment {
+        if self.active_left_slot == 1 {
+            self.left_hand_alt
+        } else {
+            self.left_hand
+        }
+    }
+
+    #[inline]
+    pub fn equipped_shield(&self) -> Option<ShieldId> {
+        match self.active_left_hand() {
+            HandEquipment::Shield(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    pub fn unlock_shield(&mut self, id: ShieldId) -> bool {
+        if self.unlocked_shields.contains(&id) {
+            false
+        } else {
+            self.unlocked_shields.push(id);
+            true
+        }
+    }
+
+    pub fn unlock_catalyst(&mut self, id: CatalystId) -> bool {
+        if self.unlocked_catalysts.contains(&id) {
+            false
+        } else {
+            self.unlocked_catalysts.push(id);
+            true
+        }
+    }
+
+    pub fn equip_left_hand(&mut self, eq: HandEquipment) {
+        if self.active_left_slot == 1 {
+            self.left_hand_alt = eq;
+        } else {
+            self.left_hand = eq;
+        }
+    }
+
+    pub fn swap_left_hand_slot(&mut self) {
+        self.active_left_slot = 1 - self.active_left_slot;
+    }
+
+    /// True during Shield Bash active frames (acts as both attack and block!).
+    #[inline]
+    pub fn is_shield_bash_guarding(&self) -> bool {
+        matches!(
+            self.action,
+            PlayerAction::Attacking {
+                kind: AttackKind::ShieldBash(_),
+                elapsed_ms,
+                windup_ms,
+                active_ms,
+                ..
+            } if elapsed_ms <= windup_ms + active_ms
+        )
     }
 
     #[inline]
@@ -637,7 +733,14 @@ impl Player {
                 let in_swing = elapsed_ms >= windup_ms / 2 && elapsed_ms <= windup_ms + active_ms;
                 in_swing
                     && (stats.hyper_armor
-                        || matches!(kind, AttackKind::Heavy | AttackKind::WeaponArt(_)))
+                        || matches!(
+                            kind,
+                            AttackKind::Heavy
+                                | AttackKind::ChargedHeavy { .. }
+                                | AttackKind::GuardCounter
+                                | AttackKind::ShieldBash(_)
+                                | AttackKind::WeaponArt(_)
+                        ))
             }
             _ => false,
         }
@@ -756,6 +859,187 @@ impl Player {
         Ok(())
     }
 
+    /// Begins Hold-to-Charge Heavy Attack (or fires an instant Guard-Counter if just blocked!).
+    pub fn try_start_charge_heavy(&mut self) -> Result<(), &'static str> {
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        // Airborne Heavy is an instant Jump Heavy plunge!
+        if !self.is_grounded {
+            return self.try_start_attack(true);
+        }
+        // Instant Guard-Counter if blocking an enemy strike within the last 0.65s!
+        if self.guard_counter_window > 0.0 {
+            let stats = self.active_weapon().stats();
+            let cost = stats.heavy_stamina_cost * 0.85;
+            if self.stamina < cost * 0.6 {
+                return Err("Insufficient stamina");
+            }
+            self.stamina = (self.stamina - cost).max(0.0);
+            self.stamina_regen_delay = 0.50;
+            self.guard_counter_window = 0.0;
+            self.is_guarding = false;
+            self.action = PlayerAction::Attacking {
+                kind: AttackKind::GuardCounter,
+                elapsed_ms: 0,
+                windup_ms: (stats.windup_sec * 850.0).round().max(110.0) as u32,
+                active_ms: 140,
+                recovery_ms: 240,
+                hit_emitted: false,
+            };
+            return Ok(());
+        }
+        let stats = self.active_weapon().stats();
+        if self.stamina < stats.heavy_stamina_cost * 0.65 {
+            return Err("Insufficient stamina");
+        }
+        self.is_guarding = false;
+        let max_charge_ms = (720.0 + stats.weight * 18.0).clamp(680.0, 1050.0) as u32;
+        self.action = PlayerAction::Charging {
+            elapsed_ms: 0,
+            max_charge_ms,
+            is_left: false,
+            is_magic: false,
+        };
+        Ok(())
+    }
+
+    /// Releases a held Charge Heavy Attack, scaling damage & poise smoothly from tap -> 100% charged!
+    pub fn release_charge_attack(&mut self) -> Option<u8> {
+        let PlayerAction::Charging {
+            elapsed_ms,
+            max_charge_ms,
+            is_magic,
+            ..
+        } = self.action
+        else {
+            return None;
+        };
+        if is_magic {
+            return None;
+        }
+        let stats = self.active_weapon().stats();
+        let tf = if self.weapon_transformed { stats.trick_form } else { None };
+        let tf_stam = tf.map_or(1.0, |t| t.stamina_mult);
+        let ratio = (elapsed_ms as f32 / max_charge_ms.max(1) as f32).clamp(0.0, 1.0);
+        let pct = (ratio * 100.0).round() as u8;
+        let cost = stats.heavy_stamina_cost * tf_stam * (1.0 + 0.30 * ratio);
+        self.stamina = (self.stamina - cost).max(0.0);
+        self.stamina_regen_delay = 0.62;
+        self.combo_step = 0;
+
+        let kind = if elapsed_ms < 190 {
+            AttackKind::Heavy
+        } else {
+            AttackKind::ChargedHeavy {
+                charge_ratio_pct: pct,
+            }
+        };
+        let windup_ms = if elapsed_ms < 190 {
+            (stats.windup_sec * 1200.0).round() as u32
+        } else {
+            // Already coiled during charge -> explosive fast release!
+            (stats.windup_sec * 520.0).round().max(85.0) as u32
+        };
+        let active_ms = (stats.active_sec * 1150.0).round().max(105.0) as u32;
+        let recovery_ms = (stats.recovery_sec * (1200.0 + 350.0 * ratio)).round() as u32;
+        self.action = PlayerAction::Attacking {
+            kind,
+            elapsed_ms: 0,
+            windup_ms,
+            active_ms,
+            recovery_ms,
+            hit_emitted: false,
+        };
+        Some(pct)
+    }
+
+    /// Independent Left-Hand Attack (`H` / LB+RB):
+    /// - Equipped Shield -> **Shield Bash / Greatshield Slam** (deals STR damage + Bleed/Fire + active guard!)
+    /// - Equipped Left-Hand Weapon -> **Dual Powerstance Strike** (if paired with melee RH) or **Left Weapon Strike**!
+    pub fn try_start_left_hand_attack(&mut self) -> Result<&'static str, &'static str> {
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        match self.active_left_hand() {
+            HandEquipment::Shield(sid) => {
+                let s = sid.stats();
+                if self.stamina < s.bash_stamina * 0.65 {
+                    return Err("Insufficient stamina for Shield Bash");
+                }
+                self.stamina = (self.stamina - s.bash_stamina).max(0.0);
+                self.stamina_regen_delay = 0.52;
+                self.is_guarding = false;
+                let (w, a, r) = if s.is_greatshield {
+                    (230, 150, 290)
+                } else {
+                    (145, 130, 210)
+                };
+                self.action = PlayerAction::Attacking {
+                    kind: AttackKind::ShieldBash(sid),
+                    elapsed_ms: 0,
+                    windup_ms: w,
+                    active_ms: a,
+                    recovery_ms: r,
+                    hit_emitted: false,
+                };
+                Ok(if s.is_greatshield { "Greatshield Slam" } else { "Shield Bash" })
+            }
+            HandEquipment::Weapon(lwid) => {
+                let lstats = lwid.stats();
+                let rstats = self.active_weapon().stats();
+                let powerstance = !rstats.is_ranged && !lstats.is_ranged;
+                let cost = if powerstance {
+                    (lstats.stamina_cost + rstats.stamina_cost) * 0.72
+                } else {
+                    lstats.stamina_cost
+                };
+                if self.stamina < cost * 0.65 {
+                    return Err("Insufficient stamina");
+                }
+                self.stamina = (self.stamina - cost).max(0.0);
+                self.stamina_regen_delay = 0.55;
+                self.is_guarding = false;
+                let kind = if powerstance {
+                    AttackKind::DualPowerstance
+                } else {
+                    AttackKind::LeftWeaponLight
+                };
+                let windup_ms = (lstats.windup_sec * 1000.0).round().max(90.0) as u32;
+                let active_ms = (lstats.active_sec * 1000.0).round().max(100.0) as u32;
+                let recovery_ms = (lstats.recovery_sec * 1050.0).round() as u32;
+                self.action = PlayerAction::Attacking {
+                    kind,
+                    elapsed_ms: 0,
+                    windup_ms,
+                    active_ms,
+                    recovery_ms,
+                    hit_emitted: false,
+                };
+                Ok(if powerstance { "Dual Powerstance Strike" } else { "Left-Hand Strike" })
+            }
+            HandEquipment::Catalyst(_) => {
+                Err("Press G to cast spells with your Catalyst")
+            }
+            HandEquipment::Empty => {
+                if self.stamina < 10.0 {
+                    return Err("Insufficient stamina");
+                }
+                self.stamina = (self.stamina - 10.0).max(0.0);
+                self.stamina_regen_delay = 0.40;
+                self.action = PlayerAction::Attacking {
+                    kind: AttackKind::LeftWeaponLight,
+                    elapsed_ms: 0,
+                    windup_ms: 100,
+                    active_ms: 100,
+                    recovery_ms: 170,
+                    hit_emitted: false,
+                };
+                Ok("Left Fist Jab")
+            }
+        }
+    }
+
     pub fn try_start_parry_or_art(&mut self, force_parry: bool) -> Result<bool, &'static str> {
         if !self.can_act() {
             return Err("Busy");
@@ -790,9 +1074,12 @@ impl Player {
         self.stamina = (self.stamina - 12.0).max(0.0);
         self.stamina_regen_delay = 0.45;
         self.is_guarding = false;
+        let parry_window = self
+            .equipped_shield()
+            .map_or(200, |s| s.stats().parry_window_ms);
         self.action = PlayerAction::Parrying {
             elapsed_ms: 0,
-            window_ms: 220,
+            window_ms: parry_window,
             recovery_ms: 210,
         };
         Ok(false) // false = parry
@@ -842,11 +1129,21 @@ impl Player {
     /// Builds the animated `ActorPose` for 3D rendering of the player character.
     pub fn build_pose(&self) -> ActorPose {
         let w_stats = self.active_weapon().stats();
+        let (has_shield, shield_style, left_weapon_mesh, left_catalyst_style) =
+            match self.active_left_hand() {
+                HandEquipment::Shield(sid) => (!w_stats.is_ranged, sid.index() as u8, None, None),
+                HandEquipment::Weapon(wid) => (false, 2, Some(WeaponMeshKind::from_index(wid.index())), None),
+                HandEquipment::Catalyst(cid) => (false, 2, None, Some(cid.index() as u8)),
+                HandEquipment::Empty => (false, 2, None, None),
+            };
         let mut pose = ActorPose {
             walk_phase: self.walk_phase,
             guard: self.is_guarding,
             hit_flash: self.hit_flash_timer > 0.0,
-            has_shield: !w_stats.is_ranged,
+            has_shield,
+            shield_style,
+            left_weapon_mesh,
+            left_catalyst_style,
             resin_color: self.active_resin.as_ref().map(|r| match r.element {
                 crate::game::weapons::ElementKind::Fire => crate::engine::terminal::Rgb::EMBER,
                 crate::game::weapons::ElementKind::Frost => crate::engine::terminal::Rgb::PALE_FLAME,
@@ -867,6 +1164,15 @@ impl Player {
             } => {
                 pose.roll_t = (elapsed as f32 / duration_ms.max(1) as f32).clamp(0.0, 1.0);
             }
+            PlayerAction::Charging {
+                elapsed_ms,
+                max_charge_ms,
+                is_magic,
+                ..
+            } => {
+                pose.charge_t = (elapsed_ms as f32 / max_charge_ms.max(1) as f32).clamp(0.05, 1.0);
+                pose.charge_is_magic = is_magic;
+            }
             PlayerAction::Attacking {
                 kind,
                 elapsed_ms,
@@ -876,28 +1182,45 @@ impl Player {
                 ..
             } => {
                 let total = (windup_ms + active_ms + recovery_ms).max(1) as f32;
-                pose.attack_t = (elapsed_ms as f32 / total).clamp(0.01, 1.0);
+                let progress = (elapsed_ms as f32 / total).clamp(0.01, 1.0);
                 pose.windup_frac = (windup_ms as f32 / total).clamp(0.14, 0.52);
                 pose.active_end_frac =
                     ((windup_ms + active_ms) as f32 / total).clamp(pose.windup_frac + 0.12, 0.85);
                 match kind {
                     AttackKind::Light(c) => {
+                        pose.attack_t = progress;
                         pose.attack_combo = c % 3;
                         pose.attack_kind_tag = c % 3;
                     }
-                    AttackKind::Heavy | AttackKind::JumpHeavy => {
+                    AttackKind::Heavy
+                    | AttackKind::ChargedHeavy { .. }
+                    | AttackKind::GuardCounter
+                    | AttackKind::JumpHeavy => {
+                        pose.attack_t = progress;
                         pose.attack_combo = 2;
                         pose.attack_kind_tag = 3;
                     }
                     AttackKind::JumpLight => {
+                        pose.attack_t = progress;
                         pose.attack_combo = 1;
                         pose.attack_kind_tag = 2;
                     }
                     AttackKind::TransformAttack => {
+                        pose.attack_t = progress;
                         pose.attack_combo = 2;
                         pose.attack_kind_tag = 3;
                     }
+                    AttackKind::LeftWeaponLight | AttackKind::ShieldBash(_) => {
+                        pose.left_attack_t = progress;
+                    }
+                    AttackKind::DualPowerstance => {
+                        pose.attack_t = progress;
+                        pose.left_attack_t = progress;
+                        pose.attack_combo = 1;
+                        pose.attack_kind_tag = 3;
+                    }
                     AttackKind::WeaponArt(_) => {
+                        pose.attack_t = progress;
                         pose.attack_combo = 2;
                         pose.attack_kind_tag = 4;
                     }

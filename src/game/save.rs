@@ -5,6 +5,7 @@ use crate::engine::raytracer::{RtMode, RtQuality};
 use crate::game::armors::ArmorId;
 use crate::game::classes::CharacterClass;
 use crate::game::items::ItemBelt;
+use crate::game::shields::{CatalystId, HandEquipment, ShieldId, SHIELD_COUNT};
 use crate::game::weapons::{WeaponId, MAX_TEMPER_LEVEL, WEAPON_COUNT};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -117,6 +118,22 @@ fn default_temper_levels() -> [u8; WEAPON_COUNT] {
     [0; WEAPON_COUNT]
 }
 
+fn default_shield_temper_levels() -> [u8; SHIELD_COUNT] {
+    [0; SHIELD_COUNT]
+}
+
+fn default_left_hand() -> HandEquipment {
+    HandEquipment::Shield(ShieldId::IronKiteShield)
+}
+
+fn default_left_hand_alt() -> HandEquipment {
+    HandEquipment::Empty
+}
+
+fn default_unlocked_shields() -> Vec<ShieldId> {
+    vec![ShieldId::TatteredBuckler, ShieldId::IronKiteShield]
+}
+
 fn deserialize_u8_array_compat<'de, D, const N: usize>(
     deserializer: D,
 ) -> Result<[u8; N], D::Error>
@@ -215,6 +232,19 @@ pub struct SaveData {
     pub unlocked_weapons: Vec<WeaponId>,
     #[serde(default = "default_temper_levels", deserialize_with = "deserialize_u8_array_compat")]
     pub temper_levels: [u8; WEAPON_COUNT],
+    // Symmetrical Left-Hand equipment (Shield, Weapon, or Catalyst)
+    #[serde(default = "default_left_hand")]
+    pub left_hand: HandEquipment,
+    #[serde(default = "default_left_hand_alt")]
+    pub left_hand_alt: HandEquipment,
+    #[serde(default)]
+    pub active_left_slot: u8,
+    #[serde(default = "default_unlocked_shields")]
+    pub unlocked_shields: Vec<ShieldId>,
+    #[serde(default = "default_shield_temper_levels", deserialize_with = "deserialize_u8_array_compat")]
+    pub shield_temper_levels: [u8; SHIELD_COUNT],
+    #[serde(default)]
+    pub unlocked_catalysts: Vec<CatalystId>,
     #[serde(default)]
     pub equipped_armor: ArmorId,
     #[serde(default = "default_unlocked_armors")]
@@ -275,6 +305,12 @@ impl Default for SaveData {
             active_weapon_slot: 0,
             unlocked_weapons: vec![WeaponId::ForgottenBlade, WeaponId::RustedClaymore],
             temper_levels: [0; WEAPON_COUNT],
+            left_hand: default_left_hand(),
+            left_hand_alt: default_left_hand_alt(),
+            active_left_slot: 0,
+            unlocked_shields: default_unlocked_shields(),
+            shield_temper_levels: [0; SHIELD_COUNT],
+            unlocked_catalysts: Vec::new(),
             equipped_armor: ArmorId::TatteredShroud,
             unlocked_armors: default_unlocked_armors(),
             item_belt: ItemBelt::default(),

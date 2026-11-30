@@ -1022,6 +1022,9 @@ impl GameState {
             }
         }
         ResinBuff::tick_slot(&mut self.player.active_resin, dt);
+        if self.player.guard_counter_window > 0.0 {
+            self.player.guard_counter_window = (self.player.guard_counter_window - dt).max(0.0);
+        }
         if self.player.bleed_buildup > 0.0 {
             self.player.bleed_buildup = (self.player.bleed_buildup - dt * 5.0).max(0.0);
         }
@@ -1077,9 +1080,28 @@ impl GameState {
         let cur_roll_tier = self.player.roll_tier();
         let active_w_stats = self.player.active_weapon().stats();
         let mut fat_roll_landed = false;
+        let mut release_heavy_charge = false;
+        let mut charge_spark_ready = false;
 
         match &mut self.player.action {
             PlayerAction::Idle => {}
+            PlayerAction::Charging {
+                elapsed_ms,
+                max_charge_ms,
+                is_magic,
+                ..
+            } => {
+                let prev_full = *elapsed_ms >= *max_charge_ms;
+                *elapsed_ms += dt_ms;
+                if !prev_full && *elapsed_ms >= *max_charge_ms {
+                    charge_spark_ready = true;
+                }
+                if !*is_magic {
+                    if !input.heavy_held || *elapsed_ms >= *max_charge_ms + 240 {
+                        release_heavy_charge = true;
+                    }
+                }
+            }
             PlayerAction::Rolling {
                 elapsed,
                 duration_ms,
@@ -1189,6 +1211,23 @@ impl GameState {
             self.activate_item_effect(item, &mut outcomes);
         }
 
+        if charge_spark_ready {
+            self.particles.spawn_sparks(
+                self.player.pos + Vec3::new(0.0, 1.3, 0.0) + self.player.forward() * 0.45,
+                Rgb::GOLD,
+                16,
+            );
+            self.last_interaction_message = "FULL CHARGE READY!".to_string();
+        }
+        if release_heavy_charge {
+            if let Some(pct) = self.player.release_charge_attack() {
+                self.orient_player_toward_lock_target();
+                if pct >= 35 {
+                    self.push_event(format!("Released {}% Charged Heavy Attack", pct));
+                }
+            }
+        }
+
         // Trick Weapon Transform (`T` / Y) works both Idle AND mid-combo (Transform Attack!)
         if input.trick_transform {
             match self.player.try_trick_transform() {
@@ -1263,8 +1302,19 @@ impl GameState {
                 } else {
                     self.orient_player_toward_lock_target();
                 }
+            } else if input.left_attack {
+                match self.player.try_start_left_hand_attack() {
+                    Ok(label) => {
+                        self.orient_player_toward_lock_target();
+                        self.push_event(format!("Player used {}", label));
+                    }
+                    Err(msg) if msg != "Busy" => {
+                        self.last_interaction_message = msg.to_string();
+                    }
+                    _ => {}
+                }
             } else if want_heavy {
-                if let Err(msg) = self.player.try_start_attack(true) {
+                if let Err(msg) = self.player.try_start_charge_heavy() {
                     if msg != "Busy" {
                         self.last_interaction_message = msg.to_string();
                     }
@@ -2361,6 +2411,21 @@ impl GameState {
                 )
                 .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
             );
+        }
+        // Luminous Shield RT Light (Obsidian Caldera Greatshield!)
+        if let Some(sid) = self.player.equipped_shield() {
+            let ss = sid.stats();
+            if ss.emits_light {
+                self.lights_scratch.push(
+                    PointLight::new(
+                        self.player.pos + Vec3::new(0.0, 1.2, 0.0) + self.player.forward() * 0.55,
+                        ss.light_color,
+                        ss.light_radius.max(8.0),
+                        1.65,
+                    )
+                    .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
+                );
+            }
         }
         // World braziers & Spike Tomb glows
         self.world.collect_lights(self.time, &mut self.lights_scratch);

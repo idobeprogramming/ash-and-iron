@@ -6,6 +6,7 @@
 use crate::game::armors::ArmorId;
 use crate::game::player::Player;
 use crate::game::save::SaveData;
+use crate::game::shields::{CatalystId, HandEquipment, ShieldId};
 use crate::game::weapons::WeaponId;
 use serde::{Deserialize, Serialize};
 
@@ -110,6 +111,45 @@ impl CharacterClass {
         } else {
             vec![s.primary_weapon, s.secondary_weapon]
         };
+        // Class-specific starting Left-Hand Shield / Catalyst / Dual-Wield loadout
+        match self {
+            Self::VagabondKnight => {
+                save.left_hand = HandEquipment::Shield(ShieldId::IronKiteShield);
+                save.unlocked_shields = vec![ShieldId::IronKiteShield, ShieldId::TatteredBuckler];
+            }
+            Self::SawHunter => {
+                save.left_hand = HandEquipment::Shield(ShieldId::TatteredBuckler);
+                save.left_hand_alt = HandEquipment::Weapon(WeaponId::BloodlettingDirk);
+                save.unlocked_shields = vec![ShieldId::TatteredBuckler];
+            }
+            Self::AshenPyromancer => {
+                save.left_hand = HandEquipment::Catalyst(CatalystId::EmberAshTalisman);
+                save.left_hand_alt = HandEquipment::Shield(ShieldId::AshwoodRoundShield);
+                save.unlocked_shields = vec![ShieldId::AshwoodRoundShield];
+                save.unlocked_catalysts = vec![CatalystId::EmberAshTalisman];
+            }
+            Self::PaleScholar => {
+                save.left_hand = HandEquipment::Catalyst(CatalystId::PaleGlintStaff);
+                save.left_hand_alt = HandEquipment::Shield(ShieldId::TatteredBuckler);
+                save.unlocked_shields = vec![ShieldId::TatteredBuckler];
+                save.unlocked_catalysts = vec![CatalystId::PaleGlintStaff];
+            }
+            Self::IronTemplar => {
+                save.left_hand = HandEquipment::Shield(ShieldId::TowerGreatshield);
+                save.left_hand_alt = HandEquipment::Catalyst(CatalystId::EmberAshTalisman);
+                save.unlocked_shields = vec![ShieldId::TowerGreatshield, ShieldId::IronKiteShield];
+                save.unlocked_catalysts = vec![CatalystId::EmberAshTalisman];
+            }
+            Self::BloodBandit => {
+                save.left_hand = HandEquipment::Shield(ShieldId::SpikedBoneShield);
+                save.left_hand_alt = HandEquipment::Weapon(WeaponId::BloodlettingDirk);
+                save.unlocked_shields = vec![ShieldId::SpikedBoneShield, ShieldId::TatteredBuckler];
+            }
+            Self::DeprivedWretch => {
+                save.left_hand = HandEquipment::Shield(ShieldId::AshwoodRoundShield);
+                save.unlocked_shields = vec![ShieldId::AshwoodRoundShield];
+            }
+        }
         // All classes start with basic starter shroud so higher-tier armors remain world discoveries
         save.equipped_armor = ArmorId::TatteredShroud;
         save.unlocked_armors = vec![ArmorId::TatteredShroud];

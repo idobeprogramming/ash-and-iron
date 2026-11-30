@@ -9,6 +9,7 @@ pub mod headless;
 pub mod items;
 pub mod player;
 pub mod save;
+pub mod shields;
 pub mod state;
 pub mod weapons;
 pub mod world3d;
