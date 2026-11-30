@@ -55,17 +55,22 @@ pub struct Player {
     pub is_sprinting: bool,
     pub is_guarding: bool,
 
-    // Core RPG stats
+    // Core 8 Souls-like RPG stats (vit = VIG, arc = LCK)
     pub level: u32,
     pub vit: u32,
+    pub mnd: u32,
     pub end: u32,
     pub str_stat: u32,
     pub dex: u32,
+    pub int: u32,
+    pub fth: u32,
     pub arc: u32,
 
     // Resources
     pub hp: f32,
     pub max_hp: f32,
+    pub fp: f32,
+    pub max_fp: f32,
     pub stamina: f32,
     pub max_stamina: f32,
     pub stamina_regen_delay: f32,
@@ -106,11 +111,17 @@ pub struct Player {
 impl Player {
     pub fn from_save(save: &SaveData) -> Self {
         let max_hp = Self::calc_max_hp(save.vit);
+        let max_fp = Self::calc_max_fp(save.mnd);
         let max_stamina = Self::calc_max_stamina(save.end);
         let hp = if save.hp.is_finite() && save.hp > 0.0 {
             save.hp.min(max_hp)
         } else {
             max_hp
+        };
+        let fp = if save.fp.is_finite() && save.fp >= 0.0 {
+            save.fp.min(max_fp)
+        } else {
+            max_fp
         };
         let saved_zone = ZoneId::from_index(save.zone_idx).unwrap_or(ZoneId::AshenSanctuary);
         let spawn = save.player_pos.unwrap_or_else(|| saved_zone.spawn_pos());
@@ -145,13 +156,18 @@ impl Player {
             is_sprinting: false,
             is_guarding: false,
             level: save.level.max(1),
-            vit: save.vit.max(1),
-            end: save.end.max(1),
-            str_stat: save.str_stat.max(1),
-            dex: save.dex.max(1),
-            arc: save.arc.max(1),
+            vit: save.vit.clamp(1, 99),
+            mnd: save.mnd.clamp(1, 99),
+            end: save.end.clamp(1, 99),
+            str_stat: save.str_stat.clamp(1, 99),
+            dex: save.dex.clamp(1, 99),
+            int: save.int.clamp(1, 99),
+            fth: save.fth.clamp(1, 99),
+            arc: save.arc.clamp(1, 99),
             hp,
             max_hp,
+            fp,
+            max_fp,
             stamina: max_stamina,
             max_stamina,
             stamina_regen_delay: 0.0,
@@ -195,12 +211,17 @@ impl Player {
     pub fn sync_to_save(&self, save: &mut SaveData) {
         save.level = self.level;
         save.vit = self.vit;
+        save.mnd = self.mnd;
         save.end = self.end;
         save.str_stat = self.str_stat;
         save.dex = self.dex;
+        save.int = self.int;
+        save.fth = self.fth;
         save.arc = self.arc;
         save.max_hp = self.max_hp;
         save.hp = if self.hp > 0.0 { self.hp } else { self.max_hp };
+        save.max_fp = self.max_fp;
+        save.fp = self.fp.clamp(0.0, self.max_fp);
         save.ash = self.ash;
         save.black_iron_shards = self.black_iron_shards;
         save.primary_weapon = self.primary_weapon;
@@ -217,19 +238,142 @@ impl Player {
         save.bloodstain = self.bloodstain;
     }
 
+    /// Souls-like soft-capped HP curve (10 -> 100, soft caps at 20 / 40 / 60).
     #[inline]
     pub fn calc_max_hp(vit: u32) -> f32 {
-        100.0 + (vit.saturating_sub(10) as f32) * 15.0
+        let p = vit.saturating_sub(10);
+        let t1 = p.min(10) as f32 * 18.0;
+        let t2 = p.saturating_sub(10).min(20) as f32 * 14.0;
+        let t3 = p.saturating_sub(30).min(20) as f32 * 8.0;
+        let t4 = p.saturating_sub(50) as f32 * 3.0;
+        100.0 + t1 + t2 + t3 + t4
     }
 
+    /// Souls-like soft-capped FP (Focus Points / Mana) curve from Mind (`mnd`).
+    #[inline]
+    pub fn calc_max_fp(mnd: u32) -> f32 {
+        let p = mnd.saturating_sub(10);
+        let t1 = p.min(10) as f32 * 8.0;
+        let t2 = p.saturating_sub(10).min(20) as f32 * 6.0;
+        let t3 = p.saturating_sub(30) as f32 * 3.0;
+        60.0 + t1 + t2 + t3
+    }
+
+    /// Souls-like soft-capped Stamina curve from Endurance (`end`).
     #[inline]
     pub fn calc_max_stamina(end: u32) -> f32 {
-        100.0 + (end.saturating_sub(10) as f32) * 10.0
+        let p = end.saturating_sub(10);
+        let t1 = p.min(10) as f32 * 6.0;
+        let t2 = p.saturating_sub(10).min(20) as f32 * 4.0;
+        let t3 = p.saturating_sub(30) as f32 * 1.5;
+        100.0 + t1 + t2 + t3
     }
 
+    /// Attunement spell slots unlocked by Mind (`mnd`).
+    #[inline]
+    pub fn calc_attunement_slots(mnd: u32) -> usize {
+        if mnd >= 40 {
+            6
+        } else if mnd >= 30 {
+            5
+        } else if mnd >= 22 {
+            4
+        } else if mnd >= 16 {
+            3
+        } else if mnd >= 12 {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Item Discovery rating scaling rare & ultra-rare enemy loot drop rates (`100` base).
+    #[inline]
+    pub fn item_discovery(&self) -> u32 {
+        100 + self.arc.saturating_sub(10) * 8
+    }
+
+    /// Spell cast windup multiplier improved by Dexterity (`dex`).
+    #[inline]
+    pub fn cast_speed_mult(&self) -> f32 {
+        (1.0 - (self.dex.saturating_sub(10).min(40) as f32) * 0.006).clamp(0.75, 1.0)
+    }
+
+    /// Innate Souls-like stat-derived damage mitigation `(phys, magic, fire)` from STR/INT/FTH.
+    #[inline]
+    pub fn stat_defense_bonus(&self) -> (f32, f32, f32) {
+        let phys = ((self.str_stat.saturating_sub(10) + self.vit.saturating_sub(10)) as f32 * 0.0025).min(0.16);
+        let magic = (self.int.saturating_sub(10) as f32 * 0.004).min(0.18);
+        let fire = (self.fth.saturating_sub(10) as f32 * 0.004).min(0.18);
+        (phys, magic, fire)
+    }
+
+    /// Progressive Souls-like level-up Ash cost curve.
     #[inline]
     pub fn ascend_cost(&self) -> u32 {
-        100 + (self.level.saturating_sub(1)) * 50
+        let lv = self.level.saturating_sub(1);
+        100 + lv * 55 + (lv * lv) * 4
+    }
+
+    pub const STAT_NAMES: [&'static str; 8] = ["VIG", "MND", "END", "STR", "DEX", "INT", "FTH", "LCK"];
+
+    /// Live Souls-like `Before -> After` derived stat preview for the Spike Tomb Level-Up screen.
+    pub fn ascend_preview(&self, stat_idx: usize) -> String {
+        match stat_idx % 8 {
+            0 => format!(
+                "VIG {}->{} | HP {:.0}->{:.0}",
+                self.vit,
+                (self.vit + 1).min(99),
+                self.max_hp,
+                Self::calc_max_hp((self.vit + 1).min(99))
+            ),
+            1 => format!(
+                "MND {}->{} | FP {:.0}->{:.0} | Slots {}->{}",
+                self.mnd,
+                (self.mnd + 1).min(99),
+                self.max_fp,
+                Self::calc_max_fp((self.mnd + 1).min(99)),
+                Self::calc_attunement_slots(self.mnd),
+                Self::calc_attunement_slots((self.mnd + 1).min(99))
+            ),
+            2 => format!(
+                "END {}->{} | STM {:.0}->{:.0} | Load {:.0}->{:.0}",
+                self.end,
+                (self.end + 1).min(99),
+                self.max_stamina,
+                Self::calc_max_stamina((self.end + 1).min(99)),
+                calc_max_equip_load(self.end),
+                calc_max_equip_load((self.end + 1).min(99))
+            ),
+            3 => format!(
+                "STR {}->{} | Heavy AR & Phys Def+",
+                self.str_stat,
+                (self.str_stat + 1).min(99)
+            ),
+            4 => format!(
+                "DEX {}->{} | Fast AR & Cast Speed {:.0}%",
+                self.dex,
+                (self.dex + 1).min(99),
+                (1.0 / self.cast_speed_mult()) * 100.0
+            ),
+            5 => format!(
+                "INT {}->{} | Sorcery Power & Magic Def+",
+                self.int,
+                (self.int + 1).min(99)
+            ),
+            6 => format!(
+                "FTH {}->{} | Pyro/Miracle Power & Fire Def+",
+                self.fth,
+                (self.fth + 1).min(99)
+            ),
+            _ => format!(
+                "LCK {}->{} | Discovery {}->{} | Bleed+",
+                self.arc,
+                (self.arc + 1).min(99),
+                self.item_discovery(),
+                100 + ((self.arc + 1).min(99)).saturating_sub(10) * 8
+            ),
+        }
     }
 
     pub fn ascend_stat(&mut self, stat_name: &str) -> Result<String, &'static str> {
@@ -238,11 +382,17 @@ impl Player {
             return Err("Insufficient Ash to Ascend");
         }
         let label = match stat_name.to_ascii_uppercase().as_str() {
-            "VIT" => {
+            "VIT" | "VIG" => {
                 self.vit = (self.vit + 1).min(99);
                 self.max_hp = Self::calc_max_hp(self.vit);
                 self.hp = self.max_hp;
-                "VIT"
+                "VIG"
+            }
+            "MND" | "ATT" => {
+                self.mnd = (self.mnd + 1).min(99);
+                self.max_fp = Self::calc_max_fp(self.mnd);
+                self.fp = self.max_fp;
+                "MND"
             }
             "END" => {
                 self.end = (self.end + 1).min(99);
@@ -258,9 +408,17 @@ impl Player {
                 self.dex = (self.dex + 1).min(99);
                 "DEX"
             }
-            "ARC" => {
+            "INT" => {
+                self.int = (self.int + 1).min(99);
+                "INT"
+            }
+            "FTH" => {
+                self.fth = (self.fth + 1).min(99);
+                "FTH"
+            }
+            "ARC" | "LCK" => {
                 self.arc = (self.arc + 1).min(99);
-                "ARC"
+                "LCK"
             }
             _ => return Err("Unknown stat"),
         };
@@ -617,6 +775,7 @@ impl Player {
 
     pub fn rest_at_tomb(&mut self) {
         self.hp = self.max_hp;
+        self.fp = self.max_fp;
         self.stamina = self.max_stamina;
         self.poise = self.max_poise;
         self.bleed_buildup = 0.0;

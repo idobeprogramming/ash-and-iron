@@ -48,22 +48,35 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
                         let bx = sx.saturating_sub(bar_w / 2).min(w.saturating_sub(bar_w + 1));
                         let ratio = (e.hp / e.max_hp.max(1.0)).clamp(0.0, 1.0);
                         term.draw_bar(bx, sy - 1, bar_w, ratio, Rgb::BLOOD, Rgb::DARK_STONE, HUD_BG);
+                        let base_name = e
+                            .custom_display_name
+                            .as_deref()
+                            .unwrap_or_else(|| e.archetype.display_name());
                         let tag = if e.is_parried() {
-                            "PARRIED!"
+                            "PARRIED!".to_string()
                         } else if e.is_staggered() {
-                            "STAGGERED"
+                            "STAGGERED".to_string()
                         } else if e.blinded {
-                            "BLINDED"
+                            "BLINDED".to_string()
                         } else {
-                            e.archetype.display_name()
+                            format!("[LV {}] {}", e.level, base_name)
+                        };
+                        let name_col = if e.is_staggered() || e.blinded {
+                            Rgb::GOLD
+                        } else if e.level >= state.player.level + 8 {
+                            Rgb::BLOOD
+                        } else if e.level >= state.player.level + 4 {
+                            Rgb::EMBER
+                        } else {
+                            Rgb::ASH
                         };
                         term.draw_text(
                             bx,
                             sy.saturating_sub(2),
-                            tag,
-                            if e.is_staggered() || e.blinded { Rgb::GOLD } else { Rgb::ASH },
+                            &tag,
+                            name_col,
                             HUD_BG,
-                            e.is_staggered(),
+                            e.is_staggered() || e.level >= state.player.level + 8,
                         );
                     }
                 }
@@ -71,9 +84,10 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
         }
     }
 
-    // 2. Top-Left: HP, Stamina, Ash, Shards, Zone
+    // 2. Top-Left: HP, FP (Mana), Stamina, Ash, Shards, Zone Danger Level
     let bar_w = 24usize.min(w / 3);
     let hp_ratio = (state.player.hp / state.player.max_hp.max(1.0)).clamp(0.0, 1.0);
+    let fp_ratio = (state.player.fp / state.player.max_fp.max(1.0)).clamp(0.0, 1.0);
     let st_ratio = (state.player.stamina / state.player.max_stamina.max(1.0)).clamp(0.0, 1.0);
 
     term.draw_text(1, 0, "HP      ", Rgb::BLOOD, HUD_BG, true);
@@ -81,29 +95,47 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
     let hp_num = format!(" {:>3}/{:<3}", state.player.hp.ceil() as u32, state.player.max_hp as u32);
     term.draw_text(9 + bar_w, 0, &hp_num, Rgb::WHITE, HUD_BG, false);
 
-    term.draw_text(1, 1, "STAMINA ", Rgb::STAMINA_GREEN, HUD_BG, true);
-    term.draw_bar(9, 1, bar_w, st_ratio, Rgb::STAMINA_GREEN, Rgb::DARK_STONE, HUD_BG);
+    term.draw_text(1, 1, "FP      ", Rgb::new(88, 162, 248), HUD_BG, true);
+    term.draw_bar(9, 1, bar_w, fp_ratio, Rgb::new(72, 148, 240), Rgb::DARK_STONE, HUD_BG);
+    let fp_num = format!(" {:>3}/{:<3}", state.player.fp.ceil() as u32, state.player.max_fp as u32);
+    term.draw_text(9 + bar_w, 1, &fp_num, Rgb::PALE_FLAME, HUD_BG, false);
+
+    term.draw_text(1, 2, "STAMINA ", Rgb::STAMINA_GREEN, HUD_BG, true);
+    term.draw_bar(9, 2, bar_w, st_ratio, Rgb::STAMINA_GREEN, Rgb::DARK_STONE, HUD_BG);
     let st_num = format!(
         " {:>3}/{:<3}",
         state.player.stamina.ceil() as u32,
         state.player.max_stamina as u32
     );
-    term.draw_text(9 + bar_w, 1, &st_num, Rgb::ASH, HUD_BG, false);
+    term.draw_text(9 + bar_w, 2, &st_num, Rgb::ASH, HUD_BG, false);
 
+    let (zmin, zmax) = state.player.zone.recommended_level();
+    let zbadge = if zmax > 1 {
+        format!(" [LV {}-{}]", zmin, zmax)
+    } else {
+        String::new()
+    };
     let res_line = format!(
-        "ASH: {} | SHARDS: {} | LVL: {} | ZONE: {}",
+        "ASH:{} | LVL:{} | ZONE:{}{}",
         state.player.ash,
-        state.player.black_iron_shards,
         state.player.level,
-        state.player.zone.code_name()
+        state.player.zone.code_name(),
+        zbadge
     );
-    term.draw_text(1, 2, &res_line, Rgb::GOLD, HUD_BG, false);
+    let zcol = if zmin >= state.player.level + 9 {
+        Rgb::BLOOD
+    } else if zmin >= state.player.level + 4 {
+        Rgb::EMBER
+    } else {
+        Rgb::GOLD
+    };
+    term.draw_text(1, 3, &res_line, zcol, HUD_BG, zmin >= state.player.level + 9);
 
     // Active Flashbang illumination indicator
     let fb_rem = state.active_flashbang_timer();
     if fb_rem > 0.05 {
         let fb_txt = format!("LUMEN LIGHT: {:.1}s", fb_rem);
-        term.draw_text(1, 3, &fb_txt, Rgb::FLASH_WHITE, HUD_BG, true);
+        term.draw_text(1, 4, &fb_txt, Rgb::FLASH_WHITE, HUD_BG, true);
     }
 
     // 3. Top-Right: Unlocked FPS, Frame ms, Ray Tracing Mode/Quality, Camera & Device

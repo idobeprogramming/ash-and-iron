@@ -601,15 +601,15 @@ impl GameState {
 
         match self.tomb_menu_cursor {
             0 => {
-                // Ascend stats: VIT, END, STR, DEX, ARC
+                // Detailed 8-Stat Souls-like Ascension: VIG, MND, END, STR, DEX, INT, FTH, LCK
                 if input.nav_left {
-                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 4) % 5;
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 7) % 8;
                 }
                 if input.nav_right {
-                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % 5;
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % 8;
                 }
                 if input.confirm {
-                    let stat = ["VIT", "END", "STR", "DEX", "ARC"][self.tomb_sub_cursor % 5];
+                    let stat = Player::STAT_NAMES[self.tomb_sub_cursor % 8];
                     match self.player.ascend_stat(stat) {
                         Ok(msg) => {
                             self.last_interaction_message = msg.clone();

@@ -121,8 +121,8 @@ fn draw_tomb_ritual_overlay(state: &GameState, term: &mut TerminalBuffer) {
 fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     let w = term.width;
     let h = term.height;
-    let box_w = 66usize.min(w.saturating_sub(4));
-    let box_h = 18usize.min(h.saturating_sub(4));
+    let box_w = 78usize.min(w.saturating_sub(2));
+    let box_h = 19usize.min(h.saturating_sub(2));
     let bx = w.saturating_sub(box_w) / 2;
     let by = h.saturating_sub(box_h) / 2;
 
@@ -136,25 +136,41 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     term.draw_box(bx, by, box_w, box_h, Rgb::BLOOD, PANEL_BG, Some(&title));
 
     let stats_summary = format!(
-        "LVL {} | ASH: {} | SHARDS: {} | VIT:{} END:{} STR:{} DEX:{} ARC:{}",
+        "LV {} | ASH:{} | VIG:{} MND:{} END:{} STR:{} DEX:{} INT:{} FTH:{} LCK:{}",
         state.player.level,
         state.player.ash,
-        state.player.black_iron_shards,
         state.player.vit,
+        state.player.mnd,
         state.player.end,
         state.player.str_stat,
         state.player.dex,
+        state.player.int,
+        state.player.fth,
         state.player.arc
     );
-    term.draw_text(bx + 2, by + 2, &stats_summary, Rgb::GOLD, PANEL_BG, false);
+    let sclip: String = stats_summary.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + 2, &sclip, Rgb::GOLD, PANEL_BG, false);
 
-    // Build dynamic option labels
-    let stat_names = ["VIT", "END", "STR", "DEX", "ARC"];
-    let chosen_stat = stat_names[state.tomb_sub_cursor % 5];
+    let derived = format!(
+        "HP:{:.0} FP:{:.0} STM:{:.0} LOAD:{:.1}/{:.0} SLOTS:{} DISC:{}",
+        state.player.max_hp,
+        state.player.max_fp,
+        state.player.max_stamina,
+        state.player.current_equip_load(),
+        state.player.max_equip_load(),
+        crate::game::player::Player::calc_attunement_slots(state.player.mnd),
+        state.player.item_discovery()
+    );
+    let dclip: String = derived.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + 3, &dclip, Rgb::PALE_FLAME, PANEL_BG, false);
+
+    // Build dynamic option labels with live Souls-like level-up preview
+    let chosen_stat = crate::game::player::Player::STAT_NAMES[state.tomb_sub_cursor % 8];
     let ascend_line = format!(
-        "Ascend             < {} >  (Cost: {} Ash)",
+        "Ascend             < {} >  ({} Ash) [{}]",
         chosen_stat,
-        state.player.ascend_cost()
+        state.player.ascend_cost(),
+        state.player.ascend_preview(state.tomb_sub_cursor)
     );
 
     let w_count = state.player.unlocked_weapons.len().max(1);

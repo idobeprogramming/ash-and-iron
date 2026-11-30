@@ -670,4 +670,15 @@ mod tests {
         assert_eq!(vaelor.archetype.boss_weapon_drop(), Some(WeaponId::GreatswordOfThePaleFlame));
         assert!(vaelor.weakness_multiplier(DamageType::Strike, ElementKind::Frost, false) > 1.3);
     }
+
+    #[test]
+    fn high_level_dungeon_difficulty_scaling_is_brutally_lethal_at_level_1() {
+        let early = Enemy::spawn_scaled("early", EnemyArchetype::BlackIronKnight, ZoneId::WindsweptGraveyard, Vec3::ZERO, 2, false);
+        let frost = Enemy::spawn_scaled("frost", EnemyArchetype::BlackIronKnight, ZoneId::FrostfangAbyss, Vec3::ZERO, 22, false);
+        let volcano = Enemy::spawn_scaled("volcano", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::ZERO, 35, false);
+        assert!(frost.max_hp > early.max_hp * 3.0);
+        assert!(frost.base_damage > early.base_damage * 2.2);
+        assert!(volcano.base_damage > 110.0, "Lv 35 Volcano Castle knight should 1-shot an unarmored Lv 1 player");
+        assert!(volcano.ash_reward > early.ash_reward * 8);
+    }
 }

@@ -53,6 +53,14 @@ fn default_unlocked_armors() -> Vec<ArmorId> {
     vec![ArmorId::TatteredShroud]
 }
 
+fn default_base_stat() -> u32 {
+    10
+}
+
+fn default_max_fp() -> f32 {
+    60.0
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BloodstainData {
     pub pos: Vec3,
@@ -79,15 +87,25 @@ pub struct SaveData {
     #[serde(default = "default_save_version")]
     pub version: u32,
 
-    // Player stats & currencies
+    // Player 8 Souls-like stats & currencies (vit = VIG, arc = LCK for V1 backward compat)
     pub level: u32,
     pub vit: u32,
+    #[serde(default = "default_base_stat")]
+    pub mnd: u32,
     pub end: u32,
     pub str_stat: u32,
     pub dex: u32,
+    #[serde(default = "default_base_stat")]
+    pub int: u32,
+    #[serde(default = "default_base_stat")]
+    pub fth: u32,
     pub arc: u32,
     pub hp: f32,
     pub max_hp: f32,
+    #[serde(default = "default_max_fp")]
+    pub fp: f32,
+    #[serde(default = "default_max_fp")]
+    pub max_fp: f32,
     pub ash: u32,
     pub black_iron_shards: u32,
 
@@ -138,12 +156,17 @@ impl Default for SaveData {
             version: SAVE_VERSION,
             level: 1,
             vit: 10,
+            mnd: 10,
             end: 10,
             str_stat: 10,
             dex: 10,
+            int: 10,
+            fth: 10,
             arc: 10,
             hp: 100.0,
             max_hp: 100.0,
+            fp: 60.0,
+            max_fp: 60.0,
             ash: 0,
             black_iron_shards: 5,
             primary_weapon: WeaponId::ForgottenBlade,
@@ -201,11 +224,14 @@ impl SaveData {
     pub fn sanitize(&mut self) {
         self.version = SAVE_VERSION;
         self.level = self.level.max(1);
-        self.vit = self.vit.max(1);
-        self.end = self.end.max(1);
-        self.str_stat = self.str_stat.max(1);
-        self.dex = self.dex.max(1);
-        self.arc = self.arc.max(1);
+        self.vit = self.vit.clamp(1, 99);
+        self.mnd = self.mnd.clamp(1, 99);
+        self.end = self.end.clamp(1, 99);
+        self.str_stat = self.str_stat.clamp(1, 99);
+        self.dex = self.dex.clamp(1, 99);
+        self.int = self.int.clamp(1, 99);
+        self.fth = self.fth.clamp(1, 99);
+        self.arc = self.arc.clamp(1, 99);
 
         self.max_hp = if self.max_hp.is_finite() {
             self.max_hp.max(1.0)
@@ -216,6 +242,16 @@ impl SaveData {
             self.hp.clamp(0.0, self.max_hp)
         } else {
             self.max_hp
+        };
+        self.max_fp = if self.max_fp.is_finite() {
+            self.max_fp.max(10.0)
+        } else {
+            60.0
+        };
+        self.fp = if self.fp.is_finite() {
+            self.fp.clamp(0.0, self.max_fp)
+        } else {
+            self.max_fp
         };
 
         if self.active_weapon_slot > 1 {
