@@ -1623,6 +1623,21 @@ impl GameState {
         self.step_dungeon_traps(dt, &mut outcomes);
         self.step_invaders(dt, &mut outcomes);
 
+        // Emit Legendary Animated Cosmetic Cape particles (Fire, Water, Light, Magma, Black Hole!)
+        let cape_origin = self.player.pos + Vec3::new(0.0, 0.95, 0.0) - self.player.forward() * 0.35;
+        let cape_tick = ((self.time * 12.0) as u32) != (((self.time - dt).max(0.0) * 12.0) as u32);
+        if cape_tick {
+            use crate::game::armors::CapeId;
+            match self.player.armor_loadout.cape {
+                CapeId::ScorchedFire => self.particles.spawn_cape_fire(cape_origin, false),
+                CapeId::MoltenMagma => self.particles.spawn_cape_fire(cape_origin, true),
+                CapeId::TidalWater => self.particles.spawn_water_splash(cape_origin, 0.45),
+                CapeId::RadiantLight => self.particles.spawn_ember(cape_origin, Rgb::FLASH_WHITE),
+                CapeId::OblivionVoid => self.particles.spawn_void_motes(cape_origin),
+                _ => {}
+            }
+        }
+
         // Update enemies & AI FSM
         self.step_enemies(dt, dt_ms, &mut outcomes);
 
@@ -2412,7 +2427,8 @@ impl GameState {
             || (self.app_state == AppState::SpikeTombMenu)
             || (self.app_state == AppState::SpikeTombAnim && self.tomb_lid_slammed)
             || self.app_state == AppState::Title;
-        let player_pose = self.player.build_pose();
+        let mut player_pose = self.player.build_pose();
+        player_pose.anim_time = self.time;
         let p_mat =
             Mat4::from_translation(self.player.pos) * Mat4::from_rotation_y(self.player.yaw);
         if !hide_player {
@@ -2564,6 +2580,21 @@ impl GameState {
                     .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
                 );
             }
+        }
+        // Legendary Cosmetic Cape RT Light (Scorched Fire / Radiant Light / Molten Magma!)
+        let cape_st = self.player.armor_loadout.cape.stats();
+        if cape_st.emits_light {
+            let flick = 0.88 + 0.16 * (self.time * 9.5).sin();
+            let cape_pos = self.player.pos + Vec3::new(0.0, 1.15, 0.0) - self.player.forward() * 0.45;
+            self.lights_scratch.push(
+                PointLight::new(
+                    cape_pos,
+                    cape_st.light_color,
+                    cape_st.light_radius,
+                    cape_st.light_intensity * flick,
+                )
+                .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
+            );
         }
         // World braziers & Spike Tomb glows
         self.world.collect_lights(self.time, &mut self.lights_scratch);

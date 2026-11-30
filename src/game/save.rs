@@ -2,7 +2,7 @@
 //! file persistence for Ash & Iron.
 
 use crate::engine::raytracer::{RtMode, RtQuality};
-use crate::game::armors::ArmorId;
+use crate::game::armors::{ArmorId, ArmorLoadout, CapeId};
 use crate::game::classes::CharacterClass;
 use crate::game::items::ItemBelt;
 use crate::game::magic::SpellId;
@@ -177,6 +177,10 @@ fn default_unlocked_armors() -> Vec<ArmorId> {
     vec![ArmorId::TatteredShroud]
 }
 
+fn default_unlocked_capes() -> Vec<CapeId> {
+    vec![CapeId::None, CapeId::TatteredLinen]
+}
+
 fn default_base_stat() -> u32 {
     10
 }
@@ -283,6 +287,10 @@ pub struct SaveData {
     pub equipped_armor: ArmorId,
     #[serde(default = "default_unlocked_armors")]
     pub unlocked_armors: Vec<ArmorId>,
+    #[serde(default)]
+    pub armor_loadout: Option<ArmorLoadout>,
+    #[serde(default = "default_unlocked_capes")]
+    pub unlocked_capes: Vec<CapeId>,
 
     // Quick-item belt + Spike Tomb reserve counts (single source of truth)
     pub item_belt: ItemBelt,
@@ -354,6 +362,8 @@ impl Default for SaveData {
             active_spell_slot: 0,
             equipped_armor: ArmorId::TatteredShroud,
             unlocked_armors: default_unlocked_armors(),
+            armor_loadout: None,
+            unlocked_capes: default_unlocked_capes(),
             item_belt: ItemBelt::default(),
             discovered_tombs: default_discovered_tombs(),
             last_tomb: 0,

@@ -5,7 +5,8 @@ use crate::engine::mesh::{
     compute_player_weapon_segment_local, ActorPose, ArmorMeshStyle, WeaponAnimKind, WeaponMeshKind,
 };
 use crate::game::armors::{
-    calc_max_equip_load, compute_roll_tier, ArmorId, RollTier, BASE_PLAYER_POISE,
+    calc_max_equip_load, compute_roll_tier, ArmorId, ArmorLoadout, ArmorSlot, CapeId,
+    CombinedArmorStats, RollTier, BASE_PLAYER_POISE,
 };
 use crate::game::items::{ItemBelt, ItemId, ResinBuff};
 use crate::game::magic::SpellId;
@@ -118,6 +119,8 @@ pub struct Player {
     pub iron_vow_timer: f32,
     pub equipped_armor: ArmorId,
     pub unlocked_armors: Vec<ArmorId>,
+    pub armor_loadout: ArmorLoadout,
+    pub unlocked_capes: Vec<CapeId>,
     pub item_belt: ItemBelt,
     pub active_resin: Option<ResinBuff>,
 
@@ -172,7 +175,20 @@ impl Player {
         if !unlocked_armors.contains(&save.equipped_armor) {
             unlocked_armors.push(save.equipped_armor);
         }
-        let max_poise = BASE_PLAYER_POISE + save.equipped_armor.stats().poise_bonus;
+        let mut unlocked_capes = save.unlocked_capes.clone();
+        if !unlocked_capes.contains(&CapeId::None) {
+            unlocked_capes.insert(0, CapeId::None);
+        }
+        if !unlocked_capes.contains(&CapeId::TatteredLinen) {
+            unlocked_capes.push(CapeId::TatteredLinen);
+        }
+        let armor_loadout = save
+            .armor_loadout
+            .unwrap_or_else(|| ArmorLoadout::from_full_set(save.equipped_armor, CapeId::TatteredLinen));
+        if !unlocked_capes.contains(&armor_loadout.cape) {
+            unlocked_capes.push(armor_loadout.cape);
+        }
+        let max_poise = BASE_PLAYER_POISE + armor_loadout.combined_stats().poise_bonus;
 
         Self {
             pos: spawn,
@@ -235,8 +251,10 @@ impl Player {
             attuned_spells: save.attuned_spells.clone(),
             active_spell_slot: save.active_spell_slot,
             iron_vow_timer: 0.0,
-            equipped_armor: save.equipped_armor,
+            equipped_armor: armor_loadout.torso,
             unlocked_armors,
+            armor_loadout,
+            unlocked_capes,
             item_belt: save.item_belt.clone(),
             active_resin: None,
             action: PlayerAction::Idle,
@@ -292,8 +310,10 @@ impl Player {
         save.unlocked_spells = self.unlocked_spells.clone();
         save.attuned_spells = self.attuned_spells.clone();
         save.active_spell_slot = self.active_spell_slot;
-        save.equipped_armor = self.equipped_armor;
+        save.equipped_armor = self.armor_loadout.torso;
         save.unlocked_armors = self.unlocked_armors.clone();
+        save.armor_loadout = Some(self.armor_loadout);
+        save.unlocked_capes = self.unlocked_capes.clone();
         save.item_belt = self.item_belt.clone();
         save.bloodstain = self.bloodstain;
     }
@@ -547,9 +567,44 @@ impl Player {
             return false;
         }
         self.equipped_armor = id;
-        self.max_poise = BASE_PLAYER_POISE + id.stats().poise_bonus;
+        let cape = self.armor_loadout.cape;
+        self.armor_loadout = ArmorLoadout::from_full_set(id, cape);
+        self.max_poise = BASE_PLAYER_POISE + self.armor_loadout.combined_stats().poise_bonus;
         self.poise = self.max_poise;
         true
+    }
+
+    pub fn equip_armor_piece(&mut self, slot: ArmorSlot, id: ArmorId) -> bool {
+        if !self.unlocked_armors.contains(&id) {
+            return false;
+        }
+        self.armor_loadout.set_piece(slot, id);
+        self.equipped_armor = self.armor_loadout.torso;
+        self.max_poise = BASE_PLAYER_POISE + self.armor_loadout.combined_stats().poise_bonus;
+        self.poise = self.poise.min(self.max_poise);
+        true
+    }
+
+    pub fn unlock_cape(&mut self, id: CapeId) -> bool {
+        if self.unlocked_capes.contains(&id) {
+            false
+        } else {
+            self.unlocked_capes.push(id);
+            true
+        }
+    }
+
+    pub fn equip_cape(&mut self, id: CapeId) -> bool {
+        if !self.unlocked_capes.contains(&id) {
+            return false;
+        }
+        self.armor_loadout.cape = id;
+        true
+    }
+
+    #[inline]
+    pub fn combined_armor_stats(&self) -> CombinedArmorStats {
+        self.armor_loadout.combined_stats()
     }
 
     #[inline]
@@ -559,7 +614,7 @@ impl Player {
 
     #[inline]
     pub fn current_equip_load(&self) -> f32 {
-        self.equipped_armor.stats().weight
+        self.armor_loadout.combined_stats().weight
             + self.active_weapon().stats().weight
             + self.active_left_hand().weight()
     }
@@ -1336,7 +1391,12 @@ impl Player {
                 crate::game::weapons::ElementKind::Frost => crate::engine::terminal::Rgb::PALE_FLAME,
                 _ => crate::engine::terminal::Rgb::BLOOD,
             }),
-            armor_style: self.armor_mesh_style(),
+            armor_style: ArmorMeshStyle::from_index(self.armor_loadout.torso.index()),
+            head_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.head.index())),
+            gloves_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.gloves.index())),
+            legs_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.legs.index())),
+            boots_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.boots.index())),
+            cape_style: Some(self.armor_loadout.cape.index() as u8),
             weapon_anim: self.weapon_anim_kind(),
             weapon_weight: w_stats.weight,
             roll_tier: self.roll_tier().index(),

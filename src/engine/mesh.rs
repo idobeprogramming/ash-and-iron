@@ -1,6 +1,6 @@
 use crate::engine::renderer3d::{
     Triangle3D, MAT_BLOOD, MAT_EMISSIVE, MAT_FLESH, MAT_FOG_GATE, MAT_ICE, MAT_METAL,
-    MAT_POLISHED_METAL, MAT_SNOW, MAT_STONE, MAT_WATER, MAT_WEAPON_TRAIL, MAT_WET_STONE,
+    MAT_POLISHED_METAL, MAT_SNOW, MAT_STONE, MAT_VOID, MAT_WATER, MAT_WEAPON_TRAIL, MAT_WET_STONE,
 };
 use crate::engine::terminal::Rgb;
 use glam::{Mat4, Vec3};
@@ -2637,16 +2637,22 @@ pub enum ArmorMeshStyle {
     RustedSentinelMail = 3,
     BlackIronJuggernaut = 4,
     SepulcherLordRegalia = 5,
+    PaleScholarRobes = 6,
+    FrostfangIceplate = 7,
+    CalderaObsidianPlate = 8,
 }
 
 impl ArmorMeshStyle {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::TatteredShroud,
         Self::AshenKnightPlate,
         Self::WeepingCryptRobes,
         Self::RustedSentinelMail,
         Self::BlackIronJuggernaut,
         Self::SepulcherLordRegalia,
+        Self::PaleScholarRobes,
+        Self::FrostfangIceplate,
+        Self::CalderaObsidianPlate,
     ];
 
     #[inline]
@@ -2657,7 +2663,10 @@ impl ArmorMeshStyle {
             2 => Self::WeepingCryptRobes,
             3 => Self::RustedSentinelMail,
             4 => Self::BlackIronJuggernaut,
-            _ => Self::SepulcherLordRegalia,
+            5 => Self::SepulcherLordRegalia,
+            6 => Self::PaleScholarRobes,
+            7 => Self::FrostfangIceplate,
+            _ => Self::CalderaObsidianPlate,
         }
     }
 }
@@ -2733,6 +2742,15 @@ pub struct ActorPose {
     pub shield_style: u8,
     /// Optional spell catalyst (`Some(0)` = Pale Glint Staff, `Some(1)` = Ember Ash Talisman) in Left Hand.
     pub left_catalyst_style: Option<u8>,
+    /// Modular mix-and-match piece overrides (fall back to `armor_style` when `None`).
+    pub head_style: Option<ArmorMeshStyle>,
+    pub gloves_style: Option<ArmorMeshStyle>,
+    pub legs_style: Option<ArmorMeshStyle>,
+    pub boots_style: Option<ArmorMeshStyle>,
+    /// Cosmetic Cape style `0..=9` matching `CapeId` (when `None`, renders default cloak for `armor_style`).
+    pub cape_style: Option<u8>,
+    /// Continuous world clock in seconds for animated fire/water/magma/void capes.
+    pub anim_time: f32,
 }
 
 impl Default for ActorPose {
@@ -2762,6 +2780,12 @@ impl Default for ActorPose {
             left_weapon_mesh: None,
             shield_style: 2,
             left_catalyst_style: None,
+            head_style: None,
+            gloves_style: None,
+            legs_style: None,
+            boots_style: None,
+            cape_style: None,
+            anim_time: 0.0,
         }
     }
 }
@@ -4720,12 +4744,13 @@ fn armor_palette(style: ArmorMeshStyle) -> ArmorPalette {
             torso_mat: MAT_STONE,
         },
         ArmorMeshStyle::AshenKnightPlate => ArmorPalette {
-            limb_col: Rgb::IRON,
-            limb_mat: MAT_METAL,
+            // Gleaming mirror steel plate!
+            limb_col: Rgb::IRON.lerp(Rgb::WHITE, 0.22),
+            limb_mat: MAT_POLISHED_METAL,
             leg_radius: 0.088,
             arm_radius: 0.066,
-            torso_col: Rgb::IRON,
-            torso_mat: MAT_METAL,
+            torso_col: Rgb::IRON.lerp(Rgb::WHITE, 0.28),
+            torso_mat: MAT_POLISHED_METAL,
         },
         ArmorMeshStyle::WeepingCryptRobes => ArmorPalette {
             limb_col: Rgb::new(52, 42, 74),
@@ -4752,23 +4777,44 @@ fn armor_palette(style: ArmorMeshStyle) -> ArmorPalette {
             torso_mat: MAT_METAL,
         },
         ArmorMeshStyle::SepulcherLordRegalia => ArmorPalette {
-            limb_col: Rgb::new(46, 48, 62),
-            limb_mat: MAT_METAL,
+            // Mirror gilded obsidian plate!
+            limb_col: Rgb::new(56, 58, 76),
+            limb_mat: MAT_POLISHED_METAL,
             leg_radius: 0.098,
             arm_radius: 0.072,
-            torso_col: Rgb::new(42, 44, 58),
+            torso_col: Rgb::new(48, 50, 68),
+            torso_mat: MAT_POLISHED_METAL,
+        },
+        ArmorMeshStyle::PaleScholarRobes => ArmorPalette {
+            limb_col: Rgb::new(150, 178, 210),
+            limb_mat: MAT_ICE,
+            leg_radius: 0.084,
+            arm_radius: 0.060,
+            torso_col: Rgb::new(135, 165, 200),
+            torso_mat: MAT_ICE,
+        },
+        ArmorMeshStyle::FrostfangIceplate => ArmorPalette {
+            // Gleaming chrome-ice glacial mirror plate!
+            limb_col: Rgb::new(205, 232, 250),
+            limb_mat: MAT_POLISHED_METAL,
+            leg_radius: 0.096,
+            arm_radius: 0.072,
+            torso_col: Rgb::new(218, 240, 255),
+            torso_mat: MAT_POLISHED_METAL,
+        },
+        ArmorMeshStyle::CalderaObsidianPlate => ArmorPalette {
+            limb_col: Rgb::new(44, 34, 38),
+            limb_mat: MAT_METAL,
+            leg_radius: 0.110,
+            arm_radius: 0.080,
+            torso_col: Rgb::new(38, 28, 32),
             torso_mat: MAT_METAL,
         },
     }
 }
 
-/// Appends the equipped armor set's distinct torso, pauldrons, cloak/robe, belt lantern,
-/// and helm geometry in torso-local space.
-fn build_player_armor_upper(
-    upper: &mut Vec<Triangle3D>,
-    style: ArmorMeshStyle,
-    leg_swing_abs: f32,
-) {
+/// Builds the equipped Torso cuirass, pauldrons, and hip belt lantern in torso-local space.
+fn build_player_torso(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle) {
     let pal = armor_palette(style);
 
     // Belt lantern charm anchored cleanly outside right hip (-X, +Z) matching PointLight
@@ -4784,445 +4830,362 @@ fn build_player_armor_upper(
 
     match style {
         ArmorMeshStyle::TatteredShroud => {
-            // Slim burial shroud tunic + diagonal ash sash
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.20, 0.0, -0.13),
-                Vec3::new(0.20, 0.55, 0.13),
-                pal.torso_col,
-                pal.torso_mat,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.21, 0.14, -0.14),
-                Vec3::new(0.21, 0.24, 0.14),
-                Rgb::ASH,
-                MAT_STONE,
-                0.0,
-            );
-            // Light draped shoulder cloth strips
+            push_box_bounds(upper, Vec3::new(-0.20, 0.0, -0.13), Vec3::new(0.20, 0.55, 0.13), pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.21, 0.14, -0.14), Vec3::new(0.21, 0.24, 0.14), Rgb::ASH, MAT_STONE, 0.0);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(
-                    upper,
-                    Vec3::new(sign * 0.22 - 0.08, 0.44, -0.12),
-                    Vec3::new(sign * 0.22 + 0.08, 0.56, 0.12),
-                    Rgb::DARK_STONE,
-                    MAT_STONE,
-                    0.0,
-                );
+                push_box_bounds(upper, Vec3::new(sign * 0.22 - 0.08, 0.44, -0.12), Vec3::new(sign * 0.22 + 0.08, 0.56, 0.12), Rgb::DARK_STONE, MAT_STONE, 0.0);
             }
-            // Twin tattered cloak strips trailing behind
+        }
+        ArmorMeshStyle::AshenKnightPlate => {
+            push_box_bounds(upper, Vec3::new(-0.22, 0.0, -0.14), Vec3::new(0.22, 0.56, 0.14), pal.torso_col, pal.torso_mat, 0.0);
+            for sign in [-1.0f32, 1.0f32] {
+                push_box_bounds(upper, Vec3::new(sign * 0.25 - 0.10, 0.42, -0.13), Vec3::new(sign * 0.25 + 0.10, 0.60, 0.13), Rgb::IRON.lerp(Rgb::WHITE, 0.30), MAT_POLISHED_METAL, 0.0);
+            }
+        }
+        ArmorMeshStyle::WeepingCryptRobes => {
+            push_box_bounds(upper, Vec3::new(-0.21, -0.08, -0.14), Vec3::new(0.21, 0.56, 0.14), pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.06, -0.16, 0.11), Vec3::new(0.06, 0.52, 0.16), Rgb::ASH, MAT_STONE, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.33, 0.42, -0.16), Vec3::new(0.33, 0.56, 0.15), Rgb::new(76, 56, 108), MAT_STONE, 0.0);
+        }
+        ArmorMeshStyle::RustedSentinelMail => {
+            push_box_bounds(upper, Vec3::new(-0.23, 0.0, -0.15), Vec3::new(0.23, 0.57, 0.15), pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.24, 0.24, -0.16), Vec3::new(0.24, 0.32, 0.16), Rgb::IRON, MAT_METAL, 0.0);
+            for sign in [-1.0f32, 1.0f32] {
+                push_box_bounds(upper, Vec3::new(sign * 0.26 - 0.11, 0.42, -0.14), Vec3::new(sign * 0.26 + 0.11, 0.61, 0.14), Rgb::RUST, MAT_METAL, 0.0);
+                push_frustum_prism(upper, Vec3::new(sign * 0.29, 0.60, 0.0), Vec3::new(sign * 0.38, 0.74, 0.0), 0.045, 0.008, 4, true, true, Rgb::IRON, MAT_METAL, 0.0);
+            }
+        }
+        ArmorMeshStyle::BlackIronJuggernaut => {
+            push_box_bounds(upper, Vec3::new(-0.27, -0.04, -0.18), Vec3::new(0.27, 0.60, 0.18), pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.26, -0.18, -0.15), Vec3::new(0.26, 0.02, 0.15), Rgb::DARK_STONE, MAT_METAL, 0.0);
+            for sign in [-1.0f32, 1.0f32] {
+                push_box_bounds(upper, Vec3::new(sign * 0.30 - 0.13, 0.40, -0.17), Vec3::new(sign * 0.30 + 0.13, 0.68, 0.17), Rgb::new(66, 70, 82), MAT_METAL, 0.0);
+            }
+        }
+        ArmorMeshStyle::SepulcherLordRegalia => {
+            push_box_bounds(upper, Vec3::new(-0.24, 0.0, -0.15), Vec3::new(0.24, 0.58, 0.15), pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.07, 0.08, 0.11), Vec3::new(0.07, 0.54, 0.17), Rgb::GOLD, MAT_POLISHED_METAL, 0.18);
+            for sign in [-1.0f32, 1.0f32] {
+                push_box_bounds(upper, Vec3::new(sign * 0.27 - 0.11, 0.42, -0.15), Vec3::new(sign * 0.27 + 0.11, 0.62, 0.15), Rgb::new(50, 52, 68), MAT_POLISHED_METAL, 0.0);
+                push_box_bounds(upper, Vec3::new(sign * 0.28 - 0.10, 0.60, -0.05), Vec3::new(sign * 0.28 + 0.10, 0.66, 0.05), Rgb::GOLD, MAT_POLISHED_METAL, 0.15);
+            }
+        }
+        ArmorMeshStyle::PaleScholarRobes => {
+            push_box_bounds(upper, Vec3::new(-0.20, -0.12, -0.14), Vec3::new(0.20, 0.56, 0.14), pal.torso_col, pal.torso_mat, 0.05);
+            push_box_bounds(upper, Vec3::new(-0.24, 0.44, -0.15), Vec3::new(0.24, 0.57, 0.15), Rgb::PALE_FLAME, MAT_ICE, 0.25);
+        }
+        ArmorMeshStyle::FrostfangIceplate => {
+            // Mirror chrome-ice cuirass + jagged crystalline glacier pauldrons
+            push_box_bounds(upper, Vec3::new(-0.24, -0.02, -0.15), Vec3::new(0.24, 0.58, 0.15), pal.torso_col, MAT_POLISHED_METAL, 0.0);
+            for sign in [-1.0f32, 1.0f32] {
+                push_box_bounds(upper, Vec3::new(sign * 0.26 - 0.11, 0.42, -0.14), Vec3::new(sign * 0.26 + 0.11, 0.61, 0.14), Rgb::PALE_FLAME, MAT_POLISHED_METAL, 0.08);
+                push_frustum_prism(upper, Vec3::new(sign * 0.28, 0.60, 0.0), Vec3::new(sign * 0.42, 0.80, -0.04), 0.055, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_ICE, 0.45);
+            }
+        }
+        ArmorMeshStyle::CalderaObsidianPlate => {
+            // Volcanic heavy basalt armor veined with glowing magma cracks!
+            push_box_bounds(upper, Vec3::new(-0.26, -0.04, -0.17), Vec3::new(0.26, 0.60, 0.17), pal.torso_col, MAT_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.04, 0.06, 0.14), Vec3::new(0.04, 0.54, 0.18), Rgb::EMBER, MAT_EMISSIVE, 1.25);
+            for sign in [-1.0f32, 1.0f32] {
+                push_box_bounds(upper, Vec3::new(sign * 0.29 - 0.12, 0.42, -0.16), Vec3::new(sign * 0.29 + 0.12, 0.66, 0.16), Rgb::new(48, 34, 38), MAT_METAL, 0.0);
+                push_box_bounds(upper, Vec3::new(sign * 0.29 - 0.10, 0.52, 0.14), Vec3::new(sign * 0.29 + 0.10, 0.57, 0.17), Rgb::EMBER, MAT_EMISSIVE, 1.15);
+            }
+        }
+    }
+}
+
+/// Builds the equipped Head armor piece (Helm / Hood / Crown / Hat) in torso-local space.
+fn build_player_head(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle) {
+    match style {
+        ArmorMeshStyle::TatteredShroud => {
+            push_frustum_prism(upper, Vec3::new(0.0, 0.56, -0.02), Vec3::new(0.0, 0.92, -0.06), 0.15, 0.05, 6, true, true, Rgb::new(50, 48, 58), MAT_STONE, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.07, 0.65, 0.06), Vec3::new(0.07, 0.78, 0.12), Rgb::ABYSS, MAT_STONE, 0.0);
+        }
+        ArmorMeshStyle::AshenKnightPlate => {
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.90, 0.0), 0.14, 0.11, 6, true, true, Rgb::IRON.lerp(Rgb::WHITE, 0.28), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.08, 0.72, 0.08), Vec3::new(0.08, 0.76, 0.15), Rgb::ABYSS, MAT_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.02, 0.84, -0.09), Vec3::new(0.02, 0.95, 0.09), Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+        }
+        ArmorMeshStyle::WeepingCryptRobes => {
+            push_frustum_prism(upper, Vec3::new(0.0, 0.56, 0.0), Vec3::new(0.0, 1.02, -0.02), 0.15, 0.03, 6, true, true, Rgb::new(72, 54, 102), MAT_STONE, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.07, 0.68, 0.07), Vec3::new(0.07, 0.74, 0.14), Rgb::PALE_FLAME, MAT_EMISSIVE, 0.35);
+        }
+        ArmorMeshStyle::RustedSentinelMail => {
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.90, 0.0), 0.145, 0.12, 6, true, true, Rgb::RUST.lerp(Rgb::IRON, 0.45), MAT_METAL, 0.0);
+            for sign in [-1.0f32, 1.0f32] {
+                push_frustum_prism(upper, Vec3::new(sign * 0.11, 0.80, 0.0), Vec3::new(sign * 0.27, 0.98, 0.04), 0.036, 0.008, 4, true, true, Rgb::ASH, MAT_METAL, 0.0);
+            }
+            push_box_bounds(upper, Vec3::new(-0.08, 0.71, 0.09), Vec3::new(0.08, 0.75, 0.15), Rgb::ABYSS, MAT_METAL, 0.0);
+        }
+        ArmorMeshStyle::BlackIronJuggernaut => {
+            push_box_bounds(upper, Vec3::new(-0.15, 0.58, -0.15), Vec3::new(0.15, 0.92, 0.15), Rgb::new(52, 56, 66), MAT_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.10, 0.74, 0.11), Vec3::new(0.10, 0.78, 0.165), Rgb::EMBER, MAT_EMISSIVE, 0.78);
+        }
+        ArmorMeshStyle::SepulcherLordRegalia => {
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.88, 0.0), 0.145, 0.125, 6, true, true, Rgb::new(48, 50, 68), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.09, 0.72, 0.09), Vec3::new(0.09, 0.76, 0.155), Rgb::PALE_FLAME, MAT_EMISSIVE, 0.85);
+            for i in 0..5 {
+                let ang = (i as f32) * (TAU / 5.0);
+                let cx = ang.cos() * 0.11;
+                let cz = ang.sin() * 0.11;
+                push_frustum_prism(upper, Vec3::new(cx, 0.86, cz), Vec3::new(cx * 1.12, 1.00, cz * 1.12), 0.025, 0.005, 4, true, true, Rgb::GOLD, MAT_POLISHED_METAL, 0.22);
+            }
+        }
+        ArmorMeshStyle::PaleScholarRobes => {
+            // Wide-brimmed scholar hat + silver mask!
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.86, 0.0), 0.13, 0.11, 6, true, true, Rgb::new(150, 178, 210), MAT_ICE, 0.08);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.83, 0.0), Vec3::new(0.0, 0.87, 0.0), 0.34, 0.30, 8, true, true, Rgb::new(115, 145, 185), MAT_ICE, 0.05);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.87, 0.0), Vec3::new(0.0, 1.12, -0.04), 0.13, 0.02, 6, true, true, Rgb::new(115, 145, 185), MAT_ICE, 0.05);
+        }
+        ArmorMeshStyle::FrostfangIceplate => {
+            // Gleaming chrome-ice helm crowned with crystalline glacial spires!
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.90, 0.0), 0.145, 0.115, 6, true, true, Rgb::new(218, 240, 255), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.08, 0.72, 0.09), Vec3::new(0.08, 0.76, 0.155), Rgb::PALE_FLAME, MAT_EMISSIVE, 0.95);
+            for sign in [-1.0f32, 0.0, 1.0] {
+                push_frustum_prism(upper, Vec3::new(sign * 0.08, 0.88, -0.02), Vec3::new(sign * 0.14, 1.08, -0.06), 0.030, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_ICE, 0.55);
+            }
+        }
+        ArmorMeshStyle::CalderaObsidianPlate => {
+            // Volcanic horned obsidian greathelm with blazing caldera visor!
+            push_box_bounds(upper, Vec3::new(-0.15, 0.58, -0.15), Vec3::new(0.15, 0.92, 0.15), Rgb::new(38, 28, 32), MAT_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.10, 0.73, 0.12), Vec3::new(0.10, 0.79, 0.17), Rgb::EMBER, MAT_EMISSIVE, 1.45);
+            for sign in [-1.0f32, 1.0f32] {
+                push_frustum_prism(upper, Vec3::new(sign * 0.13, 0.86, 0.0), Vec3::new(sign * 0.30, 1.08, 0.06), 0.042, 0.008, 4, true, true, Rgb::EMBER, MAT_EMISSIVE, 0.95);
+            }
+        }
+    }
+}
+
+/// Builds one of 10 purely cosmetic Capes (`0..=9` matching `CapeId`), including animated
+/// Scorched Fire, reflective Tidal Water, illuminating Radiant Light, pulsing Molten Magma,
+/// and light-devouring Oblivion Black-Hole Void!
+pub fn build_player_cape(
+    upper: &mut Vec<Triangle3D>,
+    cape_style: u8,
+    anim_time: f32,
+    leg_swing_abs: f32,
+) {
+    let t = if anim_time.is_finite() { anim_time } else { 0.0 };
+    let billow = -0.26 - leg_swing_abs * 0.18 - (t * 2.4).sin() * 0.04;
+    let sway_x = (t * 1.9).sin() * 0.035;
+
+    match cape_style {
+        0 => {} // No Cape
+        1 => {
+            // Tattered Linen Cloak: twin tattered strips
             for sign in [-1.0f32, 1.0f32] {
                 let x0 = sign * 0.18;
                 let x1 = sign * 0.03;
                 let (lx, rx) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
                 push_quad(
                     upper,
-                    Vec3::new(lx, 0.50, -0.14),
-                    Vec3::new(rx, 0.50, -0.14),
-                    Vec3::new(rx * 1.35, -0.42, -0.26 - leg_swing_abs * 0.16),
-                    Vec3::new(lx * 1.35, -0.46, -0.28 - leg_swing_abs * 0.16),
+                    Vec3::new(lx, 0.50, -0.15),
+                    Vec3::new(rx, 0.50, -0.15),
+                    Vec3::new(rx * 1.35 + sway_x, -0.44, billow),
+                    Vec3::new(lx * 1.35 + sway_x, -0.48, billow),
                     Rgb::DARK_STONE,
                     MAT_STONE,
                     0.0,
                     true,
                 );
             }
-            // Pointed dark wanderer hood/cowl + shadowed face recess
-            push_frustum_prism(
-                upper,
-                Vec3::new(0.0, 0.56, -0.02),
-                Vec3::new(0.0, 0.92, -0.06),
-                0.15,
-                0.05,
-                6,
-                true,
-                true,
-                Rgb::new(50, 48, 58),
-                MAT_STONE,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.07, 0.65, 0.06),
-                Vec3::new(0.07, 0.78, 0.12),
-                Rgb::ABYSS,
-                MAT_STONE,
-                0.0,
-            );
         }
-
-        ArmorMeshStyle::AshenKnightPlate => {
-            // Fluted steel cuirass + layered iron pauldrons
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.22, 0.0, -0.14),
-                Vec3::new(0.22, 0.56, 0.14),
-                pal.torso_col,
-                pal.torso_mat,
-                0.0,
-            );
-            for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(
-                    upper,
-                    Vec3::new(sign * 0.25 - 0.10, 0.42, -0.13),
-                    Vec3::new(sign * 0.25 + 0.10, 0.60, 0.13),
-                    Rgb::DARK_STONE.lerp(Rgb::IRON, 0.45),
-                    MAT_METAL,
-                    0.0,
-                );
-            }
-            // Crimson weathered knight cloak
+        2 => {
+            // Traveler's Wool Cloak
             push_quad(
                 upper,
-                Vec3::new(-0.22, 0.52, -0.15),
-                Vec3::new(0.22, 0.52, -0.15),
-                Vec3::new(0.32, -0.44, -0.28 - leg_swing_abs * 0.14),
-                Vec3::new(-0.32, -0.44, -0.28 - leg_swing_abs * 0.14),
-                Rgb::DARK_BLOOD,
+                Vec3::new(-0.22, 0.52, -0.16),
+                Vec3::new(0.22, 0.52, -0.16),
+                Vec3::new(0.30 + sway_x, -0.46, billow),
+                Vec3::new(-0.30 + sway_x, -0.46, billow),
+                Rgb::new(72, 68, 52),
                 MAT_STONE,
                 0.0,
                 true,
-            );
-            // Pointed sallet visor helm + ridge crest
-            push_frustum_prism(
-                upper,
-                Vec3::new(0.0, 0.58, 0.0),
-                Vec3::new(0.0, 0.90, 0.0),
-                0.14,
-                0.11,
-                6,
-                true,
-                true,
-                Rgb::IRON,
-                MAT_METAL,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.08, 0.72, 0.08),
-                Vec3::new(0.08, 0.76, 0.15),
-                Rgb::ABYSS,
-                MAT_METAL,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.02, 0.84, -0.09),
-                Vec3::new(0.02, 0.95, 0.09),
-                Rgb::ASH,
-                MAT_METAL,
-                0.0,
             );
         }
-
-        ArmorMeshStyle::WeepingCryptRobes => {
-            // Ceremonial violet-ash cassock + hanging bone-white stole
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.21, -0.08, -0.14),
-                Vec3::new(0.21, 0.56, 0.14),
-                pal.torso_col,
-                pal.torso_mat,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.06, -0.16, 0.11),
-                Vec3::new(0.06, 0.52, 0.16),
-                Rgb::ASH,
-                MAT_STONE,
-                0.0,
-            );
-            // Wide cathedral shoulder mantle
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.33, 0.42, -0.16),
-                Vec3::new(0.33, 0.56, 0.15),
-                Rgb::new(76, 56, 108),
-                MAT_STONE,
-                0.0,
-            );
-            // Flowing crypt robe train
+        3 => {
+            // Crimson Knight Mantle
             push_quad(
                 upper,
-                Vec3::new(-0.26, 0.48, -0.16),
-                Vec3::new(0.26, 0.48, -0.16),
-                Vec3::new(0.38, -0.58, -0.30 - leg_swing_abs * 0.12),
-                Vec3::new(-0.38, -0.58, -0.30 - leg_swing_abs * 0.12),
-                Rgb::new(46, 36, 68),
+                Vec3::new(-0.24, 0.53, -0.16),
+                Vec3::new(0.24, 0.53, -0.16),
+                Vec3::new(0.36 + sway_x, -0.52, billow),
+                Vec3::new(-0.36 + sway_x, -0.52, billow),
+                Rgb::DARK_BLOOD.lerp(Rgb::BLOOD, 0.35),
                 MAT_STONE,
                 0.0,
                 true,
-            );
-            // Tall pointed gothic cathedral miter/cowl (distinct tall silhouette)
-            push_frustum_prism(
-                upper,
-                Vec3::new(0.0, 0.56, 0.0),
-                Vec3::new(0.0, 1.02, -0.02),
-                0.15,
-                0.03,
-                6,
-                true,
-                true,
-                Rgb::new(72, 54, 102),
-                MAT_STONE,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.07, 0.68, 0.07),
-                Vec3::new(0.07, 0.74, 0.14),
-                Rgb::PALE_FLAME,
-                MAT_EMISSIVE,
-                0.35,
             );
         }
-
-        ArmorMeshStyle::RustedSentinelMail => {
-            // Oxidized rust brigandine + iron cross-straps
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.23, 0.0, -0.15),
-                Vec3::new(0.23, 0.57, 0.15),
-                pal.torso_col,
-                pal.torso_mat,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.24, 0.24, -0.16),
-                Vec3::new(0.24, 0.32, 0.16),
-                Rgb::IRON,
-                MAT_METAL,
-                0.0,
-            );
-            // Spiked sentinel shoulder guards
-            for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(
-                    upper,
-                    Vec3::new(sign * 0.26 - 0.11, 0.42, -0.14),
-                    Vec3::new(sign * 0.26 + 0.11, 0.61, 0.14),
-                    Rgb::RUST,
-                    MAT_METAL,
-                    0.0,
-                );
-                push_frustum_prism(
-                    upper,
-                    Vec3::new(sign * 0.29, 0.60, 0.0),
-                    Vec3::new(sign * 0.38, 0.74, 0.0),
-                    0.045,
-                    0.008,
-                    4,
-                    true,
-                    true,
-                    Rgb::IRON,
-                    MAT_METAL,
-                    0.0,
-                );
-            }
-            // Weathered rust banner half-cape
+        4 => {
+            // Frostwoven Summit Fur Cape (glistening MAT_SNOW!)
             push_quad(
                 upper,
-                Vec3::new(-0.20, 0.52, -0.16),
-                Vec3::new(0.20, 0.52, -0.16),
-                Vec3::new(0.26, -0.46, -0.26 - leg_swing_abs * 0.14),
-                Vec3::new(-0.26, -0.46, -0.26 - leg_swing_abs * 0.14),
-                Rgb::RUST.lerp(Rgb::DARK_STONE, 0.45),
-                MAT_STONE,
-                0.0,
+                Vec3::new(-0.25, 0.54, -0.16),
+                Vec3::new(0.25, 0.54, -0.16),
+                Vec3::new(0.37 + sway_x, -0.50, billow),
+                Vec3::new(-0.37 + sway_x, -0.50, billow),
+                Rgb::new(225, 236, 250),
+                MAT_SNOW,
+                0.08,
                 true,
-            );
-            // Horned iron sentinel helm
-            push_frustum_prism(
-                upper,
-                Vec3::new(0.0, 0.58, 0.0),
-                Vec3::new(0.0, 0.90, 0.0),
-                0.145,
-                0.12,
-                6,
-                true,
-                true,
-                Rgb::RUST.lerp(Rgb::IRON, 0.45),
-                MAT_METAL,
-                0.0,
-            );
-            for sign in [-1.0f32, 1.0f32] {
-                push_frustum_prism(
-                    upper,
-                    Vec3::new(sign * 0.11, 0.80, 0.0),
-                    Vec3::new(sign * 0.27, 0.98, 0.04),
-                    0.036,
-                    0.008,
-                    4,
-                    true,
-                    true,
-                    Rgb::ASH,
-                    MAT_METAL,
-                    0.0,
-                );
-            }
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.08, 0.71, 0.09),
-                Vec3::new(0.08, 0.75, 0.15),
-                Rgb::ABYSS,
-                MAT_METAL,
-                0.0,
             );
         }
-
-        ArmorMeshStyle::BlackIronJuggernaut => {
-            // Massive broad fortress plate cuirass + waist tassets
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.27, -0.04, -0.18),
-                Vec3::new(0.27, 0.60, 0.18),
-                pal.torso_col,
-                pal.torso_mat,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.26, -0.18, -0.15),
-                Vec3::new(0.26, 0.02, 0.15),
-                Rgb::DARK_STONE,
-                MAT_METAL,
-                0.0,
-            );
-            // Colossal fortress slab pauldrons with rim guards
-            for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(
-                    upper,
-                    Vec3::new(sign * 0.30 - 0.13, 0.40, -0.17),
-                    Vec3::new(sign * 0.30 + 0.13, 0.68, 0.17),
-                    Rgb::new(66, 70, 82),
-                    MAT_METAL,
-                    0.0,
-                );
-            }
-            // Short heavy war surcoat behind
+        5 => {
+            // LEGENDARY: Scorched Fire Cape (charred upper + STILL ON FIRE flickering flames along the hem!)
             push_quad(
                 upper,
-                Vec3::new(-0.24, 0.50, -0.19),
-                Vec3::new(0.24, 0.50, -0.19),
-                Vec3::new(0.30, -0.34, -0.27 - leg_swing_abs * 0.10),
-                Vec3::new(-0.30, -0.34, -0.27 - leg_swing_abs * 0.10),
-                Rgb::DARK_STONE,
+                Vec3::new(-0.24, 0.53, -0.16),
+                Vec3::new(0.24, 0.53, -0.16),
+                Vec3::new(0.32 + sway_x * 0.6, -0.05, -0.22 - leg_swing_abs * 0.10),
+                Vec3::new(-0.32 + sway_x * 0.6, -0.05, -0.22 - leg_swing_abs * 0.10),
+                Rgb::new(36, 26, 26),
                 MAT_STONE,
                 0.0,
                 true,
             );
-            // Broad flat-topped Black Iron Greathelm with glowing kiln-ember eye slit
-            push_box_bounds(
+            // Glowing smoldering lower half + animated flickering flame tongues!
+            push_quad(
                 upper,
-                Vec3::new(-0.15, 0.58, -0.15),
-                Vec3::new(0.15, 0.92, 0.15),
-                Rgb::new(52, 56, 66),
-                MAT_METAL,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.10, 0.74, 0.11),
-                Vec3::new(0.10, 0.78, 0.165),
+                Vec3::new(-0.32 + sway_x * 0.6, -0.05, -0.22 - leg_swing_abs * 0.10),
+                Vec3::new(0.32 + sway_x * 0.6, -0.05, -0.22 - leg_swing_abs * 0.10),
+                Vec3::new(0.38 + sway_x, -0.44, billow),
+                Vec3::new(-0.38 + sway_x, -0.44, billow),
                 Rgb::EMBER,
                 MAT_EMISSIVE,
-                0.78,
+                1.35 + (t * 9.0).sin() * 0.25,
+                true,
             );
-        }
-
-        ArmorMeshStyle::SepulcherLordRegalia => {
-            // Obsidian lord cuirass inlaid with gilded sternum ribs
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.24, 0.0, -0.15),
-                Vec3::new(0.24, 0.58, 0.15),
-                pal.torso_col,
-                pal.torso_mat,
-                0.0,
-            );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.07, 0.08, 0.11),
-                Vec3::new(0.07, 0.54, 0.17),
-                Rgb::GOLD,
-                MAT_METAL,
-                0.18,
-            );
-            // Winged gilded obsidian pauldrons
-            for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(
+            for i in 0..5 {
+                let fx = -0.28 + (i as f32) * 0.14 + sway_x;
+                let flick = (t * (11.0 + i as f32 * 2.1) + i as f32).sin();
+                let tip_y = -0.64 - flick.abs() * 0.16;
+                push_tri_checked(
                     upper,
-                    Vec3::new(sign * 0.27 - 0.11, 0.42, -0.15),
-                    Vec3::new(sign * 0.27 + 0.11, 0.62, 0.15),
-                    Rgb::new(50, 52, 68),
-                    MAT_METAL,
-                    0.0,
-                );
-                push_box_bounds(
-                    upper,
-                    Vec3::new(sign * 0.28 - 0.10, 0.60, -0.05),
-                    Vec3::new(sign * 0.28 + 0.10, 0.66, 0.05),
+                    Vec3::new(fx - 0.06, -0.42, billow),
+                    Vec3::new(fx + 0.06, -0.42, billow),
+                    Vec3::new(fx + flick * 0.05, tip_y, billow - 0.05),
                     Rgb::GOLD,
-                    MAT_METAL,
-                    0.15,
+                    MAT_EMISSIVE,
+                    1.85,
+                    true,
                 );
             }
-            // Grand royal crimson-gold mantle
+        }
+        6 => {
+            // LEGENDARY: Tidal Water Cape (undulating multi-strip reflective MAT_WATER!)
+            let rows = 4usize;
+            for r in 0..rows {
+                let u0 = r as f32 / rows as f32;
+                let u1 = (r + 1) as f32 / rows as f32;
+                let y0 = lerpf(0.53, -0.54, u0);
+                let y1 = lerpf(0.53, -0.54, u1);
+                let w0 = lerpf(0.24, 0.40, u0);
+                let w1 = lerpf(0.24, 0.40, u1);
+                let z0 = lerpf(-0.16, billow, u0) + (t * 4.2 - u0 * 4.5).sin() * 0.055 * u0;
+                let z1 = lerpf(-0.16, billow, u1) + (t * 4.2 - u1 * 4.5).sin() * 0.055 * u1;
+                let col = Rgb::new(42, 118, 175).lerp(Rgb::PALE_FLAME, u1 * 0.35);
+                push_quad(
+                    upper,
+                    Vec3::new(-w0 + sway_x * u0, y0, z0),
+                    Vec3::new(w0 + sway_x * u0, y0, z0),
+                    Vec3::new(w1 + sway_x * u1, y1, z1),
+                    Vec3::new(-w1 + sway_x * u1, y1, z1),
+                    col,
+                    MAT_WATER,
+                    0.12,
+                    true,
+                );
+            }
+        }
+        7 => {
+            // LEGENDARY: Radiant Light Cape (brilliant starlight MAT_EMISSIVE illuminating dungeons!)
+            let pulse = 1.65 + (t * 3.5).sin() * 0.25;
             push_quad(
                 upper,
                 Vec3::new(-0.26, 0.54, -0.16),
                 Vec3::new(0.26, 0.54, -0.16),
-                Vec3::new(0.38, -0.54, -0.31 - leg_swing_abs * 0.14),
-                Vec3::new(-0.38, -0.54, -0.31 - leg_swing_abs * 0.14),
-                Rgb::BLOOD.lerp(Rgb::DARK_BLOOD, 0.45),
-                MAT_STONE,
-                0.0,
+                Vec3::new(0.42 + sway_x, -0.58, billow - 0.04),
+                Vec3::new(-0.42 + sway_x, -0.58, billow - 0.04),
+                Rgb::FLASH_WHITE,
+                MAT_EMISSIVE,
+                pulse,
                 true,
             );
-            // Spiked Sovereign Crown-Helm + pale-flame visor glow
-            push_frustum_prism(
+            // Golden radiant inner trim
+            push_quad(
                 upper,
-                Vec3::new(0.0, 0.58, 0.0),
-                Vec3::new(0.0, 0.88, 0.0),
-                0.145,
-                0.125,
-                6,
+                Vec3::new(-0.10, 0.52, -0.175),
+                Vec3::new(0.10, 0.52, -0.175),
+                Vec3::new(0.14 + sway_x, -0.56, billow - 0.055),
+                Vec3::new(-0.14 + sway_x, -0.56, billow - 0.055),
+                Rgb::GOLD,
+                MAT_EMISSIVE,
+                pulse + 0.35,
                 true,
-                true,
-                Rgb::new(42, 44, 58),
+            );
+        }
+        8 => {
+            // LEGENDARY: Molten Magma Cape (cracked volcanic obsidian + pulsing glowing lava rivers!)
+            push_quad(
+                upper,
+                Vec3::new(-0.25, 0.54, -0.16),
+                Vec3::new(0.25, 0.54, -0.16),
+                Vec3::new(0.38 + sway_x, -0.54, billow),
+                Vec3::new(-0.38 + sway_x, -0.54, billow),
+                Rgb::new(34, 24, 26),
                 MAT_METAL,
                 0.0,
+                true,
             );
-            push_box_bounds(
-                upper,
-                Vec3::new(-0.09, 0.72, 0.09),
-                Vec3::new(0.09, 0.76, 0.155),
-                Rgb::PALE_FLAME,
-                MAT_EMISSIVE,
-                0.85,
-            );
-            for i in 0..5 {
-                let ang = (i as f32) * (TAU / 5.0);
-                let cx = ang.cos() * 0.11;
-                let cz = ang.sin() * 0.11;
-                push_frustum_prism(
+            let lava_em = 1.50 + (t * 5.0).sin() * 0.35;
+            for lx in [-0.14f32, 0.0, 0.14] {
+                let shift = (t * 2.5 + lx * 8.0).sin() * 0.03;
+                push_quad(
                     upper,
-                    Vec3::new(cx, 0.86, cz),
-                    Vec3::new(cx * 1.12, 1.00, cz * 1.12),
-                    0.025,
-                    0.005,
-                    4,
+                    Vec3::new(lx - 0.025, 0.48, -0.175),
+                    Vec3::new(lx + 0.025, 0.48, -0.175),
+                    Vec3::new(lx * 1.45 + 0.035 + sway_x + shift, -0.52, billow - 0.015),
+                    Vec3::new(lx * 1.45 - 0.035 + sway_x + shift, -0.52, billow - 0.015),
+                    Rgb::new(255, 92, 24),
+                    MAT_EMISSIVE,
+                    lava_em,
                     true,
-                    true,
-                    Rgb::GOLD,
-                    MAT_METAL,
-                    0.22,
                 );
             }
         }
+        9 => {
+            // MYTHIC: Oblivion Black-Hole Cape (light-devouring MAT_VOID core + swirling violet accretion rim!)
+            push_quad(
+                upper,
+                Vec3::new(-0.25, 0.54, -0.16),
+                Vec3::new(0.25, 0.54, -0.16),
+                Vec3::new(0.40 + sway_x, -0.56, billow - 0.03),
+                Vec3::new(-0.40 + sway_x, -0.56, billow - 0.03),
+                Rgb::BLACK,
+                MAT_VOID,
+                0.0,
+                true,
+            );
+            // Swirling violet gravitational event-horizon shards orbiting the void core!
+            let center = Vec3::new(sway_x * 0.5, 0.0, -0.24 - leg_swing_abs * 0.10);
+            for i in 0..6 {
+                let ang = t * 2.6 + (i as f32) * (TAU / 6.0);
+                let ox = ang.cos() * 0.24;
+                let oy = ang.sin() * 0.36;
+                push_octahedron(
+                    upper,
+                    center + Vec3::new(ox, oy, -0.02),
+                    0.038,
+                    0.055,
+                    Rgb::UMBRAL,
+                    MAT_EMISSIVE,
+                    1.45,
+                );
+            }
+        }
+        _ => {}
     }
 }
 
@@ -5279,24 +5242,55 @@ pub fn build_shield_mesh(style: u8) -> Vec<Triangle3D> {
 pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triangle3D> {
     let a = compute_pose_angles(pose);
     let rig = compute_player_rig(pose);
-    let pal = armor_palette(pose.armor_style);
-    let mut tris = Vec::with_capacity(220);
+    let torso_style = pose.armor_style;
+    let head_style = pose.head_style.unwrap_or(torso_style);
+    let gloves_style = pose.gloves_style.unwrap_or(torso_style);
+    let legs_style = pose.legs_style.unwrap_or(torso_style);
+    let boots_style = pose.boots_style.unwrap_or(torso_style);
+    let cape_style = pose.cape_style.unwrap_or(match torso_style {
+        ArmorMeshStyle::TatteredShroud => 1,
+        ArmorMeshStyle::AshenKnightPlate => 3,
+        ArmorMeshStyle::WeepingCryptRobes => 2,
+        ArmorMeshStyle::RustedSentinelMail => 2,
+        ArmorMeshStyle::BlackIronJuggernaut => 1,
+        ArmorMeshStyle::SepulcherLordRegalia => 3,
+        ArmorMeshStyle::PaleScholarRobes => 4,
+        ArmorMeshStyle::FrostfangIceplate => 4,
+        ArmorMeshStyle::CalderaObsidianPlate => 5,
+    });
+
+    let pal = armor_palette(torso_style);
+    let gloves_pal = armor_palette(gloves_style);
+    let legs_pal = armor_palette(legs_style);
+    let boots_pal = armor_palette(boots_style);
+    let mut tris = Vec::with_capacity(280);
 
     let hip_y = (0.86 + a.bob_y + rig.hip_drop).max(0.48);
 
-    // Legs (hip -> knee/foot, with attack stride offset)
+    // Modular Legs (hip -> knee) + Boots (knee -> foot + armored boot toe)!
     for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
         let hip = Vec3::new(sign * 0.14, hip_y, rig.step_z * 0.65);
         let stride_z = 0.86 * swing.sin() + sign * rig.step_z * 0.55;
         let foot = Vec3::new(sign * 0.14, (hip_y - 0.86 * swing.cos()).max(0.0), stride_z);
+        let knee = hip.lerp(foot, 0.52);
         push_oriented_box(
             &mut tris,
             hip,
+            knee,
+            legs_pal.leg_radius,
+            legs_pal.leg_radius,
+            legs_pal.limb_col,
+            legs_pal.limb_mat,
+            0.0,
+        );
+        push_oriented_box(
+            &mut tris,
+            knee,
             foot,
-            pal.leg_radius,
-            pal.leg_radius,
-            pal.limb_col,
-            pal.limb_mat,
+            boots_pal.leg_radius * 0.96,
+            boots_pal.leg_radius * 1.05,
+            boots_pal.limb_col,
+            boots_pal.limb_mat,
             0.0,
         );
     }
@@ -5304,10 +5298,12 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
     let (torso_mat, r_elbow, r_hand, weapon_socket) =
         compute_player_weapon_transform(pose, weapon, &rig);
 
-    let mut upper = Vec::with_capacity(140);
-    build_player_armor_upper(&mut upper, pose.armor_style, a.leg_swing.abs());
+    let mut upper = Vec::with_capacity(180);
+    build_player_torso(&mut upper, torso_style);
+    build_player_head(&mut upper, head_style);
+    build_player_cape(&mut upper, cape_style, pose.anim_time, a.leg_swing.abs());
 
-    // Articulated 2-segment Right Arm (shoulder -> elbow -> hand)
+    // Articulated 2-segment Right Arm (upper arm = Torso, forearm gauntlet = Gloves!)
     let r_shoulder = Vec3::new(-0.28, 0.50, 0.0);
     push_oriented_box(
         &mut upper,
@@ -5323,10 +5319,10 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         &mut upper,
         r_elbow,
         r_hand,
-        pal.arm_radius * 0.90,
-        pal.arm_radius * 0.90,
-        pal.limb_col,
-        pal.limb_mat,
+        gloves_pal.arm_radius * 0.94,
+        gloves_pal.arm_radius * 0.94,
+        gloves_pal.limb_col,
+        gloves_pal.limb_mat,
         0.0,
     );
 
@@ -5374,10 +5370,10 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         &mut upper,
         l_elbow,
         l_hand,
-        pal.arm_radius * 0.90,
-        pal.arm_radius * 0.90,
-        pal.limb_col,
-        pal.limb_mat,
+        gloves_pal.arm_radius * 0.94,
+        gloves_pal.arm_radius * 0.94,
+        gloves_pal.limb_col,
+        gloves_pal.limb_mat,
         0.0,
     );
 

@@ -1051,7 +1051,7 @@ pub fn resolve_enemy_hit_on_player(
         EnemyAttackKind::DarknessCast => enemy.base_damage * 1.15,
         _ => enemy.base_damage,
     };
-    let armor = player.equipped_armor.stats();
+    let armor = player.combined_armor_stats();
     let def_ratio = if attack_kind == EnemyAttackKind::DarknessCast {
         armor.elem_def
     } else {
