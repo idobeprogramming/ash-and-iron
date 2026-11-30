@@ -1,4 +1,4 @@
-use crate::engine::renderer3d::{Triangle3D, MAT_FOG_GATE, MAT_WEAPON_TRAIL};
+use crate::engine::renderer3d::{Triangle3D, MAT_FOG_GATE, MAT_WATER, MAT_WEAPON_TRAIL};
 use crate::engine::terminal::Rgb;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -897,7 +897,10 @@ fn any_hit_bvh(
                 if (tri.mask & active_mask) == 0 {
                     continue;
                 }
-                if tri.material == MAT_FOG_GATE || tri.material == MAT_WEAPON_TRAIL {
+                if tri.material == MAT_FOG_GATE
+                    || tri.material == MAT_WEAPON_TRAIL
+                    || tri.material == MAT_WATER
+                {
                     continue;
                 }
                 if ray_tri_any(origin, dir, tri, max_t) {

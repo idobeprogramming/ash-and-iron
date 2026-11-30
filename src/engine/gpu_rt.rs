@@ -4,7 +4,7 @@
 use crate::engine::font8x16::{build_atlas_r8, ATLAS_H, ATLAS_W, GLYPH_H, GLYPH_W};
 use crate::engine::particles3d::ParticleSystem3D;
 use crate::engine::raytracer::{BvhNode, GpuTri, RtConfig, RtMode, RtQuality, RtScene, RtStats};
-use crate::engine::renderer3d::{PointLight, RenderEnv, Renderer3D};
+use crate::engine::renderer3d::{PointLight, RenderEnv, Renderer3D, MAX_WATER_RIPPLES};
 use crate::engine::terminal::{Cell, Rgb, TerminalBuffer};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -59,10 +59,11 @@ struct GpuFrameUniforms {
     flash_rgb_str: [f32; 4],
     grid_dims: [u32; 4],      // cols, rows, rt_mode (0/1/2), rt_quality (0/1/2)
     scene_counts: [u32; 4],   // static_node_count, dyn_node_count, active_mask, light_count
-    dyn_offsets: [u32; 4],    // dyn_node_base, dyn_tri_base, 0, 0
+    dyn_offsets: [u32; 4],    // dyn_node_base, dyn_tri_base, count_stats, ripple_count
+    water_ripples: [[f32; 4]; MAX_WATER_RIPPLES],
 }
 
-const _: () = assert!(std::mem::size_of::<GpuFrameUniforms>() == 160);
+const _: () = assert!(std::mem::size_of::<GpuFrameUniforms>() == 416);
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, Pod, Zeroable)]
@@ -582,28 +583,46 @@ impl GpuRayTracer {
             );
         }
 
-        // Prepare and upload lights within range
+        // Smart distance + intensity light culling so large 19-zone open worlds with 250+ torches
+        // always upload the most relevant <= MAX_GPU_LIGHTS lights (preserving player belt lantern first).
         self.lights_scratch.clear();
-        for l in lights {
-            if self.lights_scratch.len() >= MAX_GPU_LIGHTS {
-                break;
-            }
-            if l.intensity > 0.01
-                && l.radius > 0.2
-                && (l.pos - cam_pos).length_squared() < (105.0 + l.radius).powi(2)
-            {
-                self.lights_scratch.push(GpuLight {
-                    pos_radius: [l.pos.x, l.pos.y, l.pos.z, l.radius],
-                    col_intensity: [
-                        l.color.r as f32 / 255.0,
-                        l.color.g as f32 / 255.0,
-                        l.color.b as f32 / 255.0,
-                        l.intensity,
-                    ],
-                    ignore_mask: l.shadow_ignore_mask,
-                    _pad: [0; 3],
-                });
-            }
+        let mut ranked: Vec<(f32, &PointLight)> = lights
+            .iter()
+            .filter_map(|l| {
+                if l.intensity <= 0.01 || l.radius <= 0.2 {
+                    return None;
+                }
+                let max_d = 120.0 + l.radius;
+                let d2 = (l.pos - cam_pos).length_squared();
+                if d2 >= max_d * max_d {
+                    return None;
+                }
+                let priority = if l.shadow_ignore_mask != 0 {
+                    1e9
+                } else {
+                    (l.intensity * l.radius) / (d2 + 4.0)
+                };
+                Some((priority, l))
+            })
+            .collect();
+        if ranked.len() > MAX_GPU_LIGHTS {
+            ranked.select_nth_unstable_by(MAX_GPU_LIGHTS, |a, b| {
+                b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal)
+            });
+            ranked.truncate(MAX_GPU_LIGHTS);
+        }
+        for (_, l) in ranked {
+            self.lights_scratch.push(GpuLight {
+                pos_radius: [l.pos.x, l.pos.y, l.pos.z, l.radius],
+                col_intensity: [
+                    l.color.r as f32 / 255.0,
+                    l.color.g as f32 / 255.0,
+                    l.color.b as f32 / 255.0,
+                    l.intensity,
+                ],
+                ignore_mask: l.shadow_ignore_mask,
+                _pad: [0; 3],
+            });
         }
         if !self.lights_scratch.is_empty() {
             self.queue
@@ -628,6 +647,13 @@ impl GpuRayTracer {
             RtQuality::Medium => 1,
             RtQuality::High => 2,
         };
+
+        let mut ripple_arr = [[0.0f32; 4]; MAX_WATER_RIPPLES];
+        let ripple_cnt = (env.water_ripple_count as usize).min(MAX_WATER_RIPPLES);
+        for i in 0..ripple_cnt {
+            let r = env.water_ripples[i];
+            ripple_arr[i] = [r.pos_x, r.pos_z, r.start_time, r.amp];
+        }
 
         let uniforms = GpuFrameUniforms {
             cam_pos_fov: [cam_pos.x, cam_pos.y, cam_pos.z, tan_half],
@@ -668,8 +694,9 @@ impl GpuRayTracer {
                 self.dyn_node_base,
                 self.dyn_tri_base,
                 if count_stats { 1 } else { 0 },
-                0,
+                ripple_cnt as u32,
             ],
+            water_ripples: ripple_arr,
         };
         self.queue
             .write_buffer(&self.frame_uniform_buf, 0, bytemuck::bytes_of(&uniforms));
@@ -1160,7 +1187,7 @@ fn create_present_pipeline(
 // ============================================================================
 const RT_COMPUTE_WGSL: &str = r#"
 const NEAR_Z: f32 = 0.18;
-const FAR_Z: f32 = 105.0;
+const FAR_Z: f32 = 280.0;
 const T_MIN: f32 = 0.0001;
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
@@ -1172,6 +1199,10 @@ const MAT_FOG_GATE: u32 = 6u;
 const MAT_WEAPON_TRAIL: u32 = 7u;
 const MAT_WET_STONE: u32 = 8u;
 const MAT_ICE: u32 = 9u;
+const MAT_WATER: u32 = 10u;
+const MAT_SNOW: u32 = 11u;
+const MAT_POLISHED_METAL: u32 = 12u;
+const MAT_VOID: u32 = 13u;
 
 const ASCII_RAMP: array<u32, 68> = array<u32, 68>(
     32u, 46u, 39u, 96u, 94u, 34u, 44u, 58u, 59u, 73u, 108u, 33u, 105u, 126u, 43u, 95u,
@@ -1199,6 +1230,7 @@ struct FrameUniforms {
     grid_dims: vec4<u32>,
     scene_counts: vec4<u32>,
     dyn_offsets: vec4<u32>,
+    water_ripples: array<vec4<f32>, 16>,
 };
 
 struct BvhNode {
@@ -1312,7 +1344,7 @@ fn any_hit_bvh(
                 let tri = tris[i];
                 if ((tri.mask & active_mask) == 0u) { continue; }
                 let mat = tri.flags & 255u;
-                if (mat == MAT_FOG_GATE || mat == MAT_WEAPON_TRAIL) { continue; }
+                if (mat == MAT_FOG_GATE || mat == MAT_WEAPON_TRAIL || mat == MAT_WATER) { continue; }
 
                 let e1 = vec3<f32>(tri.e1_x, tri.e1_y, tri.e1_z);
                 let e2 = vec3<f32>(tri.e2_x, tri.e2_y, tri.e2_z);
@@ -1621,6 +1653,36 @@ fn cs_primary(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 }
 
+fn eval_water_wave(wp: vec3<f32>, t: f32) -> vec4<f32> {
+    var dx = cos(wp.x * 1.45 + t * 1.7) * 0.022 + cos((wp.x * 0.7 - wp.z * 1.1) * 1.9 - t * 2.3) * 0.016;
+    var dz = sin(wp.z * 1.35 - t * 1.5) * 0.022 + sin((wp.x * 1.1 + wp.z * 0.8) * 1.7 + t * 2.0) * 0.016;
+    var crest: f32 = 0.0;
+    let n_rip = min(u.dyn_offsets.w, 16u);
+    for (var i = 0u; i < n_rip; i = i + 1u) {
+        let rip = u.water_ripples[i];
+        let age = t - rip.z;
+        if (rip.w <= 0.001 || age < 0.0 || age > 3.8) { continue; }
+        let rx = wp.x - rip.x;
+        let rz = wp.z - rip.y;
+        let d2 = rx * rx + rz * rz;
+        if (d2 > 225.0) { continue; }
+        let d = sqrt(d2);
+        let wave_r = age * 3.8;
+        let dr = d - wave_r;
+        let band = exp(-(dr * dr) / 1.35) * exp(-age * 0.78) * exp(-d * 0.11);
+        if (band < 0.004) { continue; }
+        let phase = dr * 7.2;
+        let slope = rip.w * band * cos(phase) * 0.38;
+        let inv_d = 1.0 / max(d, 0.06);
+        dx = dx + rx * inv_d * slope;
+        dz = dz + rz * inv_d * slope;
+        let c = rip.w * band * (sin(phase) * 0.5 + 0.5);
+        crest = max(crest, c);
+    }
+    let nrm = normalize(vec3<f32>(-dx, 1.0, -dz));
+    return vec4<f32>(nrm, clamp(crest, 0.0, 1.5));
+}
+
 @compute @workgroup_size(8, 8, 1)
 fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cols = u.grid_dims.x;
@@ -1640,16 +1702,24 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         cell = shade_sky(gid.x, gid.y, cols, rows, rd.xyz);
     } else {
         let wp = gp.pos_depth.xyz;
-        let normal = normalize(gp.norm_mat.xyz);
+        let base_normal = normalize(gp.norm_mat.xyz);
         let mat = bitcast<u32>(gp.norm_mat.w);
         let albedo = gp.albedo_em.xyz;
         let emissive = gp.albedo_em.w;
         let rt_mode = u.grid_dims.z;
         let rt_qual = u.grid_dims.w;
 
+        var normal = base_normal;
+        var water_crest: f32 = 0.0;
+        if (mat == MAT_WATER) {
+            let ww = eval_water_wave(wp, u.cam_up_time.w);
+            normal = ww.xyz;
+            water_crest = ww.w;
+        }
+
         let fog_t = clamp(1.0 - exp(-depth * u.cam_fwd_fog.w), 0.0, 1.0);
         let is_translucent = (mat == MAT_FOG_GATE || mat == MAT_WEAPON_TRAIL);
-        let ray_origin = wp + normal * 0.03;
+        let ray_origin = wp + base_normal * 0.03;
 
         var base_rgb = u.ambient_rgb_str.xyz;
         if (u.fog_rgb_outdoor.w > 0.5) {
@@ -1830,12 +1900,21 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                         if (mat == MAT_METAL) {
                             let hv = normalize(ldir + view_dir);
                             c = c + atten * pow(max(dot(normal, hv), 0.0), 10.0) * 0.75 * vis;
+                        } else if (mat == MAT_POLISHED_METAL) {
+                            let hv = normalize(ldir + view_dir);
+                            c = c + atten * pow(max(dot(normal, hv), 0.0), 28.0) * 1.25 * vis;
+                        } else if (mat == MAT_WATER) {
+                            let hv = normalize(ldir + view_dir);
+                            c = c + atten * pow(max(dot(normal, hv), 0.0), 32.0) * 1.15 * vis;
                         } else if (mat == MAT_ICE) {
                             let hv = normalize(ldir + view_dir);
                             c = c + atten * pow(max(dot(normal, hv), 0.0), 24.0) * 0.65 * vis;
                         } else if (mat == MAT_WET_STONE) {
                             let hv = normalize(ldir + view_dir);
                             c = c + atten * pow(max(dot(normal, hv), 0.0), 14.0) * 0.35 * vis;
+                        } else if (mat == MAT_SNOW) {
+                            let hv = normalize(ldir + view_dir);
+                            c = c + atten * pow(max(dot(normal, hv), 0.0), 18.0) * 0.42 * vis;
                         }
                     }
                     lrgb = lrgb + l.col_intensity.xyz * c;
@@ -1846,20 +1925,29 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         lrgb = lrgb + vec3<f32>(emissive);
         var col = clamp(albedo * lrgb, vec3<f32>(0.0), vec3<f32>(255.0));
 
-        // 1-Bounce GPU Fresnel Reflections on Metal, Ice, Wet Stone
+        // 1-Bounce GPU Fresnel Reflections on Water, Polished Metal, Metal, Ice, Wet Stone
         if (rt_mode > 0u && !is_translucent) {
             let max_rd = select(select(26.0, 40.0, rt_qual == 1u), 52.0, rt_qual >= 2u);
             let wet_cap = select(max_rd, 18.0, rt_qual == 0u);
-            let do_refl = fog_t < 0.86 && (
-                ((mat == MAT_METAL || mat == MAT_ICE) && depth <= max_rd) ||
-                (mat == MAT_WET_STONE && depth <= wet_cap)
-            );
+            let do_refl =
+                (mat == MAT_WATER && fog_t < 0.92 && depth <= 72.0) ||
+                (mat == MAT_POLISHED_METAL && fog_t < 0.88 && depth <= 56.0) ||
+                (fog_t < 0.86 && (
+                    ((mat == MAT_METAL || mat == MAT_ICE) && depth <= max_rd) ||
+                    (mat == MAT_WET_STONE && depth <= wet_cap)
+                ));
             if (do_refl) {
                 let cos_t = clamp(dot(normal, view_dir), 0.0, 1.0);
                 let om = pow(1.0 - cos_t, 5.0);
                 var strength: f32 = 0.0;
                 var tint = vec3<f32>(1.0);
-                if (mat == MAT_METAL) {
+                if (mat == MAT_WATER) {
+                    strength = clamp(0.30 + (1.0 - 0.30) * pow(1.0 - cos_t, 3.2), 0.30, 0.94);
+                    tint = vec3<f32>(0.84, 0.93, 1.04);
+                } else if (mat == MAT_POLISHED_METAL) {
+                    strength = clamp(0.80 + (1.0 - 0.80) * om, 0.80, 0.96);
+                    tint = 0.35 * (albedo / 255.0) + vec3<f32>(0.65);
+                } else if (mat == MAT_METAL) {
                     strength = 0.62 + (1.0 - 0.62) * om;
                     tint = 0.6 * (albedo / 255.0) + vec3<f32>(0.4);
                 } else if (mat == MAT_ICE) {
@@ -1874,12 +1962,24 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                     rdir = normalize(rdir + normal * (0.04 - ndr));
                 }
                 r_rays = r_rays + 1u;
-                let trace_len = select(select(26.0, 34.0, rt_qual == 1u), 44.0, rt_qual >= 2u);
+                var trace_len = select(select(26.0, 34.0, rt_qual == 1u), 44.0, rt_qual >= 2u);
+                if (mat == MAT_WATER) { trace_len = 58.0; }
+                else if (mat == MAT_POLISHED_METAL) { trace_len = 46.0; }
                 let rh = scene_closest_hit(ray_origin, rdir, trace_len);
                 let rcol = select(sample_refl_sky(rdir), shade_refl_hit(rh), rh.hit);
-                let blend = clamp(strength, 0.0, 0.90);
+                let blend = clamp(strength, 0.0, 0.96);
                 col = mix(col, clamp(rcol * tint, vec3<f32>(0.0), vec3<f32>(255.0)), blend);
             }
+        }
+
+        if (mat == MAT_WATER && water_crest > 0.08) {
+            let foam = min(water_crest * 76.0, 125.0);
+            col = min(col + vec3<f32>(foam * 0.72, foam * 0.88, foam * 1.05), vec3<f32>(255.0));
+        } else if (mat == MAT_VOID) {
+            let cos_t = clamp(abs(dot(normal, view_dir)), 0.0, 1.0);
+            let rim = pow(1.0 - cos_t, 2.6);
+            let swirl = (sin(wp.y * 5.0 + u.cam_up_time.w * 4.2 + wp.x * 3.0) * 0.5 + 0.5) * 0.35 + 0.65;
+            col = clamp(vec3<f32>(3.0 + rim * swirl * 155.0, 1.0 + rim * swirl * 62.0, 7.0 + rim * swirl * 235.0), vec3<f32>(0.0), vec3<f32>(255.0));
         }
 
         // Abyssal depth fog
@@ -1893,8 +1993,8 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             let dr = right_gp.pos_depth.w;
             let dd = down_gp.pos_depth.w;
             let d_thresh = max(depth * 0.14, 0.45);
-            let r_edge = (abs(dr - depth) > d_thresh) || (dr < 1e29 && dot(normal, normalize(right_gp.norm_mat.xyz)) < 0.62);
-            let d_edge = (abs(dd - depth) > d_thresh) || (dd < 1e29 && dot(normal, normalize(down_gp.norm_mat.xyz)) < 0.62);
+            let r_edge = (abs(dr - depth) > d_thresh) || (dr < 1e29 && dot(base_normal, normalize(right_gp.norm_mat.xyz)) < 0.62);
+            let d_edge = (abs(dd - depth) > d_thresh) || (dd < 1e29 && dot(base_normal, normalize(down_gp.norm_mat.xyz)) < 0.62);
             if (r_edge || d_edge) {
                 let rim = (1.0 - fog_t) * 28.0;
                 col = min(col + vec3<f32>(rim, rim, rim * 1.15), vec3<f32>(255.0));
@@ -1910,6 +2010,11 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             if (wave > 0.65) { ch = 37u; } else if (wave > 0.35) { ch = 58u; } else { ch = 126u; }
         } else if (mat == MAT_WEAPON_TRAIL) {
             ch = 47u; // '/'
+        } else if (mat == MAT_WATER && water_crest > 0.22) {
+            ch = select(126u, 61u, water_crest > 0.62); // '~' or '='
+        } else if (mat == MAT_VOID) {
+            let lum = (0.299 * col.x + 0.587 * col.y + 0.114 * col.z) / 255.0;
+            if (lum > 0.35) { ch = 64u; } else if (lum > 0.16) { ch = 126u; } else { ch = 32u; }
         } else {
             let lum = (0.299 * col.x + 0.587 * col.y + 0.114 * col.z) / 255.0;
             if (edge_ch != 0u) {
@@ -1920,8 +2025,9 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
             }
         }
 
-        let bg = col * 0.13 + u.fog_rgb_outdoor.xyz * 0.87;
-        let bold_flag = select(0u, 1u, emissive > 0.45 || mat == MAT_WEAPON_TRAIL);
+        var bg = col * 0.13 + u.fog_rgb_outdoor.xyz * 0.87;
+        if (mat == MAT_VOID) { bg = vec3<f32>(2.0, 0.0, 5.0); }
+        let bold_flag = select(0u, 1u, emissive > 0.45 || mat == MAT_WEAPON_TRAIL || (mat == MAT_WATER && water_crest > 0.45));
         cell = GpuCell(ch, pack_rgb_u32(col), pack_rgb_u32(bg), bold_flag);
     }
 
@@ -2096,7 +2202,7 @@ mod tests {
     fn gpu_struct_sizes_and_wgsl_validation() {
         assert_eq!(std::mem::size_of::<GpuLight>(), 48);
         assert_eq!(std::mem::size_of::<GpuCell>(), 16);
-        assert_eq!(std::mem::size_of::<GpuFrameUniforms>(), 160);
+        assert_eq!(std::mem::size_of::<GpuFrameUniforms>(), 416);
         assert_eq!(std::mem::size_of::<PresentUniforms>(), 32);
 
         // Validate both WGSL shaders parse & type-check cleanly via naga (even without a GPU!)

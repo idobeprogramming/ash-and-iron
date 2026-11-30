@@ -34,10 +34,10 @@ pub struct ParticleSystem3D {
 impl ParticleSystem3D {
     pub fn new() -> Self {
         Self {
-            particles: Vec::with_capacity(512),
-            decals: Vec::with_capacity(180),
-            max_particles: 450,
-            max_decals: 160,
+            particles: Vec::with_capacity(768),
+            decals: Vec::with_capacity(200),
+            max_particles: 720,
+            max_decals: 180,
         }
     }
 
@@ -258,5 +258,209 @@ impl ParticleSystem3D {
             ch: '^',
             ttl: Some(4.5),
         });
+    }
+
+    pub fn spawn_water_splash(&mut self, origin: Vec3, intensity: f32) {
+        let mut rng = rand::thread_rng();
+        let count = ((intensity * 10.0) as usize).clamp(4, 22);
+        for _ in 0..count {
+            let a = rng.gen_range(0.0..std::f32::consts::TAU);
+            let spd = rng.gen_range(1.1..3.2) * intensity.clamp(0.5, 1.8);
+            let dir = Vec3::new(a.cos(), rng.gen_range(0.55..1.45), a.sin()).normalize_or_zero();
+            self.push_particle(Particle3D {
+                pos: origin + Vec3::new(rng.gen_range(-0.22..0.22), 0.08, rng.gen_range(-0.22..0.22)),
+                vel: dir * spd,
+                gravity: -9.8,
+                color: if rng.gen_bool(0.55) {
+                    Rgb::new(150, 195, 235)
+                } else {
+                    Rgb::new(210, 232, 250)
+                },
+                ch: if rng.gen_bool(0.5) { '~' } else { '.' },
+                life: rng.gen_range(0.22..0.52),
+                max_life: 0.52,
+                emissive: false,
+            });
+        }
+    }
+
+    pub fn spawn_snow_ambient(&mut self, around: Vec3) {
+        let mut rng = rand::thread_rng();
+        if !rng.gen_bool(0.55) {
+            return;
+        }
+        let offset = Vec3::new(
+            rng.gen_range(-16.0..16.0),
+            rng.gen_range(4.0..11.0),
+            rng.gen_range(-16.0..16.0),
+        );
+        self.push_particle(Particle3D {
+            pos: around + offset,
+            vel: Vec3::new(
+                rng.gen_range(-1.1..1.4),
+                rng.gen_range(-1.6..-0.6),
+                rng.gen_range(-0.8..0.8),
+            ),
+            gravity: 0.0,
+            color: if rng.gen_bool(0.65) {
+                Rgb::new(225, 235, 248)
+            } else {
+                Rgb::new(180, 200, 225)
+            },
+            ch: if rng.gen_bool(0.45) { '*' } else { '.' },
+            life: rng.gen_range(2.8..5.2),
+            max_life: 5.2,
+            emissive: false,
+        });
+    }
+
+    pub fn spawn_volcano_ember(&mut self, around: Vec3) {
+        let mut rng = rand::thread_rng();
+        if !rng.gen_bool(0.5) {
+            return;
+        }
+        let offset = Vec3::new(
+            rng.gen_range(-16.0..16.0),
+            rng.gen_range(-1.0..6.0),
+            rng.gen_range(-16.0..16.0),
+        );
+        self.push_particle(Particle3D {
+            pos: around + offset,
+            vel: Vec3::new(
+                rng.gen_range(-0.9..0.9),
+                rng.gen_range(1.4..3.2),
+                rng.gen_range(-0.9..0.9),
+            ),
+            gravity: 0.25,
+            color: if rng.gen_bool(0.6) {
+                Rgb::EMBER
+            } else {
+                Rgb::new(255, 110, 35)
+            },
+            ch: if rng.gen_bool(0.5) { '^' } else { '*' },
+            life: rng.gen_range(1.4..3.0),
+            max_life: 3.0,
+            emissive: true,
+        });
+    }
+
+    pub fn spawn_stone_debris(&mut self, origin: Vec3, count: usize) {
+        let mut rng = rand::thread_rng();
+        for _ in 0..count {
+            let dir = Vec3::new(
+                rng.gen_range(-1.0..1.0),
+                rng.gen_range(0.1..1.5),
+                rng.gen_range(-1.0..1.0),
+            )
+            .normalize_or_zero();
+            self.push_particle(Particle3D {
+                pos: origin + Vec3::new(rng.gen_range(-0.6..0.6), rng.gen_range(0.2..2.2), rng.gen_range(-0.6..0.6)),
+                vel: dir * rng.gen_range(2.5..8.5),
+                gravity: -14.0,
+                color: if rng.gen_bool(0.5) {
+                    Rgb::STONE
+                } else {
+                    Rgb::ASH
+                },
+                ch: if rng.gen_bool(0.5) { '#' } else { 'o' },
+                life: rng.gen_range(0.45..1.1),
+                max_life: 1.1,
+                emissive: false,
+            });
+        }
+    }
+
+    pub fn spawn_invader_smoke_vortex(&mut self, origin: Vec3, phase: f32) {
+        let mut rng = rand::thread_rng();
+        for i in 0..14 {
+            let a = phase * 5.0 + (i as f32 / 14.0) * std::f32::consts::TAU;
+            let rad = rng.gen_range(0.4..1.45);
+            let p = origin + Vec3::new(a.cos() * rad, rng.gen_range(0.1..2.1), a.sin() * rad);
+            let tangent = Vec3::new(-a.sin(), 0.75, a.cos()).normalize_or_zero();
+            let crimson = rng.gen_bool(0.38);
+            self.push_particle(Particle3D {
+                pos: p,
+                vel: tangent * rng.gen_range(1.6..3.6),
+                gravity: 0.4,
+                color: if crimson {
+                    Rgb::BLOOD
+                } else {
+                    Rgb::new(28, 18, 32)
+                },
+                ch: if crimson { '*' } else { '%' },
+                life: rng.gen_range(0.45..0.95),
+                max_life: 0.95,
+                emissive: crimson,
+            });
+        }
+    }
+
+    pub fn spawn_void_motes(&mut self, origin: Vec3) {
+        let mut rng = rand::thread_rng();
+        if !rng.gen_bool(0.45) {
+            return;
+        }
+        let off = Vec3::new(
+            rng.gen_range(-0.75..0.75),
+            rng.gen_range(-0.35..0.55),
+            rng.gen_range(-0.75..0.75),
+        );
+        self.push_particle(Particle3D {
+            pos: origin + off,
+            vel: -off * 1.9,
+            gravity: 0.0,
+            color: if rng.gen_bool(0.4) {
+                Rgb::new(155, 85, 245)
+            } else {
+                Rgb::new(16, 6, 26)
+            },
+            ch: if rng.gen_bool(0.5) { '.' } else { '~' },
+            life: 0.42,
+            max_life: 0.42,
+            emissive: true,
+        });
+    }
+
+    pub fn spawn_cape_fire(&mut self, origin: Vec3, magma: bool) {
+        let mut rng = rand::thread_rng();
+        if !rng.gen_bool(0.55) {
+            return;
+        }
+        self.push_particle(Particle3D {
+            pos: origin + Vec3::new(rng.gen_range(-0.28..0.28), rng.gen_range(-0.2..0.2), rng.gen_range(-0.28..0.28)),
+            vel: Vec3::new(rng.gen_range(-0.4..0.4), rng.gen_range(0.8..2.2), rng.gen_range(-0.4..0.4)),
+            gravity: 0.2,
+            color: if magma {
+                Rgb::new(255, 95, 25)
+            } else {
+                Rgb::EMBER
+            },
+            ch: if rng.gen_bool(0.5) { '^' } else { '\'' },
+            life: rng.gen_range(0.28..0.65),
+            max_life: 0.65,
+            emissive: true,
+        });
+    }
+
+    pub fn spawn_spell_burst(&mut self, origin: Vec3, color: Rgb, count: usize) {
+        let mut rng = rand::thread_rng();
+        for _ in 0..count {
+            let dir = Vec3::new(
+                rng.gen_range(-1.0..1.0),
+                rng.gen_range(-0.4..1.1),
+                rng.gen_range(-1.0..1.0),
+            )
+            .normalize_or_zero();
+            self.push_particle(Particle3D {
+                pos: origin,
+                vel: dir * rng.gen_range(2.2..9.5),
+                gravity: -1.5,
+                color,
+                ch: if rng.gen_bool(0.5) { '*' } else { '+' },
+                life: rng.gen_range(0.25..0.68),
+                max_life: 0.68,
+                emissive: true,
+            });
+        }
     }
 }

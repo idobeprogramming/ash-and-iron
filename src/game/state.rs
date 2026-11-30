@@ -10,7 +10,9 @@ use crate::engine::particles3d::ParticleSystem3D;
 use crate::engine::raytracer::{
     RtConfig, RtMode, RtQuality, RtScene, RtStats, RT_MASK_PLAYER_BODY,
 };
-use crate::engine::renderer3d::{PointLight, RenderEnv, Renderer3D, MAT_EMISSIVE};
+use crate::engine::renderer3d::{
+    PointLight, RenderEnv, Renderer3D, WaterRipple, MAT_EMISSIVE, MAX_WATER_RIPPLES,
+};
 use crate::engine::terminal::{Rgb, TerminalBuffer};
 use crate::game::armors::RollTier;
 use crate::game::camera::{wrap_angle, Camera3D, CameraMode};
@@ -152,6 +154,10 @@ pub struct GameState {
     pub last_flash_intensity: f32,
     pub pending_rumbles: Vec<RumbleKind>,
     pub gpu_adapter_label: Option<String>,
+    pub water_ripples: [WaterRipple; MAX_WATER_RIPPLES],
+    pub water_ripple_cursor: usize,
+    pub water_ripple_count: u32,
+    pub water_step_timer: f32,
 }
 
 impl GameState {
@@ -248,7 +254,23 @@ impl GameState {
             last_flash_intensity: 0.0,
             pending_rumbles: Vec::new(),
             gpu_adapter_label: None,
+            water_ripples: [WaterRipple::default(); MAX_WATER_RIPPLES],
+            water_ripple_cursor: 0,
+            water_ripple_count: 0,
+            water_step_timer: 0.0,
         }
+    }
+
+    pub fn emit_water_ripple(&mut self, pos: Vec3, amp: f32) {
+        let idx = self.water_ripple_cursor % MAX_WATER_RIPPLES;
+        self.water_ripples[idx] = WaterRipple {
+            pos_x: pos.x,
+            pos_z: pos.z,
+            start_time: self.time,
+            amp: amp.clamp(0.1, 2.0),
+        };
+        self.water_ripple_cursor = self.water_ripple_cursor.wrapping_add(1);
+        self.water_ripple_count = (self.water_ripple_count + 1).min(MAX_WATER_RIPPLES as u32);
     }
 
     pub fn push_event(&mut self, msg: impl Into<String>) {
@@ -1848,6 +1870,8 @@ impl GameState {
             flash_tint: self.screen_flash_tint,
             flash_strength: self.screen_flash_strength,
             time: self.time,
+            water_ripples: self.water_ripples,
+            water_ripple_count: self.water_ripple_count,
         }
     }
 

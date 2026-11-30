@@ -18,10 +18,77 @@ pub const MAT_FOG_GATE: u8 = 6;
 pub const MAT_WEAPON_TRAIL: u8 = 7;
 pub const MAT_WET_STONE: u8 = 8;
 pub const MAT_ICE: u8 = 9;
+pub const MAT_WATER: u8 = 10;
+pub const MAT_SNOW: u8 = 11;
+pub const MAT_POLISHED_METAL: u8 = 12;
+pub const MAT_VOID: u8 = 13;
+
+pub const MAX_WATER_RIPPLES: usize = 16;
 
 const NEAR_Z: f32 = 0.18;
-const FAR_Z: f32 = 105.0;
+const FAR_Z: f32 = 280.0;
 const CHAR_ASPECT: f32 = 0.52;
+
+/// Expanding circular water wave emitted when actors walk, jump, roll, or slam in water.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct WaterRipple {
+    pub pos_x: f32,
+    pub pos_z: f32,
+    pub start_time: f32,
+    pub amp: f32,
+}
+
+const _: () = assert!(std::mem::size_of::<WaterRipple>() == 16);
+
+/// Evaluates ambient breeze ripples plus up to 16 active walking wave rings on a water surface,
+/// returning `(perturbed_unit_normal, wave_crest_intensity)`.
+#[inline]
+pub fn eval_water_wave(
+    wp: Vec3,
+    time: f32,
+    ripples: &[WaterRipple],
+    ripple_count: usize,
+) -> (Vec3, f32) {
+    let mut dx = (wp.x * 1.45 + time * 1.7).cos() * 0.022
+        + ((wp.x * 0.7 - wp.z * 1.1) * 1.9 - time * 2.3).cos() * 0.016;
+    let mut dz = (wp.z * 1.35 - time * 1.5).sin() * 0.022
+        + ((wp.x * 1.1 + wp.z * 0.8) * 1.7 + time * 2.0).sin() * 0.016;
+    let mut crest = 0.0f32;
+
+    let n = ripple_count.min(ripples.len());
+    for rip in &ripples[..n] {
+        let age = time - rip.start_time;
+        if rip.amp <= 0.001 || age < 0.0 || age > 3.8 {
+            continue;
+        }
+        let rx = wp.x - rip.pos_x;
+        let rz = wp.z - rip.pos_z;
+        let d2 = rx * rx + rz * rz;
+        if d2 > 225.0 {
+            continue;
+        }
+        let d = d2.sqrt();
+        let wave_r = age * 3.8;
+        let dr = d - wave_r;
+        let band = (-(dr * dr) / 1.35).exp() * (-age * 0.78).exp() * (-d * 0.11).exp();
+        if band < 0.004 {
+            continue;
+        }
+        let phase = dr * 7.2;
+        let slope = rip.amp * band * phase.cos() * 0.38;
+        let inv_d = 1.0 / d.max(0.06);
+        dx += rx * inv_d * slope;
+        dz += rz * inv_d * slope;
+        let c = rip.amp * band * (phase.sin() * 0.5 + 0.5);
+        if c > crest {
+            crest = c;
+        }
+    }
+
+    let nrm = Vec3::new(-dx, 1.0, -dz).normalize_or_zero();
+    (if nrm.length_squared() > 0.5 { nrm } else { Vec3::Y }, crest.clamp(0.0, 1.5))
+}
 
 /// Pure ASCII luminance ramp from deep shadow to blinding light.
 const ASCII_RAMP: &[u8] = b" .'`^\",:;Il!i~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
@@ -99,6 +166,8 @@ pub struct RenderEnv {
     pub flash_tint: Rgb,
     pub flash_strength: f32,
     pub time: f32,
+    pub water_ripples: [WaterRipple; MAX_WATER_RIPPLES],
+    pub water_ripple_count: u32,
 }
 
 impl Default for RenderEnv {
@@ -112,6 +181,8 @@ impl Default for RenderEnv {
             flash_tint: Rgb::BLACK,
             flash_strength: 0.0,
             time: 0.0,
+            water_ripples: [WaterRipple::default(); MAX_WATER_RIPPLES],
+            water_ripple_count: 0,
         }
     }
 }
@@ -721,10 +792,21 @@ impl Renderer3D {
                     self.shade_sky(x, y, w, h, ny_frac, moon_dir, env)
                 } else {
                     let wp = self.world_buf[idx];
-                    let normal = self.normal_buf[idx];
+                    let raw_normal = self.normal_buf[idx];
                     let albedo = self.albedo_buf[idx];
                     let emissive = self.emissive_buf[idx];
                     let mat = self.mat_buf[idx];
+
+                    let (normal, water_crest) = if mat == MAT_WATER {
+                        eval_water_wave(
+                            wp,
+                            env.time,
+                            &env.water_ripples,
+                            env.water_ripple_count as usize,
+                        )
+                    } else {
+                        (raw_normal, 0.0)
+                    };
 
                     let mut lr = amb_rgb[0];
                     let mut lg = amb_rgb[1];
@@ -739,7 +821,12 @@ impl Renderer3D {
                     }
 
                     // Dynamic point lights (lantern, torches, firebombs, flashbang blast, boss glow)
-                    let view_dir = if mat == MAT_METAL {
+                    let view_dir = if mat == MAT_METAL
+                        || mat == MAT_POLISHED_METAL
+                        || mat == MAT_WATER
+                        || mat == MAT_SNOW
+                        || mat == MAT_VOID
+                    {
                         (self.cam_pos - wp).normalize_or_zero()
                     } else {
                         Vec3::ZERO
@@ -760,11 +847,25 @@ impl Renderer3D {
                         let ndotl = (normal.dot(ldir) * 0.78 + 0.22).max(0.0);
                         let mut contrib = atten * ndotl;
 
-                        // Metallic highlight for armor, weapons, and Spike Tombs
-                        if mat == MAT_METAL && ndotl > 0.1 {
-                            let half_v = (ldir + view_dir).normalize_or_zero();
-                            let spec = normal.dot(half_v).max(0.0).powi(10) * 0.75;
-                            contrib += atten * spec;
+                        // Material specular highlights
+                        if ndotl > 0.1 {
+                            if mat == MAT_METAL {
+                                let half_v = (ldir + view_dir).normalize_or_zero();
+                                let spec = normal.dot(half_v).max(0.0).powi(10) * 0.75;
+                                contrib += atten * spec;
+                            } else if mat == MAT_POLISHED_METAL {
+                                let half_v = (ldir + view_dir).normalize_or_zero();
+                                let spec = normal.dot(half_v).max(0.0).powi(28) * 1.25;
+                                contrib += atten * spec;
+                            } else if mat == MAT_WATER {
+                                let half_v = (ldir + view_dir).normalize_or_zero();
+                                let spec = normal.dot(half_v).max(0.0).powi(32) * 1.15;
+                                contrib += atten * spec;
+                            } else if mat == MAT_SNOW {
+                                let half_v = (ldir + view_dir).normalize_or_zero();
+                                let spec = normal.dot(half_v).max(0.0).powi(18) * 0.42;
+                                contrib += atten * spec;
+                            }
                         }
 
                         lr += l.col[0] * contrib;
@@ -781,6 +882,20 @@ impl Renderer3D {
                     let mut r = (albedo.r as f32 * lr).clamp(0.0, 255.0);
                     let mut g = (albedo.g as f32 * lg).clamp(0.0, 255.0);
                     let mut b = (albedo.b as f32 * lb).clamp(0.0, 255.0);
+
+                    if mat == MAT_WATER && water_crest > 0.08 {
+                        let foam = (water_crest * 68.0).min(110.0);
+                        r = (r + foam * 0.72).min(255.0);
+                        g = (g + foam * 0.88).min(255.0);
+                        b = (b + foam * 1.05).min(255.0);
+                    } else if mat == MAT_VOID {
+                        let cos_t = normal.dot(view_dir).abs().clamp(0.0, 1.0);
+                        let rim = (1.0 - cos_t).powf(2.6);
+                        let swirl = ((wp.y * 5.0 + env.time * 4.2 + wp.x * 3.0).sin() * 0.5 + 0.5) * 0.35 + 0.65;
+                        r = (3.0 + rim * swirl * 155.0).clamp(0.0, 255.0);
+                        g = (1.0 + rim * swirl * 62.0).clamp(0.0, 255.0);
+                        b = (7.0 + rim * swirl * 235.0).clamp(0.0, 255.0);
+                    }
 
                     // Abyssal depth fog
                     let fog_t = (1.0 - (-depth * env.fog_density).exp()).clamp(0.0, 1.0);
@@ -1165,7 +1280,7 @@ impl Renderer3D {
                         }
                     } else {
                         let raw_normal = self.normal_buf[idx];
-                        let normal = if raw_normal.is_finite() && raw_normal.length_squared() > 1e-8 {
+                        let base_normal = if raw_normal.is_finite() && raw_normal.length_squared() > 1e-8 {
                             raw_normal.normalize()
                         } else {
                             Vec3::Y
@@ -1174,10 +1289,21 @@ impl Renderer3D {
                         let emissive = self.emissive_buf[idx];
                         let mat = self.mat_buf[idx];
 
+                        let (normal, water_crest) = if mat == MAT_WATER {
+                            eval_water_wave(
+                                wp,
+                                env.time,
+                                &env.water_ripples,
+                                env.water_ripple_count as usize,
+                            )
+                        } else {
+                            (base_normal, 0.0)
+                        };
+
                         let fog_t = (1.0 - (-depth * env.fog_density).exp()).clamp(0.0, 1.0);
                         let inv_fog = 1.0 - fog_t;
                         let is_translucent_fx = mat == MAT_FOG_GATE || mat == MAT_WEAPON_TRAIL;
-                        let ray_origin = wp + normal * 0.03;
+                        let ray_origin = wp + base_normal * 0.03;
 
                         let mut base_r = amb_rgb[0];
                         let mut base_g = amb_rgb[1];
@@ -1307,7 +1433,13 @@ impl Renderer3D {
                         let mut lg = base_g + gi_g;
                         let mut lb = base_b + gi_b;
 
-                        let needs_view = mat == MAT_METAL || mat == MAT_WET_STONE || mat == MAT_ICE;
+                        let needs_view = mat == MAT_METAL
+                            || mat == MAT_POLISHED_METAL
+                            || mat == MAT_WET_STONE
+                            || mat == MAT_ICE
+                            || mat == MAT_WATER
+                            || mat == MAT_SNOW
+                            || mat == MAT_VOID;
                         let view_dir = if needs_view {
                             (self.cam_pos - wp).normalize_or_zero()
                         } else {
@@ -1451,6 +1583,14 @@ impl Renderer3D {
                                     let half_v = (ldir + view_dir).normalize_or_zero();
                                     let spec = normal.dot(half_v).max(0.0).powi(10) * 0.75;
                                     contrib += atten * spec * vis;
+                                } else if mat == MAT_POLISHED_METAL {
+                                    let half_v = (ldir + view_dir).normalize_or_zero();
+                                    let spec = normal.dot(half_v).max(0.0).powi(28) * 1.25;
+                                    contrib += atten * spec * vis;
+                                } else if mat == MAT_WATER {
+                                    let half_v = (ldir + view_dir).normalize_or_zero();
+                                    let spec = normal.dot(half_v).max(0.0).powi(32) * 1.15;
+                                    contrib += atten * spec * vis;
                                 } else if mat == MAT_ICE {
                                     let half_v = (ldir + view_dir).normalize_or_zero();
                                     let spec = normal.dot(half_v).max(0.0).powi(24) * 0.65;
@@ -1458,6 +1598,10 @@ impl Renderer3D {
                                 } else if mat == MAT_WET_STONE {
                                     let half_v = (ldir + view_dir).normalize_or_zero();
                                     let spec = normal.dot(half_v).max(0.0).powi(14) * 0.35;
+                                    contrib += atten * spec * vis;
+                                } else if mat == MAT_SNOW {
+                                    let half_v = (ldir + view_dir).normalize_or_zero();
+                                    let spec = normal.dot(half_v).max(0.0).powi(18) * 0.42;
                                     contrib += atten * spec * vis;
                                 }
                             }
@@ -1476,28 +1620,34 @@ impl Renderer3D {
                         let mut g = (albedo.g as f32 * lg).clamp(0.0, 255.0);
                         let mut b = (albedo.b as f32 * lb).clamp(0.0, 255.0);
 
-                        // Clean 1-bounce Fresnel reflections for MAT_METAL, MAT_WET_STONE, MAT_ICE
-                        let (do_refl, refl_max_t) = match cfg.quality {
-                            RtQuality::Low => {
-                                let ok = !is_translucent_fx
-                                    && fog_t < 0.78
-                                    && (((mat == MAT_METAL || mat == MAT_ICE) && depth <= 26.0)
-                                        || (mat == MAT_WET_STONE && depth <= 16.0));
-                                (ok, 24.0f32)
-                            }
-                            RtQuality::Medium => {
-                                let ok = !is_translucent_fx
-                                    && fog_t < 0.84
-                                    && (mat == MAT_METAL || mat == MAT_ICE || mat == MAT_WET_STONE)
-                                    && depth <= 38.0;
-                                (ok, 30.0f32)
-                            }
-                            RtQuality::High => {
-                                let ok = !is_translucent_fx
-                                    && fog_t < 0.86
-                                    && (mat == MAT_METAL || mat == MAT_ICE || mat == MAT_WET_STONE)
-                                    && depth <= 48.0;
-                                (ok, 38.0f32)
+                        // Clean 1-bounce Fresnel reflections for Water, Polished Metal, Metal, Ice, Wet Stone
+                        let (do_refl, refl_max_t) = if mat == MAT_WATER {
+                            (!is_translucent_fx && fog_t < 0.92 && depth <= 72.0, 58.0f32)
+                        } else if mat == MAT_POLISHED_METAL {
+                            (!is_translucent_fx && fog_t < 0.88 && depth <= 56.0, 46.0f32)
+                        } else {
+                            match cfg.quality {
+                                RtQuality::Low => {
+                                    let ok = !is_translucent_fx
+                                        && fog_t < 0.78
+                                        && (((mat == MAT_METAL || mat == MAT_ICE) && depth <= 26.0)
+                                            || (mat == MAT_WET_STONE && depth <= 16.0));
+                                    (ok, 24.0f32)
+                                }
+                                RtQuality::Medium => {
+                                    let ok = !is_translucent_fx
+                                        && fog_t < 0.84
+                                        && (mat == MAT_METAL || mat == MAT_ICE || mat == MAT_WET_STONE)
+                                        && depth <= 38.0;
+                                    (ok, 30.0f32)
+                                }
+                                RtQuality::High => {
+                                    let ok = !is_translucent_fx
+                                        && fog_t < 0.86
+                                        && (mat == MAT_METAL || mat == MAT_ICE || mat == MAT_WET_STONE)
+                                        && depth <= 48.0;
+                                    (ok, 38.0f32)
+                                }
                             }
                         };
 
@@ -1505,6 +1655,23 @@ impl Renderer3D {
                             let cos_theta = normal.dot(view_dir).clamp(0.0, 1.0);
                             let one_minus = (1.0 - cos_theta).powi(5);
                             let (strength, tint) = match mat {
+                                MAT_WATER => {
+                                    let f0 = 0.30;
+                                    let fresnel = f0 + (1.0 - f0) * (1.0 - cos_theta).powf(3.2);
+                                    (fresnel.clamp(0.30, 0.94), [0.84, 0.93, 1.04])
+                                }
+                                MAT_POLISHED_METAL => {
+                                    let f0 = 0.80;
+                                    let fresnel = f0 + (1.0 - f0) * one_minus;
+                                    (
+                                        fresnel.clamp(0.80, 0.96),
+                                        [
+                                            0.35 * (albedo.r as f32 / 255.0) + 0.65,
+                                            0.35 * (albedo.g as f32 / 255.0) + 0.65,
+                                            0.35 * (albedo.b as f32 / 255.0) + 0.65,
+                                        ],
+                                    )
+                                }
                                 MAT_METAL => {
                                     let f0 = 0.62;
                                     let fresnel = f0 + (1.0 - f0) * one_minus;
@@ -1563,10 +1730,24 @@ impl Renderer3D {
                             let rr = (sr * tint[0]).clamp(0.0, 255.0);
                             let rg = (sg * tint[1]).clamp(0.0, 255.0);
                             let rb = (sb * tint[2]).clamp(0.0, 255.0);
-                            let blend = strength.clamp(0.0, 0.90);
+                            let blend = strength.clamp(0.0, 0.96);
                             r = r * (1.0 - blend) + rr * blend;
                             g = g * (1.0 - blend) + rg * blend;
                             b = b * (1.0 - blend) + rb * blend;
+                        }
+
+                        if mat == MAT_WATER && water_crest > 0.08 {
+                            let foam = (water_crest * 76.0).min(125.0);
+                            r = (r + foam * 0.72).min(255.0);
+                            g = (g + foam * 0.88).min(255.0);
+                            b = (b + foam * 1.05).min(255.0);
+                        } else if mat == MAT_VOID {
+                            let cos_t = normal.dot(view_dir).abs().clamp(0.0, 1.0);
+                            let rim = (1.0 - cos_t).powf(2.6);
+                            let swirl = ((wp.y * 5.0 + env.time * 4.2 + wp.x * 3.0).sin() * 0.5 + 0.5) * 0.35 + 0.65;
+                            r = (3.0 + rim * swirl * 155.0).clamp(0.0, 255.0);
+                            g = (1.0 + rim * swirl * 62.0).clamp(0.0, 255.0);
+                            b = (7.0 + rim * swirl * 235.0).clamp(0.0, 255.0);
                         }
 
                         // Abyssal depth fog
@@ -1614,6 +1795,21 @@ impl Renderer3D {
                             }
                         } else if mat == MAT_WEAPON_TRAIL {
                             '/'
+                        } else if mat == MAT_WATER && water_crest > 0.22 {
+                            if water_crest > 0.62 {
+                                '='
+                            } else {
+                                '~'
+                            }
+                        } else if mat == MAT_VOID {
+                            let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+                            if lum > 0.35 {
+                                '@'
+                            } else if lum > 0.16 {
+                                '~'
+                            } else {
+                                ' '
+                            }
                         } else {
                             let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
                             if let Some(ec) = edge_char {
@@ -1629,17 +1825,23 @@ impl Renderer3D {
                         };
 
                         let fg = quantize_rgb4(r, g, b);
-                        let bg = quantize_rgb4(
-                            r * 0.13 + env.fog_color.r as f32 * 0.87,
-                            g * 0.13 + env.fog_color.g as f32 * 0.87,
-                            b * 0.13 + env.fog_color.b as f32 * 0.87,
-                        );
+                        let bg = if mat == MAT_VOID {
+                            Rgb::new(2, 0, 5)
+                        } else {
+                            quantize_rgb4(
+                                r * 0.13 + env.fog_color.r as f32 * 0.87,
+                                g * 0.13 + env.fog_color.g as f32 * 0.87,
+                                b * 0.13 + env.fog_color.b as f32 * 0.87,
+                            )
+                        };
 
                         Cell {
                             ch,
                             fg,
                             bg,
-                            bold: emissive > 0.45 || mat == MAT_WEAPON_TRAIL,
+                            bold: emissive > 0.45
+                                || mat == MAT_WEAPON_TRAIL
+                                || (mat == MAT_WATER && water_crest > 0.45),
                         }
                     }
                 };
@@ -2726,5 +2928,54 @@ mod tests {
             "High should trace more rays than Medium: {:?}",
             totals
         );
+    }
+
+    #[test]
+    fn water_ripples_perturb_normals_and_reflect_player_geometry() {
+        let water = make_box_floor(0.0, 6.0, -8.0, 2.0, Rgb::new(28, 42, 60), MAT_WATER);
+        let glowing_pillar = make_vertical_wall_z(-3.0, -0.8, 0.8, 0.0, 3.0, Rgb::GOLD, MAT_EMISSIVE, true);
+        let mut tris = Vec::new();
+        tris.extend_from_slice(&water);
+        tris.extend_from_slice(&glowing_pillar);
+        let scene = RtScene::build_static(
+            &tris.iter().map(|&tri| RtSourceTri { tri, mask: 1 }).collect::<Vec<_>>(),
+        );
+
+        let ripple = WaterRipple {
+            pos_x: 0.0,
+            pos_z: -2.0,
+            start_time: 1.0,
+            amp: 1.2,
+        };
+        let (n_calm, c_calm) = eval_water_wave(Vec3::new(1.9, 0.0, -2.0), 1.5, &[], 0);
+        let (n_rip, c_rip) = eval_water_wave(Vec3::new(1.9, 0.0, -2.0), 1.5, &[ripple], 1);
+        assert!(
+            (n_rip - n_calm).length() > 0.05 || c_rip > c_calm + 0.05,
+            "Active walking ripple must perturb water normal or crest: calm=({:?},{}) rip=({:?},{})",
+            n_calm, c_calm, n_rip, c_rip
+        );
+
+        let mut env = RenderEnv::default();
+        env.time = 1.5;
+        env.water_ripples[0] = ripple;
+        env.water_ripple_count = 1;
+        let particles = ParticleSystem3D::new();
+        let mut r = Renderer3D::new(64, 24);
+        r.begin_frame(Vec3::new(0.0, 2.0, 1.5), Vec3::new(0.0, 0.0, -3.5), 60f32.to_radians());
+        r.submit_triangles(&tris);
+        let mut term = TerminalBuffer::new(64, 24);
+        let st = r.render_frame_rt(
+            &scene,
+            &[],
+            &particles,
+            &env,
+            &RtConfig {
+                mode: RtMode::Hybrid,
+                quality: RtQuality::Low,
+                threads: 1,
+            },
+            &mut term,
+        );
+        assert!(st.reflection_rays > 0, "MAT_WATER must trace reflection rays even on Low");
     }
 }
