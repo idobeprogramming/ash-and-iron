@@ -165,7 +165,9 @@ pub struct GameState {
     pub auto_save_flash_timer: f32,
     pub tomb_menu_cursor: usize,
     pub tomb_sub_cursor: usize,
+    pub inv_tab: usize,
     pub inv_cursor: usize,
+    pub inv_preview_yaw: f32,
 
     // Runtime metrics & controls
     pub fps_smoothed: f32,
@@ -282,7 +284,9 @@ impl GameState {
             auto_save_flash_timer: 0.0,
             tomb_menu_cursor: 0,
             tomb_sub_cursor: 0,
+            inv_tab: 0,
             inv_cursor: 0,
+            inv_preview_yaw: std::f32::consts::PI,
             fps_smoothed: 144.0,
             frame_ms_smoothed: 6.9,
             ticks_simulated: 0,
@@ -540,7 +544,7 @@ impl GameState {
                 self.handle_tomb_menu_input(input);
             }
             AppState::Inventory => {
-                self.handle_inventory_input(input);
+                self.handle_inventory_input(dt, input);
             }
             AppState::Dead => {
                 if input.confirm || input.interact {
@@ -976,53 +980,199 @@ impl GameState {
         self.auto_save();
     }
 
-    fn handle_inventory_input(&mut self, input: &FrameInput) {
-        let weapon_count = self.player.unlocked_weapons.len();
-        let armor_count = self.player.unlocked_armors.len();
-        let rt_start = weapon_count + armor_count;
-        let total_rows = rt_start + 2; // Weapons + Armors + RT Mode + RT Quality
-        if self.inv_cursor >= total_rows {
+    pub const INV_TABS: [&'static str; 10] = [
+        "R-HAND", "L-HAND", "HEAD", "TORSO", "GLOVES", "LEGS", "BOOTS", "CAPES", "SPELLS", "RT",
+    ];
+
+    /// Builds the unified Left-Hand equipment list (Shields + Catalysts + Weapons + Bare Fist).
+    pub fn left_hand_inventory_options(&self) -> Vec<crate::game::shields::HandEquipment> {
+        use crate::game::shields::HandEquipment;
+        let mut out = Vec::new();
+        for &s in &self.player.unlocked_shields {
+            out.push(HandEquipment::Shield(s));
+        }
+        for &c in &self.player.unlocked_catalysts {
+            out.push(HandEquipment::Catalyst(c));
+        }
+        for &w in &self.player.unlocked_weapons {
+            out.push(HandEquipment::Weapon(w));
+        }
+        out.push(HandEquipment::Empty);
+        out
+    }
+
+    fn handle_inventory_input(&mut self, dt: f32, input: &FrameInput) {
+        use crate::game::armors::{ArmorSlot, CapeId};
+
+        // Smooth 360-degree live character preview rotation via A/D or Right Stick!
+        let spin_in = if input.camera_vec.x.abs() > 0.05 {
+            input.camera_vec.x
+        } else {
+            input.move_vec.x
+        };
+        if spin_in.abs() > 0.05 {
+            self.inv_preview_yaw += spin_in * dt * 2.6;
+        } else {
+            self.inv_preview_yaw += dt * 0.22; // gentle live showcase turntable
+        }
+
+        // Frame the player cleanly on the LEFT half of the 3D ray-traced viewport!
+        let cam_yaw = self.player.yaw;
+        let cam_fwd = Vec3::new(cam_yaw.sin(), 0.0, cam_yaw.cos());
+        let cam_right = Vec3::new(cam_yaw.cos(), 0.0, -cam_yaw.sin());
+        let focus = self.player.pos + Vec3::new(0.0, 1.02, 0.0) + cam_right * 0.78;
+        self.camera.pos = focus - cam_fwd * 2.85 + Vec3::new(0.0, 0.28, 0.0);
+        self.camera.target = focus;
+
+        // Emit live animated cape particles in the 3D character preview!
+        let back_dir = Vec3::new(-self.inv_preview_yaw.sin(), 0.0, -self.inv_preview_yaw.cos());
+        let cape_origin = self.player.pos + Vec3::new(0.0, 0.95, 0.0) + back_dir * 0.35;
+        let cape_tick = ((self.time * 12.0) as u32) != (((self.time - dt).max(0.0) * 12.0) as u32);
+        if cape_tick {
+            match self.player.armor_loadout.cape {
+                CapeId::ScorchedFire => self.particles.spawn_cape_fire(cape_origin, false),
+                CapeId::MoltenMagma => self.particles.spawn_cape_fire(cape_origin, true),
+                CapeId::TidalWater => self.particles.spawn_water_splash(cape_origin, 0.45),
+                CapeId::RadiantLight => self.particles.spawn_ember(cape_origin, Rgb::FLASH_WHITE),
+                CapeId::OblivionVoid => self.particles.spawn_void_motes(cape_origin),
+                _ => {}
+            }
+        }
+
+        // Switch tabs with Left/Right (except on RT tab where Left/Right adjusts RT settings) or 1/2!
+        let tab_count = Self::INV_TABS.len();
+        let prev_tab = self.inv_tab;
+        if input.swap_primary || (input.nav_left && self.inv_tab != 9) {
+            self.inv_tab = (self.inv_tab + tab_count - 1) % tab_count;
+            self.inv_cursor = 0;
+        } else if input.swap_secondary || (input.nav_right && self.inv_tab != 9) {
+            self.inv_tab = (self.inv_tab + 1) % tab_count;
+            self.inv_cursor = 0;
+        }
+        // Automatically face the character's back toward the camera when entering CAPES tab!
+        if prev_tab != self.inv_tab && self.inv_tab == 7 {
+            self.inv_preview_yaw = cam_yaw;
+        } else if prev_tab != self.inv_tab && prev_tab == 7 {
+            self.inv_preview_yaw = cam_yaw + std::f32::consts::PI;
+        }
+
+        let lh_opts = self.left_hand_inventory_options();
+        let row_count = match self.inv_tab {
+            0 => self.player.unlocked_weapons.len().max(1),
+            1 => lh_opts.len().max(1),
+            2..=6 => self.player.unlocked_armors.len().max(1),
+            7 => self.player.unlocked_capes.len().max(1),
+            8 => self.player.unlocked_spells.len().max(1),
+            9 => 2,
+            _ => 1,
+        };
+        if self.inv_cursor >= row_count {
             self.inv_cursor = 0;
         }
         if input.nav_up {
-            self.inv_cursor = (self.inv_cursor + total_rows - 1) % total_rows;
+            self.inv_cursor = (self.inv_cursor + row_count - 1) % row_count;
         }
         if input.nav_down {
-            self.inv_cursor = (self.inv_cursor + 1) % total_rows;
+            self.inv_cursor = (self.inv_cursor + 1) % row_count;
         }
-        if self.inv_cursor < weapon_count {
-            let wid = self.player.unlocked_weapons[self.inv_cursor];
-            if input.confirm {
-                self.player.primary_weapon = wid;
-                self.player.active_slot = 0;
-                self.last_interaction_message = format!("Equipped {} (Primary)", wid.stats().name);
-            } else if input.nav_right {
-                self.player.secondary_weapon = Some(wid);
-                self.last_interaction_message = format!("Equipped {} (Secondary)", wid.stats().name);
+
+        match self.inv_tab {
+            0 => {
+                // Right-Hand Weapons (Enter = Primary, R/Use = Secondary)
+                if !self.player.unlocked_weapons.is_empty() {
+                    let wid = self.player.unlocked_weapons[self.inv_cursor % self.player.unlocked_weapons.len()];
+                    if input.confirm {
+                        self.player.primary_weapon = wid;
+                        self.player.active_slot = 0;
+                        self.player.weapon_transformed = false;
+                        self.last_interaction_message = format!("Right Hand: {}", wid.stats().name);
+                    } else if input.use_item {
+                        self.player.secondary_weapon = Some(wid);
+                        self.last_interaction_message = format!("Right Alt: {}", wid.stats().name);
+                    }
+                }
             }
-        } else if self.inv_cursor < rt_start {
-            let aid = self.player.unlocked_armors[self.inv_cursor - weapon_count];
-            if input.confirm || input.nav_right {
-                self.player.equip_armor(aid);
-                self.last_interaction_message = format!(
-                    "Equipped {} [{} ROLL]",
-                    aid.stats().name,
-                    self.player.roll_tier().label()
-                );
+            1 => {
+                // Symmetrical Left-Hand (Shields, Catalysts, Weapons, or Bare Fist)
+                if let Some(&eq) = lh_opts.get(self.inv_cursor) {
+                    if input.confirm {
+                        self.player.equip_left_hand(eq);
+                        self.last_interaction_message = format!("Left Hand: {}", eq.label());
+                    } else if input.use_item {
+                        self.player.left_hand_alt = eq;
+                        self.last_interaction_message = format!("Left Alt: {}", eq.label());
+                    }
+                }
             }
-        } else if self.inv_cursor == rt_start {
-            if input.confirm || input.nav_right {
-                self.cycle_rt_mode(1);
-            } else if input.nav_left {
-                self.cycle_rt_mode(-1);
+            2..=6 => {
+                // Mix-and-Match Armor Piece Slots: Head / Torso / Gloves / Legs / Boots!
+                let slot = ArmorSlot::ALL[self.inv_tab - 2];
+                if !self.player.unlocked_armors.is_empty() {
+                    let aid = self.player.unlocked_armors[self.inv_cursor % self.player.unlocked_armors.len()];
+                    if input.confirm {
+                        self.player.equip_armor_piece(slot, aid);
+                        self.last_interaction_message = format!(
+                            "{}: {} [{} ROLL]",
+                            slot.label(),
+                            aid.stats().name,
+                            self.player.roll_tier().label()
+                        );
+                    } else if input.use_item {
+                        // Equip entire matching set at once with R!
+                        self.player.equip_armor(aid);
+                        self.last_interaction_message = format!(
+                            "Full Set: {} [{} ROLL]",
+                            aid.stats().name,
+                            self.player.roll_tier().label()
+                        );
+                    }
+                }
             }
-        } else if self.inv_cursor == rt_start + 1 {
-            if input.confirm || input.nav_right {
-                self.cycle_rt_quality(1);
-            } else if input.nav_left {
-                self.cycle_rt_quality(-1);
+            7 => {
+                // Cosmetic Capes (Basic up to Animated & Light-Emitting Legendary Capes!)
+                if !self.player.unlocked_capes.is_empty() {
+                    let cid = self.player.unlocked_capes[self.inv_cursor % self.player.unlocked_capes.len()];
+                    if input.confirm {
+                        self.player.equip_cape(cid);
+                        self.last_interaction_message = format!("Cape: {} (Cosmetic)", cid.stats().name);
+                    }
+                }
             }
+            8 => {
+                // Spells Attunement
+                if !self.player.unlocked_spells.is_empty() {
+                    let sid = self.player.unlocked_spells[self.inv_cursor % self.player.unlocked_spells.len()];
+                    if input.confirm {
+                        match self.player.toggle_attune_spell(sid) {
+                            Ok(att) => {
+                                self.last_interaction_message = if att {
+                                    format!("Attuned {}", sid.stats().name)
+                                } else {
+                                    format!("Removed {}", sid.stats().name)
+                                };
+                            }
+                            Err(e) => self.last_interaction_message = e.to_string(),
+                        }
+                    }
+                }
+            }
+            9 => {
+                // Ray Tracing Mode & Quality
+                if self.inv_cursor == 0 {
+                    if input.confirm || input.nav_right {
+                        self.cycle_rt_mode(1);
+                    } else if input.nav_left {
+                        self.cycle_rt_mode(-1);
+                    }
+                } else if input.confirm || input.nav_right {
+                    self.cycle_rt_quality(1);
+                } else if input.nav_left {
+                    self.cycle_rt_quality(-1);
+                }
+            }
+            _ => {}
         }
+
         if input.cancel || input.menu_toggle {
             self.app_state = AppState::Playing;
             self.auto_save();
@@ -2422,15 +2572,20 @@ impl GameState {
             self.time,
         );
 
-        // 3. Player character mesh + 3D weapon slash ribbon (hidden in 1st-person or sealed tomb)
-        let hide_player = self.camera.mode == CameraMode::FirstPerson
+        // 3. Player character mesh + 3D weapon slash ribbon (always visible during Inventory 3D preview!)
+        let hide_player = (self.camera.mode == CameraMode::FirstPerson && self.app_state != AppState::Inventory)
             || (self.app_state == AppState::SpikeTombMenu)
             || (self.app_state == AppState::SpikeTombAnim && self.tomb_lid_slammed)
             || self.app_state == AppState::Title;
         let mut player_pose = self.player.build_pose();
         player_pose.anim_time = self.time;
+        let render_yaw = if self.app_state == AppState::Inventory {
+            self.inv_preview_yaw
+        } else {
+            self.player.yaw
+        };
         let p_mat =
-            Mat4::from_translation(self.player.pos) * Mat4::from_rotation_y(self.player.yaw);
+            Mat4::from_translation(self.player.pos) * Mat4::from_rotation_y(render_yaw);
         if !hide_player {
             let p_tris = build_player_mesh(&player_pose, self.player.weapon_mesh_kind());
             if submit_cpu_raster {
@@ -2595,6 +2750,23 @@ impl GameState {
                 )
                 .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
             );
+        }
+        // Studio key & rim lights during Inventory 3D Character Preview so shiny armor & capes gleam!
+        if self.app_state == AppState::Inventory {
+            let cam_dir = (self.camera.pos - self.player.pos).normalize_or_zero();
+            let side = Vec3::new(cam_dir.z, 0.0, -cam_dir.x);
+            self.lights_scratch.push(PointLight::new(
+                self.player.pos + cam_dir * 2.1 + side * 1.1 + Vec3::new(0.0, 2.2, 0.0),
+                Rgb::new(255, 238, 210),
+                12.0,
+                2.6,
+            ));
+            self.lights_scratch.push(PointLight::new(
+                self.player.pos - cam_dir * 1.6 - side * 1.2 + Vec3::new(0.0, 1.9, 0.0),
+                Rgb::PALE_FLAME,
+                10.0,
+                1.8,
+            ));
         }
         // World braziers & Spike Tomb glows
         self.world.collect_lights(self.time, &mut self.lights_scratch);

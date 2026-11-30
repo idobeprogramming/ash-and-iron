@@ -158,7 +158,7 @@ impl GpuWindowApp {
         });
         if !matches!(
             self.state.app_state,
-            AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation
+            AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation | AppState::Inventory
         ) {
             draw_hud(&self.state, &mut self.overlay_term);
         }
@@ -166,9 +166,9 @@ impl GpuWindowApp {
 
         let menu_dim = match self.state.app_state {
             AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation => Some(0.55),
-            AppState::SpikeTombMenu | AppState::Inventory | AppState::Victory => Some(0.45),
+            AppState::SpikeTombMenu | AppState::Victory => Some(0.45),
             AppState::Dead => Some(0.30),
-            AppState::Playing | AppState::SpikeTombAnim => None,
+            AppState::Playing | AppState::SpikeTombAnim | AppState::Inventory => None,
         };
 
         let frame = match surface.get_current_texture() {

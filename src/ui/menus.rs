@@ -421,14 +421,33 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
 }
 
 fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
+    use crate::game::armors::ArmorSlot;
+    use crate::game::shields::HandEquipment;
+
     let w = term.width;
     let h = term.height;
-    let box_w = 76usize.min(w.saturating_sub(4));
-    let box_h = 24usize.min(h.saturating_sub(4));
-    let bx = w.saturating_sub(box_w) / 2;
+
+    // Leave LEFT HALF completely open & undimmed for the LIVE 360-degree 3D Character Preview!
+    let preview_w = (w * 42 / 100).max(20).min(w.saturating_sub(42));
+    let bx = preview_w + 1;
+    let box_w = w.saturating_sub(bx + 1).max(38);
+    let box_h = h.saturating_sub(2).min(30).max(18);
     let by = h.saturating_sub(box_h) / 2;
 
-    term.dim_rect(0, 0, w, h, 0.45);
+    // Minimal floating caption under the live 3D character on the LEFT half
+    let comb = state.player.combined_armor_stats();
+    let cap1 = format!("LIVE 3D PREVIEW - {}", state.save_data.profile_name);
+    let cap2 = format!(
+        "[A/D] Rotate 360 | Shine:{:.0}% | Cape:{}",
+        comb.avg_shininess * 100.0,
+        state.player.armor_loadout.cape.stats().name
+    );
+    let cap1_c: String = cap1.chars().take(preview_w.saturating_sub(2)).collect();
+    let cap2_c: String = cap2.chars().take(preview_w.saturating_sub(2)).collect();
+    term.draw_text(2, 1, &cap1_c, Rgb::GOLD, PANEL_BG, true);
+    term.draw_text(2, h.saturating_sub(2), &cap2_c, Rgb::PALE_FLAME, PANEL_BG, false);
+
+    // Right-half Equipment, Modular Wardrobe, Capes & Ray Tracing Panel
     term.draw_box(
         bx,
         by,
@@ -436,134 +455,197 @@ fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
         box_h,
         Rgb::IRON,
         PANEL_BG,
-        Some("INVENTORY, ARMOR & RAY TRACING"),
+        Some("WARDROBE, HANDS, CAPES & RT"),
     );
 
-    let eq_armor = state.player.equipped_armor.stats();
+    // Tab strip (10 tabs!)
+    let mut tab_line = String::new();
+    for (ti, label) in GameState::INV_TABS.iter().enumerate() {
+        if ti == state.inv_tab {
+            tab_line.push_str(&format!("[{}]", label));
+        } else {
+            tab_line.push_str(&format!(" {} ", label));
+        }
+    }
+    let tab_c: String = tab_line.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + 1, &tab_c, Rgb::GOLD, SELECT_BG, true);
+
+    // Combined stat summary bar
     let cur_load = state.player.current_equip_load();
     let max_load = state.player.max_equip_load();
     let roll_tier = state.player.roll_tier();
-    let header = format!(
-        "LOAD: {:.1}/{:.1} [{} ROLL] | DEF {:.0}% | POISE {:.0} | ARM: {}",
+    let stat_bar = format!(
+        "LD:{:.1}/{:.0}[{}] DEF:{:.0}% EL:{:.0}% PS:{:.0} SHINE:{:.0}%",
         cur_load,
         max_load,
         roll_tier.label(),
-        eq_armor.phys_def * 100.0,
+        comb.phys_def * 100.0,
+        comb.elem_def * 100.0,
         state.player.max_poise,
-        eq_armor.name
+        comb.avg_shininess * 100.0,
     );
-    let header_clipped: String = header.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + 1, &header_clipped, Rgb::GOLD, PANEL_BG, true);
+    let stat_c: String = stat_bar.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + 2, &stat_c, Rgb::ASH, PANEL_BG, false);
 
-    let max_visible = box_h.saturating_sub(7);
-    let weapon_count = state.player.unlocked_weapons.len();
-    let armor_count = state.player.unlocked_armors.len();
-    let rt_start = weapon_count + armor_count;
-    let total_rows = rt_start + 2;
-    let cursor = state.inv_cursor.min(total_rows.saturating_sub(1));
+    // Active loadout strip
+    let load_bar = format!(
+        "R:{} | L:{} | CP:{}",
+        state.player.active_weapon().stats().name,
+        state.player.active_left_hand().label(),
+        state.player.armor_loadout.cape.stats().name,
+    );
+    let load_c: String = load_bar.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + 3, &load_c, Rgb::PALE_FLAME, PANEL_BG, false);
+
+    let list_top = by + 5;
+    let max_visible = box_h.saturating_sub(9).max(4);
+    let lh_opts = state.left_hand_inventory_options();
+    let total_rows = match state.inv_tab {
+        0 => state.player.unlocked_weapons.len(),
+        1 => lh_opts.len(),
+        2..=6 => state.player.unlocked_armors.len(),
+        7 => state.player.unlocked_capes.len(),
+        8 => state.player.unlocked_spells.len(),
+        9 => 2,
+        _ => 0,
+    };
+    let cursor = if total_rows == 0 {
+        0
+    } else {
+        state.inv_cursor.min(total_rows - 1)
+    };
     let scroll = if cursor >= max_visible {
         cursor + 1 - max_visible
     } else {
         0
     };
 
+    if total_rows == 0 {
+        term.draw_text(bx + 2, list_top, "   (None unlocked yet - explore dungeons & chests!)", Rgb::STONE, PANEL_BG, false);
+    }
+
     for row in 0..max_visible {
         let idx = scroll + row;
         if idx >= total_rows {
             break;
         }
-        let y = by + 3 + row;
+        let y = list_top + row;
         let sel = idx == cursor;
         let fg = if sel { Rgb::GOLD } else { Rgb::ASH };
         let bg = if sel { SELECT_BG } else { PANEL_BG };
         let prefix = if sel { ">> " } else { "   " };
 
-        if idx < weapon_count {
-            let wid = state.player.unlocked_weapons[idx];
-            let stats = wid.stats();
-            let lvl = state.player.temper_levels[wid.index()];
-            let dmg = state.player.weapon_damage(wid);
-            let eq = if wid == state.player.primary_weapon {
-                "[P]"
-            } else if Some(wid) == state.player.secondary_weapon {
-                "[S]"
-            } else {
-                "   "
-            };
-            let boss_tag = if wid.is_boss_weapon() { "*" } else { " " };
-            let line = format!(
-                "{}{} {}{:<24} +{} | DMG {:>5.1} | WT {:>4.1}",
-                prefix, eq, boss_tag, stats.name, lvl, dmg, stats.weight
-            );
-            let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
-            term.draw_text(bx + 2, y, &clipped, fg, bg, sel);
-        } else if idx < rt_start {
-            let aid = state.player.unlocked_armors[idx - weapon_count];
-            let st = aid.stats();
-            let eq = if aid == state.player.equipped_armor {
-                "[E]"
-            } else {
-                "   "
-            };
-            let line = format!(
-                "{}{} ARM {:<22} | DEF {:>2.0}% | EL {:>2.0}% | PS {:>2.0} | WT {:>4.1}",
-                prefix,
-                eq,
-                st.name,
-                st.phys_def * 100.0,
-                st.elem_def * 100.0,
-                st.poise_bonus,
-                st.weight
-            );
-            let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
-            let arm_fg = if sel { Rgb::GOLD } else { Rgb::IRON };
-            term.draw_text(bx + 2, y, &clipped, arm_fg, bg, sel);
-        } else if idx == rt_start {
-            let line = format!(
-                "{}Ray Tracing Mode:    < {} >",
-                prefix,
-                rt_mode_str(state.rt_config.mode)
-            );
-            let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
-            term.draw_text(bx + 2, y, &clipped, Rgb::PALE_FLAME, bg, sel);
-        } else {
-            let line = format!(
-                "{}Ray Tracing Quality: < {} >",
-                prefix,
-                rt_quality_str(state.rt_config.quality)
-            );
-            let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
-            term.draw_text(bx + 2, y, &clipped, Rgb::PALE_FLAME, bg, sel);
-        }
+        let line = match state.inv_tab {
+            0 => {
+                let wid = state.player.unlocked_weapons[idx];
+                let st = wid.stats();
+                let lvl = state.player.temper_levels[wid.index()];
+                let dmg = state.player.weapon_damage(wid);
+                let eq = if wid == state.player.primary_weapon {
+                    "[R1]"
+                } else if Some(wid) == state.player.secondary_weapon {
+                    "[R2]"
+                } else {
+                    "    "
+                };
+                let trick = if wid.is_trick_weapon() { "[TRK]" } else { "" };
+                format!("{}{} {}{} +{} DMG:{:.0} WT:{:.1}", prefix, eq, st.name, trick, lvl, dmg, st.weight)
+            }
+            1 => {
+                let eq_opt = lh_opts[idx];
+                let tag = if eq_opt == state.player.left_hand {
+                    "[L1]"
+                } else if eq_opt == state.player.left_hand_alt {
+                    "[L2]"
+                } else {
+                    "    "
+                };
+                let kind_str = match eq_opt {
+                    HandEquipment::Shield(s) => format!("SHD BLK:{:.0}% BSH:{:.0}", s.stats().phys_block * 100.0, s.stats().bash_damage),
+                    HandEquipment::Catalyst(_) => "CAT +25% Magic".to_string(),
+                    HandEquipment::Weapon(w) => format!("WPN DMG:{:.0}", state.player.weapon_damage(w)),
+                    HandEquipment::Empty => "UNARMED".to_string(),
+                };
+                format!("{}{} {:<22} {}", prefix, tag, eq_opt.label(), kind_str)
+            }
+            2..=6 => {
+                let slot = ArmorSlot::ALL[state.inv_tab - 2];
+                let aid = state.player.unlocked_armors[idx];
+                let st = aid.stats();
+                let eq = if state.player.armor_loadout.piece(slot) == aid { "[EQ]" } else { "    " };
+                format!(
+                    "{}{} {:<20} DEF:{:.0}% SHN:{:.0}% WT:{:.1}",
+                    prefix,
+                    eq,
+                    st.name,
+                    st.phys_def * 100.0,
+                    st.rt_shininess * 100.0,
+                    st.weight * slot.weight_share()
+                )
+            }
+            7 => {
+                let cid = state.player.unlocked_capes[idx];
+                let cs = cid.stats();
+                let eq = if state.player.armor_loadout.cape == cid { "[EQ]" } else { "    " };
+                let glow = if cs.emits_light { " [RT LIGHT]" } else if cs.is_animated { " [ANIM]" } else { "" };
+                format!("{}{} [{}] {}{}", prefix, eq, cs.rarity, cs.name, glow)
+            }
+            8 => {
+                let sid = state.player.unlocked_spells[idx];
+                let ss = sid.stats();
+                let att = if state.player.attuned_spells.contains(&sid) { "[ATT]" } else { "     " };
+                format!("{}{} {:<20} {} FP:{:.0}", prefix, att, ss.name, ss.school.label(), ss.fp_cost)
+            }
+            9 => {
+                if idx == 0 {
+                    format!("{}Ray Tracing Mode:    < {} >", prefix, rt_mode_str(state.rt_config.mode))
+                } else {
+                    format!("{}Ray Tracing Quality: < {} >", prefix, rt_quality_str(state.rt_config.quality))
+                }
+            }
+            _ => String::new(),
+        };
+        let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
+        term.draw_text(bx + 2, y, &clipped, fg, bg, sel);
     }
 
-    // Selected weapon or armor lore / stats detail
-    let detail = if cursor < weapon_count {
-        let wid = state.player.unlocked_weapons[cursor];
-        let st = wid.stats();
-        if let Some(art) = st.weapon_art {
-            format!("WEAPON ART [LT]: {} - {}", art.name, art.description)
-        } else {
-            format!("{} ({}) - {}", st.category.label(), st.name, st.lore)
+    // Selected entry detail / lore line
+    let detail = match state.inv_tab {
+        0 if cursor < state.player.unlocked_weapons.len() => {
+            let st = state.player.unlocked_weapons[cursor].stats();
+            if let Some(tf) = st.trick_form {
+                format!("TRICK [T]: {} -> {} | ART: {}", st.name, tf.transformed_name, st.weapon_art.map_or("-", |a| a.name))
+            } else {
+                format!("ART [U]: {} - {}", st.weapon_art.map_or("-", |a| a.name), st.lore)
+            }
         }
-    } else if cursor < rt_start {
-        let aid = state.player.unlocked_armors[cursor - weapon_count];
-        let st = aid.stats();
-        format!(
-            "{} Armor (Bleed Res {:.0}%) - {}",
-            st.class.label(),
-            st.bleed_res * 100.0,
-            st.lore
-        )
-    } else {
-        "Left/Right: Adjust Ray Tracing preset cleanly at runtime.".to_string()
+        1 if cursor < lh_opts.len() => match lh_opts[cursor] {
+            HandEquipment::Shield(s) => format!("BASH [H]: {} - {}", s.stats().name, s.stats().lore),
+            HandEquipment::Weapon(w) => format!("DUAL-WIELD [H]: Powerstance with {}!", w.stats().name),
+            HandEquipment::Catalyst(c) => format!("CATALYST: {} boosts all spells by +25%.", c.name()),
+            HandEquipment::Empty => "Bare left fist for light weight.".to_string(),
+        },
+        2..=6 if cursor < state.player.unlocked_armors.len() => {
+            let st = state.player.unlocked_armors[cursor].stats();
+            format!("{} ({}) - {}", st.shine_label, st.class.label(), st.lore)
+        }
+        7 if cursor < state.player.unlocked_capes.len() => {
+            let cs = state.player.unlocked_capes[cursor].stats();
+            format!("[0 WT / COSMETIC] {}", cs.lore)
+        }
+        8 if cursor < state.player.unlocked_spells.len() => {
+            let ss = state.player.unlocked_spells[cursor].stats();
+            format!("REQ INT:{} FTH:{} - {}", ss.req_int, ss.req_fth, ss.lore)
+        }
+        9 => "Left/Right: Adjust GPU/CPU Ray Tracing preset live.".to_string(),
+        _ => state.last_interaction_message.clone(),
     };
-    let clipped: String = detail.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + box_h - 3, &clipped, Rgb::EMBER, PANEL_BG, false);
+    let det_c: String = detail.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + box_h - 3, &det_c, Rgb::EMBER, PANEL_BG, false);
 
-    let hint = "[A]/Enter: Equip Primary or Armor | Right: Secondary/Cycle | [B]/Esc: Close";
-    let hint_clipped: String = hint.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + box_h - 2, &hint_clipped, Rgb::STONE, PANEL_BG, false);
+    let hint = "Left/Right: Tab | Up/Down: Pick | Enter: Equip | R: Alt/Full Set | Esc: Close";
+    let hint_c: String = hint.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + box_h - 2, &hint_c, Rgb::STONE, PANEL_BG, false);
 }
 
 fn draw_death_overlay(state: &GameState, term: &mut TerminalBuffer) {
