@@ -16,9 +16,31 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SAVE_VERSION: u32 = 1;
 pub const DEFAULT_SAVE_FILENAME: &str = "ash_and_iron_save.json";
-pub const TOMB_COUNT: usize = 2;
-pub const SHORTCUT_COUNT: usize = 4;
-pub const BOSS_COUNT: usize = 3;
+pub const TOMB_COUNT: usize = 8;
+pub const SHORTCUT_COUNT: usize = 9;
+pub const BOSS_COUNT: usize = 4;
+pub const ZONE_COUNT: usize = 19;
+pub const DESTROYABLE_WALL_COUNT: usize = 6;
+
+fn default_discovered_tombs() -> [bool; TOMB_COUNT] {
+    let mut a = [false; TOMB_COUNT];
+    a[0] = true;
+    a
+}
+
+fn deserialize_bool_array_compat<'de, D, const N: usize>(
+    deserializer: D,
+) -> Result<[bool; N], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Vec::<bool>::deserialize(deserializer)?;
+    let mut out = [false; N];
+    for (i, b) in v.into_iter().take(N).enumerate() {
+        out[i] = b;
+    }
+    Ok(out)
+}
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -85,15 +107,20 @@ pub struct SaveData {
     // Quick-item belt + Spike Tomb reserve counts (single source of truth)
     pub item_belt: ItemBelt,
 
-    // World progression
+    // World progression (backward-compatible with V1 [bool;2] / [bool;4] / [bool;3] saves)
+    #[serde(default = "default_discovered_tombs", deserialize_with = "deserialize_bool_array_compat")]
     pub discovered_tombs: [bool; TOMB_COUNT],
     pub last_tomb: usize,
     #[serde(default)]
     pub zone_idx: usize,
     #[serde(default)]
     pub player_pos: Option<Vec3>,
+    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
     pub unlocked_shortcuts: [bool; SHORTCUT_COUNT],
+    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
     pub defeated_bosses: [bool; BOSS_COUNT],
+    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
+    pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
     pub collected_pickups: Vec<u32>,
     pub bloodstain: Option<BloodstainData>,
 
@@ -125,12 +152,13 @@ impl Default for SaveData {
             equipped_armor: ArmorId::TatteredShroud,
             unlocked_armors: default_unlocked_armors(),
             item_belt: ItemBelt::default(),
-            discovered_tombs: [true, false],
+            discovered_tombs: default_discovered_tombs(),
             last_tomb: 0,
             zone_idx: 0,
             player_pos: None,
             unlocked_shortcuts: [false; SHORTCUT_COUNT],
             defeated_bosses: [false; BOSS_COUNT],
+            destroyed_walls: [false; DESTROYABLE_WALL_COUNT],
             collected_pickups: Vec::new(),
             bloodstain: None,
             rt_mode: RtMode::default(),
@@ -225,7 +253,7 @@ impl SaveData {
         if self.last_tomb >= TOMB_COUNT || !self.discovered_tombs[self.last_tomb] {
             self.last_tomb = 0;
         }
-        if self.zone_idx >= 9 {
+        if self.zone_idx >= ZONE_COUNT {
             self.zone_idx = 0;
         }
         if let Some(p) = self.player_pos {
@@ -642,10 +670,14 @@ mod tests {
         data.item_belt.add_item(ItemId::LumenFlashbang, 6);
         data.item_belt.consume_item(ItemId::AshenVial);
         data.item_belt.next_slot();
-        data.discovered_tombs = [true, true];
+        data.discovered_tombs[0] = true;
+        data.discovered_tombs[1] = true;
         data.last_tomb = 1;
-        data.unlocked_shortcuts = [true, false, true, true];
-        data.defeated_bosses = [true, true, false];
+        data.unlocked_shortcuts[0] = true;
+        data.unlocked_shortcuts[2] = true;
+        data.unlocked_shortcuts[3] = true;
+        data.defeated_bosses[0] = true;
+        data.defeated_bosses[1] = true;
         data.mark_pickup_collected(101);
         data.mark_pickup_collected(205);
         data.bloodstain = Some(BloodstainData {

@@ -88,7 +88,7 @@ impl Camera3D {
         player_pos: Vec3,
         lock_target_pos: Option<Vec3>,
         world: &World3D,
-        unlocked_shortcuts: &[bool; 4],
+        unlocked_shortcuts: &[bool],
         time: f32,
     ) {
         if self.shake_timer > 0.0 {
@@ -141,6 +141,19 @@ impl Camera3D {
                 }
                 self.clamped_dist = dist;
                 self.pos = pivot + back_dir * dist + Vec3::new(0.0, 0.32, 0.0);
+                // Ground & water anti-clipping: keep camera safely above walkable ground and water
+                if let Some((gy, _)) =
+                    world.sample_ground(self.pos.x, player_pos.y, self.pos.z, unlocked_shortcuts)
+                {
+                    if self.pos.y < gy + 0.45 {
+                        self.pos.y = gy + 0.45;
+                    }
+                }
+                if let Some(wy) = world.water_height_at(self.pos) {
+                    if self.pos.y < wy + 0.35 {
+                        self.pos.y = wy + 0.35;
+                    }
+                }
                 self.target = if let Some(lt) = lock_target_pos {
                     pivot.lerp(lt + Vec3::new(0.0, 1.1, 0.0), 0.45)
                 } else {
@@ -180,12 +193,12 @@ impl Camera3D {
         }
     }
 
-    /// Slow moody orbiting camera around the Ashen Sanctuary Spike Tomb for the Title Screen.
+    /// Slow sweeping orbiting camera showcasing the Pantheon of the Reflecting Pool on the Title Screen.
     pub fn update_title_orbit(&mut self, time: f32) {
-        let angle = time * 0.24;
-        let radius = 7.4;
-        let center = Vec3::new(0.0, 1.4, 2.0);
-        self.pos = center + Vec3::new(angle.sin() * radius, 2.2, angle.cos() * radius);
+        let angle = time * 0.22;
+        let radius = 12.2;
+        let center = Vec3::new(0.0, 29.8, 1.0);
+        self.pos = center + Vec3::new(angle.sin() * radius, 3.2, angle.cos() * radius);
         self.target = center;
     }
 }
@@ -209,16 +222,16 @@ mod tests {
     fn spring_arm_clamps_distance_near_wall() {
         let world = World3D::build();
         let mut cam = Camera3D::default();
-        // Stand right in front of the South parapet wall at z = -13.3 facing +Z (camera looks back toward -Z wall)
+        // Stand right in front of the Pantheon South wall at z = -23.0 facing +Z
         cam.yaw = 0.0;
         cam.pitch = 0.05;
         cam.update(
             0.016,
             Vec2::ZERO,
-            Vec3::new(0.0, 0.0, -13.0),
+            Vec3::new(0.0, 28.0, -21.8),
             None,
             &world,
-            &[false; 4],
+            &[false; 9],
             0.0,
         );
         assert!(cam.clamped_dist < cam.nominal_dist);

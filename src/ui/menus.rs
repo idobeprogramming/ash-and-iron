@@ -127,7 +127,11 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     let by = h.saturating_sub(box_h) / 2;
 
     term.dim_rect(0, 0, w, h, 0.45);
-    let tomb_idx = state.at_tomb_index.unwrap_or(state.last_tomb).min(1);
+    let tomb_count = state.world.tombs.len().max(1);
+    let tomb_idx = state
+        .at_tomb_index
+        .unwrap_or(state.last_tomb)
+        .min(tomb_count - 1);
     let title = format!("IRON SPIKE TOMB #{} - {}", tomb_idx + 1, state.world.tombs[tomb_idx].name);
     term.draw_box(bx, by, box_w, box_h, Rgb::BLOOD, PANEL_BG, Some(&title));
 
@@ -173,7 +177,7 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
         )
     };
 
-    let target_tomb = state.tomb_sub_cursor % 2;
+    let target_tomb = state.tomb_sub_cursor % tomb_count;
     let warp_status = if Some(target_tomb) == state.at_tomb_index {
         "CURRENT"
     } else if state.discovered_tombs[target_tomb] {

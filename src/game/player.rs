@@ -106,18 +106,8 @@ impl Player {
         } else {
             max_hp
         };
-        let saved_zone = ZoneId::from_index(save.zone_idx).unwrap_or(if save.last_tomb == 1 {
-            ZoneId::SunkenBasin
-        } else {
-            ZoneId::AshenSanctuary
-        });
-        let spawn = save.player_pos.unwrap_or_else(|| {
-            if save.last_tomb == 1 {
-                Vec3::new(-28.0, -4.0, 68.5)
-            } else {
-                Vec3::new(0.0, 0.0, 0.0)
-            }
-        });
+        let saved_zone = ZoneId::from_index(save.zone_idx).unwrap_or(ZoneId::AshenSanctuary);
+        let spawn = save.player_pos.unwrap_or_else(|| saved_zone.spawn_pos());
 
         let mut unlocked = save.unlocked_weapons.clone();
         if !unlocked.contains(&save.primary_weapon) {

@@ -871,12 +871,36 @@ fn execute_script_step(
                     state.player.zone = ZoneId::AshenSanctuary;
                     state.player.pos = state.world.tombs[0].stand_pos;
                 }
-                "SunkenBasinTomb" => {
-                    state.player.zone = ZoneId::SunkenBasin;
+                "FrostpeakTomb" => {
+                    state.player.zone = ZoneId::FrostpeakOverlook;
                     state.player.pos = state.world.tombs[1].stand_pos;
                 }
+                "SunkenBasinTomb" => {
+                    state.player.zone = ZoneId::SunkenBasin;
+                    state.player.pos = state.world.tombs[2].stand_pos;
+                }
+                "BelfryTomb" => {
+                    state.player.zone = ZoneId::RustCloister;
+                    state.player.pos = state.world.tombs[3].stand_pos;
+                }
+                "FrostfangTomb" => {
+                    state.player.zone = ZoneId::FrostfangAbyss;
+                    state.player.pos = state.world.tombs[4].stand_pos;
+                }
+                "ViaductTomb" => {
+                    state.player.zone = ZoneId::GrandViaduct;
+                    state.player.pos = state.world.tombs[5].stand_pos;
+                }
+                "CalderaTomb" => {
+                    state.player.zone = ZoneId::CalderaCastle;
+                    state.player.pos = state.world.tombs[6].stand_pos;
+                }
+                "ArchiveTomb" => {
+                    state.player.zone = ZoneId::SunkenVaults;
+                    state.player.pos = state.world.tombs[7].stand_pos;
+                }
                 "OneWayIronDoor_HubSide" => {
-                    state.player.zone = ZoneId::AshenSanctuary;
+                    state.player.zone = ZoneId::FrostpeakOverlook;
                     state.player.pos = state.world.shortcuts[0].locked_side_pos.unwrap();
                 }
                 "OneWayIronDoor_CatacombsSide" => {
@@ -907,6 +931,10 @@ fn execute_script_step(
                     state.player.zone = ZoneId::SepulcherNave;
                     state.player.pos = state.world.fog_gates[2].pos;
                 }
+                "CalderaThroneFogGate" => {
+                    state.player.zone = ZoneId::CalderaCastle;
+                    state.player.pos = state.world.fog_gates[3].pos;
+                }
                 "Pickup_Graveyard_01" => {
                     state.player.zone = ZoneId::WindsweptGraveyard;
                     state.player.pos = state.world.pickups[0].pos;
@@ -920,27 +948,27 @@ fn execute_script_step(
                     }
                 }
                 "Wall" => {
-                    // Place player right beside the South parapet facing +Z so spring-arm hits wall
-                    state.player.pos = Vec3::new(0.0, 0.0, -13.0);
+                    state.player.zone = ZoneId::AshenSanctuary;
+                    state.player.pos = Vec3::new(0.0, 28.0, -21.8);
                     state.camera.yaw = 0.0;
                     state.camera.pitch = 0.05;
                 }
                 "CliffEdge" => {
-                    state.player.zone = ZoneId::AshenSanctuary;
-                    state.player.pos = Vec3::new(0.0, 0.0, -13.4);
+                    state.player.zone = ZoneId::FrostpeakOverlook;
+                    state.player.pos = Vec3::new(0.0, 28.0, 114.6);
                 }
                 "Corner" => {
                     state.player.zone = ZoneId::AshenSanctuary;
-                    state.player.pos = Vec3::new(0.0, 0.0, 14.9);
+                    state.player.pos = Vec3::new(21.5, 28.0, 21.5);
                 }
                 "Pillar" => {
-                    // Position behind the Graveyard stone pillar (2.0, 1.5, 41.0) opposite BoneCrossbowman_01 (5, 1.5, 46)
+                    // Position behind Graveyard stone pillar (2.0, 12.0, 186.0) opposite BoneCrossbowman_01 (5, 12.0, 192)
                     state.player.zone = ZoneId::WindsweptGraveyard;
-                    state.player.pos = Vec3::new(1.2, 1.5, 39.2);
+                    state.player.pos = Vec3::new(1.2, 12.0, 184.2);
                 }
                 "Stairs" => {
                     state.player.zone = ZoneId::WeepingCatacombs;
-                    state.player.pos = Vec3::new(10.0, 0.0, 58.0);
+                    state.player.pos = Vec3::new(72.0, 7.0, 200.0);
                 }
                 "ShadowStalker" => {
                     if let Some(e) = state

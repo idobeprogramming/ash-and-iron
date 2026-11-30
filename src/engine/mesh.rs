@@ -1,6 +1,6 @@
 use crate::engine::renderer3d::{
-    Triangle3D, MAT_BLOOD, MAT_EMISSIVE, MAT_FLESH, MAT_FOG_GATE, MAT_ICE, MAT_METAL, MAT_STONE,
-    MAT_WEAPON_TRAIL, MAT_WET_STONE,
+    Triangle3D, MAT_BLOOD, MAT_EMISSIVE, MAT_FLESH, MAT_FOG_GATE, MAT_ICE, MAT_METAL,
+    MAT_POLISHED_METAL, MAT_SNOW, MAT_STONE, MAT_WATER, MAT_WEAPON_TRAIL, MAT_WET_STONE,
 };
 use crate::engine::terminal::Rgb;
 use glam::{Mat4, Vec3};
@@ -1251,6 +1251,690 @@ pub fn build_loot_pedestal(has_orb: bool) -> Vec<Triangle3D> {
         );
     }
 
+    tris
+}
+
+/// Classical fluted Pantheon column with stepped square plinth and carved capital.
+pub fn build_pantheon_column(height: f32, radius: f32, color: Rgb) -> Vec<Triangle3D> {
+    let h = sanitize_dim(height, 2.0, 60.0, 12.0);
+    let r = sanitize_dim(radius, 0.25, 4.0, 0.85);
+    let mut tris = Vec::with_capacity(96);
+    let plinth_h = (h * 0.08).clamp(0.4, 1.1);
+    let cap_h = (h * 0.09).clamp(0.45, 1.2);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-r * 1.28, 0.0, -r * 1.28),
+        Vec3::new(r * 1.28, plinth_h, r * 1.28),
+        color.scale(0.84),
+        MAT_WET_STONE,
+        0.0,
+    );
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, plinth_h, 0.0),
+        Vec3::new(0.0, h - cap_h, 0.0),
+        r,
+        r * 0.88,
+        8,
+        false,
+        false,
+        color,
+        MAT_STONE,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-r * 1.32, h - cap_h, -r * 1.32),
+        Vec3::new(r * 1.32, h, r * 1.32),
+        color.scale(1.08),
+        MAT_STONE,
+        0.0,
+    );
+    tris
+}
+
+/// Arched Pantheon dome rib curving from `(r_outer, y_spring)` to open oculus `(r_oculus, y_crown)` along +X.
+pub fn build_pantheon_dome_rib(
+    r_outer: f32,
+    r_oculus: f32,
+    y_spring: f32,
+    y_crown: f32,
+    width: f32,
+    color: Rgb,
+) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(64);
+    let segs = 5usize;
+    let hw = (width * 0.5).clamp(0.25, 2.0);
+    let mut prev = Vec3::new(r_outer, y_spring, 0.0);
+    for i in 1..=segs {
+        let t = i as f32 / segs as f32;
+        let ang = t * (PI * 0.5);
+        let r = r_oculus + (r_outer - r_oculus) * ang.cos();
+        let y = y_spring + (y_crown - y_spring) * ang.sin();
+        let next = Vec3::new(r, y, 0.0);
+        push_oriented_box(&mut tris, prev, next, hw, hw * 0.85, color, MAT_STONE, 0.0);
+        prev = next;
+    }
+    tris
+}
+
+/// Planar annular reflecting water pool (`MAT_WATER`) centered at local origin `y = 0`.
+pub fn build_water_disk_ring(inner_r: f32, outer_r: f32, segs: usize, color: Rgb) -> Vec<Triangle3D> {
+    let n = segs.clamp(8, 32);
+    let ri = inner_r.max(0.0);
+    let ro = outer_r.max(ri + 0.5);
+    let mut tris = Vec::with_capacity(n * 2);
+    for i in 0..n {
+        let a0 = TAU * (i as f32) / (n as f32);
+        let a1 = TAU * ((i + 1) as f32) / (n as f32);
+        let p00 = Vec3::new(a0.cos() * ri, 0.0, a0.sin() * ri);
+        let p10 = Vec3::new(a0.cos() * ro, 0.0, a0.sin() * ro);
+        let p11 = Vec3::new(a1.cos() * ro, 0.0, a1.sin() * ro);
+        let p01 = Vec3::new(a1.cos() * ri, 0.0, a1.sin() * ri);
+        if ri > 0.05 {
+            push_quad(&mut tris, p00, p01, p11, p10, color, MAT_WATER, 0.0, true);
+        } else {
+            push_tri_checked(&mut tris, Vec3::ZERO, p11, p10, color, MAT_WATER, 0.0, true);
+        }
+    }
+    tris
+}
+
+/// Rectangular planar reflecting water sheet (`MAT_WATER`) centered at local origin `y = 0`.
+pub fn build_water_quad(width: f32, depth: f32, color: Rgb) -> Vec<Triangle3D> {
+    let hw = sanitize_dim(width, 0.5, 400.0, 8.0) * 0.5;
+    let hd = sanitize_dim(depth, 0.5, 400.0, 8.0) * 0.5;
+    let mut tris = Vec::with_capacity(2);
+    push_quad(
+        &mut tris,
+        Vec3::new(-hw, 0.0, hd),
+        Vec3::new(hw, 0.0, hd),
+        Vec3::new(hw, 0.0, -hd),
+        Vec3::new(-hw, 0.0, -hd),
+        color,
+        MAT_WATER,
+        0.0,
+        true,
+    );
+    tris
+}
+
+/// Sculpted rocky cavern arch segment spanning along Z with jagged rock ribs and optional hanging icicles.
+pub fn build_cavern_arch_segment(
+    inner_width: f32,
+    wall_h: f32,
+    vault_h: f32,
+    depth: f32,
+    rock_col: Rgb,
+    has_icicles: bool,
+) -> Vec<Triangle3D> {
+    let hw = sanitize_dim(inner_width, 4.0, 40.0, 16.0) * 0.5;
+    let wh = sanitize_dim(wall_h, 3.0, 20.0, 6.5);
+    let vh = sanitize_dim(vault_h, wh + 1.0, 30.0, 9.5);
+    let hd = sanitize_dim(depth, 1.0, 20.0, 4.0) * 0.5;
+    let mut tris = Vec::with_capacity(96);
+
+    // Left and right sloped haunches + flat keystone ceiling cap
+    let p_l0 = Vec3::new(-hw - 1.2, wh - 0.5, 0.0);
+    let p_l1 = Vec3::new(-hw * 0.45, vh, 0.0);
+    let p_r1 = Vec3::new(hw * 0.45, vh, 0.0);
+    let p_r0 = Vec3::new(hw + 1.2, wh - 0.5, 0.0);
+    push_oriented_box(&mut tris, p_l0, p_l1, 1.1, hd, rock_col.scale(0.86), MAT_STONE, 0.0);
+    push_oriented_box(&mut tris, p_r0, p_r1, 1.1, hd, rock_col.scale(0.86), MAT_STONE, 0.0);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hw * 0.52, vh - 0.65, -hd),
+        Vec3::new(hw * 0.52, vh + 1.4, hd),
+        rock_col.scale(0.78),
+        MAT_STONE,
+        0.0,
+    );
+
+    if has_icicles {
+        for &ix in &[-hw * 0.35, 0.0, hw * 0.35] {
+            push_frustum_prism(
+                &mut tris,
+                Vec3::new(ix, vh - 0.55, 0.0),
+                Vec3::new(ix, vh - 2.35, 0.0),
+                0.24,
+                0.0,
+                5,
+                true,
+                false,
+                Rgb::new(170, 208, 238),
+                MAT_ICE,
+                0.08,
+            );
+        }
+    }
+    tris
+}
+
+/// Towering alpine mountain peak with dark craggy stone base and bright snowy summit (`MAT_SNOW`).
+pub fn build_snow_peak(base_r: f32, height: f32, snow_line_ratio: f32) -> Vec<Triangle3D> {
+    let r = sanitize_dim(base_r, 4.0, 120.0, 22.0);
+    let h = sanitize_dim(height, 6.0, 140.0, 44.0);
+    let s = snow_line_ratio.clamp(0.2, 0.85);
+    let mid_y = h * s;
+    let mid_r = r * (1.0 - s * 0.72);
+    let mut tris = Vec::with_capacity(48);
+
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, mid_y, 0.0),
+        r,
+        mid_r,
+        6,
+        false,
+        false,
+        Rgb::new(58, 62, 74),
+        MAT_STONE,
+        0.0,
+    );
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, mid_y - 0.3, 0.0),
+        Vec3::new(0.0, h, 0.0),
+        mid_r * 1.03,
+        0.0,
+        6,
+        false,
+        false,
+        Rgb::new(225, 234, 246),
+        MAT_SNOW,
+        0.05,
+    );
+    tris
+}
+
+/// Snow-laden alpine conifer pine tree.
+pub fn build_snow_pine(height: f32) -> Vec<Triangle3D> {
+    let h = sanitize_dim(height, 2.5, 24.0, 7.5);
+    let mut tris = Vec::with_capacity(64);
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, h * 0.35, 0.0),
+        0.34,
+        0.22,
+        6,
+        true,
+        false,
+        Rgb::new(54, 42, 34),
+        MAT_STONE,
+        0.0,
+    );
+    for tier in 0..3usize {
+        let base_y = h * (0.24 + tier as f32 * 0.22);
+        let top_y = base_y + h * 0.34;
+        let rad = h * (0.28 - tier as f32 * 0.065);
+        push_frustum_prism(
+            &mut tris,
+            Vec3::new(0.0, base_y, 0.0),
+            Vec3::new(0.0, top_y, 0.0),
+            rad,
+            0.0,
+            6,
+            true,
+            false,
+            Rgb::new(34, 52, 46),
+            MAT_STONE,
+            0.0,
+        );
+        push_frustum_prism(
+            &mut tris,
+            Vec3::new(0.0, base_y + (top_y - base_y) * 0.38, 0.0),
+            Vec3::new(0.0, top_y + 0.12, 0.0),
+            rad * 0.72,
+            0.0,
+            6,
+            false,
+            false,
+            Rgb::new(218, 228, 242),
+            MAT_SNOW,
+            0.04,
+        );
+    }
+    tris
+}
+
+/// Stone parapet railing with merlon crenellations along the longer horizontal axis.
+pub fn build_stone_parapet(width: f32, depth: f32, height: f32, color: Rgb) -> Vec<Triangle3D> {
+    let w = sanitize_dim(width, 0.3, 200.0, 6.0);
+    let d = sanitize_dim(depth, 0.3, 200.0, 0.8);
+    let h = sanitize_dim(height, 0.6, 8.0, 1.35);
+    let mut tris = Vec::with_capacity(64);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-w * 0.5, 0.0, -d * 0.5),
+        Vec3::new(w * 0.5, h * 0.78, d * 0.5),
+        color,
+        MAT_STONE,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-w * 0.5 - 0.04, h * 0.78, -d * 0.5 - 0.04),
+        Vec3::new(w * 0.5 + 0.04, h, d * 0.5 + 0.04),
+        color.scale(1.12),
+        MAT_STONE,
+        0.0,
+    );
+    tris
+}
+
+/// Gothic volcanic/fortress watchtower with crenellated top crown.
+pub fn build_castle_tower(radius: f32, height: f32, color: Rgb) -> Vec<Triangle3D> {
+    let r = sanitize_dim(radius, 1.5, 16.0, 4.5);
+    let h = sanitize_dim(height, 6.0, 90.0, 26.0);
+    let mut tris = Vec::with_capacity(96);
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, h * 0.86, 0.0),
+        r * 1.08,
+        r * 0.94,
+        8,
+        false,
+        true,
+        color,
+        MAT_STONE,
+        0.0,
+    );
+    // Flared battlement crown
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, h * 0.84, 0.0),
+        Vec3::new(0.0, h, 0.0),
+        r * 1.12,
+        r * 1.16,
+        8,
+        true,
+        true,
+        color.scale(1.15),
+        MAT_METAL,
+        0.0,
+    );
+    // Pointed obsidian spire cap
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, h, 0.0),
+        Vec3::new(0.0, h + r * 2.2, 0.0),
+        r * 0.82,
+        0.0,
+        8,
+        false,
+        false,
+        color.scale(0.72),
+        MAT_METAL,
+        0.0,
+    );
+    tris
+}
+
+/// Glowing molten lava sheet (`MAT_EMISSIVE`) for volcanic caldera lakes & magma fissures.
+pub fn build_magma_sheet(width: f32, depth: f32) -> Vec<Triangle3D> {
+    let hw = sanitize_dim(width, 1.0, 300.0, 20.0) * 0.5;
+    let hd = sanitize_dim(depth, 1.0, 300.0, 20.0) * 0.5;
+    let mut tris = Vec::with_capacity(2);
+    push_quad(
+        &mut tris,
+        Vec3::new(-hw, 0.0, hd),
+        Vec3::new(hw, 0.0, hd),
+        Vec3::new(hw, 0.0, -hd),
+        Vec3::new(-hw, 0.0, -hd),
+        Rgb::new(245, 92, 22),
+        MAT_EMISSIVE,
+        1.45,
+        true,
+    );
+    tris
+}
+
+/// Circular glowing molten caldera lava lake.
+pub fn build_magma_disk(radius: f32, segs: usize) -> Vec<Triangle3D> {
+    let n = segs.clamp(8, 28);
+    let r = sanitize_dim(radius, 4.0, 200.0, 88.0);
+    let mut tris = Vec::with_capacity(n);
+    for i in 0..n {
+        let a0 = TAU * (i as f32) / (n as f32);
+        let a1 = TAU * ((i + 1) as f32) / (n as f32);
+        let p0 = Vec3::new(a0.cos() * r, 0.0, a0.sin() * r);
+        let p1 = Vec3::new(a1.cos() * r, 0.0, a1.sin() * r);
+        let col = if i % 2 == 0 {
+            Rgb::new(245, 92, 22)
+        } else {
+            Rgb::new(225, 72, 16)
+        };
+        push_tri_checked(&mut tris, Vec3::ZERO, p1, p0, col, MAT_EMISSIVE, 1.40, true);
+    }
+    tris
+}
+
+/// Jagged volcanic basalt & magma crystal spire.
+pub fn build_obsidian_spire(height: f32, radius: f32) -> Vec<Triangle3D> {
+    let h = sanitize_dim(height, 1.5, 40.0, 6.0);
+    let r = sanitize_dim(radius, 0.4, 8.0, 1.3);
+    let mut tris = Vec::with_capacity(32);
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, h, 0.0),
+        r,
+        0.0,
+        5,
+        false,
+        false,
+        Rgb::new(34, 28, 36),
+        MAT_METAL,
+        0.0,
+    );
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(r * 0.45, 0.0, 0.0),
+        Vec3::new(r * 0.75, h * 0.55, 0.2),
+        r * 0.42,
+        0.0,
+        4,
+        false,
+        false,
+        Rgb::new(235, 90, 22),
+        MAT_EMISSIVE,
+        1.1,
+    );
+    tris
+}
+
+/// Reflective glacial ice crystal cluster (`MAT_ICE`).
+pub fn build_ice_crystal_cluster(height: f32, radius: f32) -> Vec<Triangle3D> {
+    let h = sanitize_dim(height, 1.0, 24.0, 4.5);
+    let r = sanitize_dim(radius, 0.3, 5.0, 0.9);
+    let mut tris = Vec::with_capacity(40);
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, h, 0.0),
+        r,
+        0.0,
+        6,
+        false,
+        false,
+        Rgb::new(155, 205, 245),
+        MAT_ICE,
+        0.15,
+    );
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(-r * 0.6, 0.0, r * 0.4),
+        Vec3::new(-r * 1.1, h * 0.65, r * 0.8),
+        r * 0.52,
+        0.0,
+        5,
+        false,
+        false,
+        Rgb::new(180, 222, 252),
+        MAT_ICE,
+        0.18,
+    );
+    tris
+}
+
+/// Tall arcane library bookcase stack for the Drowned Archive.
+pub fn build_arcane_bookshelf(width: f32, height: f32, depth: f32) -> Vec<Triangle3D> {
+    let w = sanitize_dim(width, 1.0, 12.0, 3.6);
+    let h = sanitize_dim(height, 2.0, 14.0, 5.5);
+    let d = sanitize_dim(depth, 0.5, 4.0, 1.0);
+    let mut tris = Vec::with_capacity(48);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-w * 0.5, 0.0, -d * 0.5),
+        Vec3::new(w * 0.5, h, d * 0.5),
+        Rgb::new(56, 44, 52),
+        MAT_STONE,
+        0.0,
+    );
+    // Glowing arcane tome stripe
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-w * 0.44, h * 0.42, -d * 0.54),
+        Vec3::new(w * 0.44, h * 0.54, d * 0.54),
+        Rgb::new(90, 155, 225),
+        MAT_EMISSIVE,
+        0.65,
+    );
+    tris
+}
+
+/// Iron prison cell bar grate for the Abyssal Gaol.
+pub fn build_prison_bars(width: f32, height: f32) -> Vec<Triangle3D> {
+    let w = sanitize_dim(width, 1.0, 24.0, 4.0);
+    let h = sanitize_dim(height, 2.0, 12.0, 4.2);
+    let mut tris = Vec::with_capacity(48);
+    let bars = ((w / 0.55).round() as usize).clamp(3, 10);
+    for i in 0..bars {
+        let bx = -w * 0.5 + (i as f32 + 0.5) * (w / bars as f32);
+        push_box_bounds(
+            &mut tris,
+            Vec3::new(bx - 0.04, 0.0, -0.04),
+            Vec3::new(bx + 0.04, h, 0.04),
+            Rgb::IRON,
+            MAT_METAL,
+            0.0,
+        );
+    }
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-w * 0.5, h * 0.48, -0.06),
+        Vec3::new(w * 0.5, h * 0.54, 0.06),
+        Rgb::RUST,
+        MAT_METAL,
+        0.0,
+    );
+    tris
+}
+
+/// Interactive 3D Iron-Bound Treasure Chest with animated hinged lid (`open_ratio: 0..1`).
+pub fn build_treasure_chest(open_ratio: f32, rare_gold: bool) -> Vec<Triangle3D> {
+    let t = sanitize_unit(open_ratio);
+    let mut tris = Vec::with_capacity(84);
+    let body_col = if rare_gold {
+        Rgb::new(66, 48, 38)
+    } else {
+        Rgb::new(56, 44, 36)
+    };
+    let trim_col = if rare_gold { Rgb::GOLD } else { Rgb::IRON };
+    let trim_mat = if rare_gold { MAT_POLISHED_METAL } else { MAT_METAL };
+
+    // Base box (1.30 x 0.62 x 0.84)
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.65, 0.0, -0.42),
+        Vec3::new(0.65, 0.62, 0.42),
+        body_col,
+        MAT_STONE,
+        0.0,
+    );
+    // Iron/Gold corner trim straps
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.68, 0.0, -0.45),
+        Vec3::new(-0.56, 0.64, 0.45),
+        trim_col,
+        trim_mat,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(0.56, 0.0, -0.45),
+        Vec3::new(0.68, 0.64, 0.45),
+        trim_col,
+        trim_mat,
+        0.0,
+    );
+    // Hinged lid rotating back around z = -0.42, y = 0.62
+    let mut lid = Vec::with_capacity(24);
+    push_box_bounds(
+        &mut lid,
+        Vec3::new(-0.67, 0.0, 0.0),
+        Vec3::new(0.67, 0.30, 0.86),
+        trim_col.scale(0.85),
+        trim_mat,
+        0.0,
+    );
+    let lid_mat = Mat4::from_translation(Vec3::new(0.0, 0.62, -0.42))
+        * Mat4::from_rotation_x(-t * 1.75);
+    transform_mesh(&mut lid, lid_mat);
+    tris.extend(lid);
+
+    // Inner golden loot glow when unopened or opening
+    if t < 0.95 {
+        push_octahedron(
+            &mut tris,
+            Vec3::new(0.0, 0.56 + t * 0.25, 0.0),
+            0.22,
+            0.22,
+            if rare_gold { Rgb::GOLD } else { Rgb::PALE_FLAME },
+            MAT_EMISSIVE,
+            1.4,
+        );
+    }
+    tris
+}
+
+/// Moving dungeon iron-rimmed stone platform deck.
+pub fn build_moving_platform(width: f32, depth: f32, thickness: f32, color: Rgb) -> Vec<Triangle3D> {
+    let hw = sanitize_dim(width, 1.5, 24.0, 5.0) * 0.5;
+    let hd = sanitize_dim(depth, 1.5, 24.0, 5.0) * 0.5;
+    let th = sanitize_dim(thickness, 0.3, 3.0, 0.7);
+    let mut tris = Vec::with_capacity(36);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hw, -th, -hd),
+        Vec3::new(hw, 0.0, hd),
+        color,
+        MAT_WET_STONE,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hw - 0.12, -th * 0.8, -hd - 0.12),
+        Vec3::new(hw + 0.12, -th * 0.2, hd + 0.12),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    tris
+}
+
+/// Dungeon floor pressure-plate spike trap (`extended_t`: 0 = recessed, 1 = lethal spikes out).
+pub fn build_spike_trap(extended_t: f32) -> Vec<Triangle3D> {
+    let t = sanitize_unit(extended_t);
+    let mut tris = Vec::with_capacity(48);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-1.1, 0.0, -1.1),
+        Vec3::new(1.1, 0.08, 1.1),
+        Rgb::RUST,
+        MAT_METAL,
+        0.0,
+    );
+    if t > 0.05 {
+        let sh = 0.15 + t * 1.25;
+        for &sx in &[-0.65, 0.0, 0.65] {
+            for &sz in &[-0.65, 0.65] {
+                push_frustum_prism(
+                    &mut tris,
+                    Vec3::new(sx, 0.06, sz),
+                    Vec3::new(sx, sh, sz),
+                    0.10,
+                    0.0,
+                    4,
+                    false,
+                    false,
+                    Rgb::IRON,
+                    MAT_POLISHED_METAL,
+                    0.0,
+                );
+            }
+        }
+    }
+    tris
+}
+
+/// Swinging Sen's-Fortress-style giant iron pendulum axe pivoted from `(0, arm_len, 0)`.
+pub fn build_pendulum_blade(arm_len: f32, swing_angle: f32) -> Vec<Triangle3D> {
+    let len = sanitize_dim(arm_len, 3.0, 18.0, 7.5);
+    let mut local = Vec::with_capacity(32);
+    // Shaft hanging down from pivot (0, 0, 0) to (0, -len, 0)
+    push_box_bounds(
+        &mut local,
+        Vec3::new(-0.08, -len, -0.08),
+        Vec3::new(0.08, 0.0, 0.08),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    // Broad crescent-style iron blade at bottom
+    push_box_bounds(
+        &mut local,
+        Vec3::new(-1.25, -len - 0.65, -0.07),
+        Vec3::new(1.25, -len + 0.55, 0.07),
+        Rgb::new(185, 192, 205),
+        MAT_POLISHED_METAL,
+        0.0,
+    );
+    let mat = Mat4::from_translation(Vec3::new(0.0, len, 0.0)) * Mat4::from_rotation_z(swing_angle);
+    transform_mesh(&mut local, mat);
+    local
+}
+
+/// Glowing 3D World Loot Drop Beacon Orb (color-coded by rarity tier).
+pub fn build_loot_drop_orb(color: Rgb, pulse: f32) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(24);
+    let s = 0.24 + 0.06 * pulse.sin();
+    push_octahedron(
+        &mut tris,
+        Vec3::new(0.0, 0.65 + 0.12 * pulse.cos(), 0.0),
+        s,
+        s * 1.45,
+        color,
+        MAT_EMISSIVE,
+        1.75,
+    );
+    // Vertical rarity pillar glint
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, 0.05, 0.0),
+        Vec3::new(0.0, 2.2, 0.0),
+        0.06,
+        0.01,
+        4,
+        false,
+        false,
+        color,
+        MAT_EMISSIVE,
+        1.15,
+    );
+    tris
+}
+
+/// Fractured masonry wall hinting at a hidden destroyable / illusory passage.
+pub fn build_destroyable_wall(width: f32, height: f32, depth: f32, color: Rgb) -> Vec<Triangle3D> {
+    let mut tris = build_wall_block(width, height, depth, color.scale(0.92), MAT_STONE);
+    // Subtle dark masonry fracture seam visible on both faces
+    let h = sanitize_dim(height, 1.5, 20.0, 4.5);
+    let d = sanitize_dim(depth, 0.3, 6.0, 1.2);
+    push_oriented_box(
+        &mut tris,
+        Vec3::new(-0.35, h * 0.12, 0.0),
+        Vec3::new(0.28, h * 0.84, 0.0),
+        0.09,
+        d * 0.53,
+        Rgb::new(22, 18, 24),
+        MAT_STONE,
+        0.0,
+    );
     tris
 }
 
@@ -4394,10 +5078,11 @@ pub enum BossMeshKind {
     Syrith = 0,
     Malakor = 1,
     Vaelor = 2,
+    Ignis = 3,
 }
 
 impl BossMeshKind {
-    pub const ALL: [Self; 3] = [Self::Syrith, Self::Malakor, Self::Vaelor];
+    pub const ALL: [Self; 4] = [Self::Syrith, Self::Malakor, Self::Vaelor, Self::Ignis];
 
     #[inline]
     pub fn from_index(idx: usize) -> Self {
@@ -4634,6 +5319,49 @@ pub fn build_boss_mesh(
             let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.64, 0.22));
             push_oriented_box(&mut upper, l_sh, l_hand, 0.085, 0.085, Rgb::IRON, MAT_METAL, 0.0);
 
+            transform_mesh(
+                &mut upper,
+                Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0))
+                    * Mat4::from_rotation_y(a.torso_yaw)
+                    * Mat4::from_rotation_x(a.torso_pitch),
+            );
+            tris.extend(upper);
+        }
+        BossMeshKind::Ignis => {
+            // Sovereign of the Ashcrown Caldera (~3.45m volcanic obsidian titan with magma core)
+            let hip_y = 1.48 + a.bob_y;
+            let obs = Rgb::new(34, 26, 36);
+            let magma = Rgb::new(255, 96, 22);
+            push_oriented_box(&mut tris, Vec3::new(-0.28, hip_y, 0.0), Vec3::new(-0.32, 0.0, a.leg_swing * 0.4), 0.16, 0.16, obs, MAT_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.28, hip_y, 0.0), Vec3::new(0.32, 0.0, -a.leg_swing * 0.4), 0.16, 0.16, obs, MAT_METAL, 0.0);
+
+            let mut upper = Vec::with_capacity(110);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 1.25, 0.0), 0.44, 0.56, 6, true, true, obs, MAT_METAL, 0.0);
+            // Blazing molten caldera core visible through chest armor
+            push_octahedron(&mut upper, Vec3::new(0.0, 0.72, 0.36), 0.24, 0.34, magma, MAT_EMISSIVE, if pose.phase2 { 2.2 } else { 1.45 });
+            // Crowned volcanic helm with 4 blazing horn spires
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 1.26, 0.0), Vec3::new(0.0, 1.72, 0.0), 0.25, 0.20, 6, true, true, obs, MAT_METAL, 0.0);
+            for i in 0..4usize {
+                let ang = std::f32::consts::FRAC_PI_4 + i as f32 * std::f32::consts::FRAC_PI_2;
+                let base = Vec3::new(ang.cos() * 0.22, 1.66, ang.sin() * 0.22);
+                let tip = Vec3::new(ang.cos() * 0.38, 2.15, ang.sin() * 0.38);
+                push_frustum_prism(&mut upper, base, tip, 0.06, 0.0, 4, false, false, magma, MAT_EMISSIVE, 1.6);
+            }
+            let r_sh = Vec3::new(-0.56, 1.08, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.82, 0.28));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.12, 0.12, obs, MAT_METAL, 0.0);
+            append_weapon_in_socket(
+                &mut upper,
+                WeaponMeshKind::AshCleaver,
+                Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(62f32.to_radians() + a.weapon_pitch),
+                1.48,
+                Some(magma),
+            );
+            let l_sh = Vec3::new(0.56, 1.08, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.78, 0.24));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.12, 0.12, obs, MAT_METAL, 0.0);
             transform_mesh(
                 &mut upper,
                 Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0))

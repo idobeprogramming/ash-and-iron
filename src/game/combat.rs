@@ -178,7 +178,7 @@ pub fn apply_damage_to_enemy(
     is_heavy: bool,
     is_backstab_angle: bool,
     armor_crack_mult: f32,
-    defeated_bosses: &mut [bool; 3],
+    defeated_bosses: &mut [bool],
     particles: &mut ParticleSystem3D,
     out: &mut CombatOutcomes,
 ) -> f32 {
@@ -376,7 +376,7 @@ pub fn resolve_player_attack_release(
     flashbangs: &mut Vec<ActiveFlashbang>,
     fire_patches: &mut Vec<ActiveFirePatch>,
     particles: &mut ParticleSystem3D,
-    defeated_bosses: &mut [bool; 3],
+    defeated_bosses: &mut [bool],
     locked_target_idx: Option<usize>,
     force_backstab: bool,
     out: &mut CombatOutcomes,
@@ -702,8 +702,8 @@ pub fn tick_projectiles(
     player: &mut Player,
     enemies: &mut [Enemy],
     world: &World3D,
-    unlocked_shortcuts: &[bool; 4],
-    defeated_bosses: &mut [bool; 3],
+    unlocked_shortcuts: &[bool],
+    defeated_bosses: &mut [bool],
     particles: &mut ParticleSystem3D,
     out: &mut CombatOutcomes,
 ) {

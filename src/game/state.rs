@@ -32,7 +32,7 @@ use crate::game::items::{
 use crate::game::player::{AttackKind, Player, PlayerAction};
 use crate::game::save::{
     default_save_path, load_or_default_at_path, save_to_path, BloodstainData, SaveData,
-    SaveLoadStatus,
+    SaveLoadStatus, BOSS_COUNT, DESTROYABLE_WALL_COUNT, SHORTCUT_COUNT, TOMB_COUNT,
 };
 use crate::game::weapons::{DamageType, ElementKind};
 use crate::game::world3d::{InteractableKind, InteractablePrompt, PickupReward, World3D, ZoneId};
@@ -106,12 +106,13 @@ pub struct GameState {
     pub fire_patches: Vec<ActiveFirePatch>,
 
     // World progression
-    pub discovered_tombs: [bool; 2],
+    pub discovered_tombs: [bool; TOMB_COUNT],
     pub last_tomb: usize,
     pub at_tomb_index: Option<usize>,
     pub tomb_warp_result: TombWarpResult,
-    pub unlocked_shortcuts: [bool; 4],
-    pub defeated_bosses: [bool; 3],
+    pub unlocked_shortcuts: [bool; SHORTCUT_COUNT],
+    pub defeated_bosses: [bool; BOSS_COUNT],
+    pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
     pub collected_pickups: Vec<u32>,
     pub active_boss_idx: Option<usize>,
 
@@ -196,9 +197,10 @@ impl GameState {
         let player = Player::from_save(&save_data);
         let enemies = spawn_world_enemies(&save_data.defeated_bosses);
         let discovered_tombs = save_data.discovered_tombs;
-        let last_tomb = save_data.last_tomb.min(1);
+        let last_tomb = save_data.last_tomb.min(TOMB_COUNT - 1);
         let unlocked_shortcuts = save_data.unlocked_shortcuts;
         let defeated_bosses = save_data.defeated_bosses;
+        let destroyed_walls = save_data.destroyed_walls;
         let collected_pickups = save_data.collected_pickups.clone();
 
         Self {
@@ -224,6 +226,7 @@ impl GameState {
             tomb_warp_result: TombWarpResult::None,
             unlocked_shortcuts,
             defeated_bosses,
+            destroyed_walls,
             collected_pickups,
             active_boss_idx: None,
             locked_target_idx: None,
@@ -287,6 +290,7 @@ impl GameState {
         self.save_data.last_tomb = self.last_tomb;
         self.save_data.unlocked_shortcuts = self.unlocked_shortcuts;
         self.save_data.defeated_bosses = self.defeated_bosses;
+        self.save_data.destroyed_walls = self.destroyed_walls;
         self.save_data.collected_pickups = self.collected_pickups.clone();
         self.save_data.rt_mode = self.rt_config.mode;
         self.save_data.rt_quality = self.rt_config.quality;
@@ -303,11 +307,12 @@ impl GameState {
             ..SaveData::default()
         };
         self.player = Player::from_save(&self.save_data);
-        self.discovered_tombs = [true, false];
+        self.discovered_tombs = self.save_data.discovered_tombs;
         self.last_tomb = 0;
         self.at_tomb_index = None;
-        self.unlocked_shortcuts = [false; 4];
-        self.defeated_bosses = [false; 3];
+        self.unlocked_shortcuts = [false; SHORTCUT_COUNT];
+        self.defeated_bosses = [false; BOSS_COUNT];
+        self.destroyed_walls = [false; DESTROYABLE_WALL_COUNT];
         self.collected_pickups.clear();
         self.enemies = spawn_world_enemies(&self.defeated_bosses);
         self.projectiles.clear();
@@ -378,8 +383,14 @@ impl GameState {
         }
         self.flashbangs.retain(|fb| fb.elapsed_sec < fb.duration_sec);
         self.particles.update(dt);
-        self.particles
-            .spawn_ambient_ash(self.player.pos, self.player.zone.is_outdoor());
+        if self.player.zone.is_snowy() {
+            self.particles.spawn_snow_ambient(self.player.pos);
+        } else if self.player.zone.is_volcanic() {
+            self.particles.spawn_volcano_ember(self.player.pos);
+        } else {
+            self.particles
+                .spawn_ambient_ash(self.player.pos, self.player.zone.is_outdoor());
+        }
         for tomb in &self.world.tombs {
             if tomb.zone == self.player.zone {
                 self.particles
@@ -623,12 +634,15 @@ impl GameState {
                 }
             }
             2 => {
-                // Tomb Warp (strictly between the 2 discovered Spike Tombs)
-                if input.nav_left || input.nav_right {
-                    self.tomb_sub_cursor = 1 - (self.tomb_sub_cursor % 2);
+                // Tomb Warp across all discovered Iron Spike Tombs
+                let tc = self.world.tombs.len().max(1);
+                if input.nav_left {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + tc - 1) % tc;
+                } else if input.nav_right {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % tc;
                 }
                 if input.confirm {
-                    self.try_tomb_warp(self.tomb_sub_cursor % 2);
+                    self.try_tomb_warp(self.tomb_sub_cursor % tc);
                 }
             }
             3 => {
@@ -651,7 +665,7 @@ impl GameState {
             self.last_interaction_message = "Must be inside an Iron Spike Tomb to warp".to_string();
             return self.tomb_warp_result;
         }
-        if target_tomb >= 2 {
+        if target_tomb >= self.world.tombs.len() {
             self.tomb_warp_result = TombWarpResult::RejectedUndiscovered;
             self.last_interaction_message = "Invalid Iron Spike Tomb destination".to_string();
             return self.tomb_warp_result;
@@ -1097,21 +1111,46 @@ impl GameState {
             }
         }
 
-        // Apply movement with smooth wall sliding & seamless zone tracking
+        // Apply swept zero-clip movement & emit real-time walking/rolling water ripples!
         let total_delta = walk_delta + lunge_delta;
         if total_delta.length_squared() > 1e-8 {
             let old_zone = self.player.zone;
-            let (new_pos, new_zone, _) = self.world.move_actor(
+            let (new_pos, new_zone, _) = self.world.move_actor_full(
                 self.player.pos,
                 total_delta,
                 0.48,
                 &self.unlocked_shortcuts,
                 &self.defeated_bosses,
+                &self.destroyed_walls,
             );
             self.player.pos = new_pos;
             self.player.zone = new_zone;
             if new_zone != old_zone {
                 self.on_zone_entered(new_zone);
+            }
+            if let Some(wy) = self.world.water_height_at(self.player.pos) {
+                self.water_step_timer -= dt;
+                let rolling = matches!(self.player.action, PlayerAction::Rolling { .. });
+                let interval = if rolling {
+                    0.13
+                } else if self.player.is_sprinting {
+                    0.16
+                } else {
+                    0.24
+                };
+                if self.water_step_timer <= 0.0 {
+                    self.water_step_timer = interval;
+                    let amp = if rolling {
+                        1.55
+                    } else if self.player.is_sprinting {
+                        1.10
+                    } else {
+                        0.78
+                    };
+                    let splash_pos = Vec3::new(self.player.pos.x, wy, self.player.pos.z);
+                    self.emit_water_ripple(splash_pos, amp);
+                    self.particles.spawn_water_splash(splash_pos, amp);
+                }
             }
         }
 
@@ -1171,11 +1210,18 @@ impl GameState {
     }
 
     pub fn on_zone_entered(&mut self, zone: ZoneId) {
-        self.zone_banner = Some((zone.display_name().to_string(), 3.0));
+        let (min_lv, max_lv) = zone.recommended_level();
+        let banner = if max_lv > 1 {
+            format!("{}  [LV {}-{}]", zone.display_name(), min_lv, max_lv)
+        } else {
+            zone.display_name().to_string()
+        };
+        self.zone_banner = Some((banner, 3.2));
         self.active_boss_idx = match zone {
             ZoneId::CryptSanctum if !self.defeated_bosses[0] => Some(0),
             ZoneId::OssuarySpan if !self.defeated_bosses[1] => Some(1),
             ZoneId::AltarOfAsh if !self.defeated_bosses[2] => Some(2),
+            ZoneId::CalderaThrone if !self.defeated_bosses[3] => Some(3),
             _ => None,
         };
     }
@@ -1334,6 +1380,18 @@ impl GameState {
                         sc_idx + 1,
                         self.world.shortcuts[sc_idx].name
                     ));
+                    self.auto_save();
+                }
+            }
+            InteractableKind::LiftRide(sc_idx, to_b) => {
+                if let Some((pa, za, pb, zb)) = self.world.shortcuts[sc_idx].lift_endpoints {
+                    let (dest_pos, dest_zone) = if to_b { (pb, zb) } else { (pa, za) };
+                    self.player.pos = dest_pos;
+                    self.player.zone = dest_zone;
+                    self.on_zone_entered(dest_zone);
+                    self.camera.add_shake(0.14, 0.25);
+                    self.last_interaction_message =
+                        format!("Rode {} to {}", self.world.shortcuts[sc_idx].name, dest_zone.display_name());
                     self.auto_save();
                 }
             }
@@ -1685,7 +1743,11 @@ impl GameState {
         self.frames_rendered += 1;
         self.renderer.resize(w, h);
 
-        let active_mask = World3D::compute_rt_mask(&self.unlocked_shortcuts, &self.defeated_bosses);
+        let active_mask = World3D::compute_rt_mask_full(
+            &self.unlocked_shortcuts,
+            &self.defeated_bosses,
+            &self.destroyed_walls,
+        );
         self.rt_scene.set_active_mask(active_mask);
         self.rt_scene.begin_dynamic();
 
