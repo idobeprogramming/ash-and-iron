@@ -21,6 +21,7 @@ pub const SHORTCUT_COUNT: usize = 9;
 pub const BOSS_COUNT: usize = 4;
 pub const ZONE_COUNT: usize = 19;
 pub const DESTROYABLE_WALL_COUNT: usize = 6;
+pub const INVADER_COUNT: usize = 5;
 
 fn default_discovered_tombs() -> [bool; TOMB_COUNT] {
     let mut a = [false; TOMB_COUNT];
@@ -121,6 +122,8 @@ pub struct SaveData {
     pub defeated_bosses: [bool; BOSS_COUNT],
     #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
     pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
+    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
+    pub defeated_invaders: [bool; INVADER_COUNT],
     pub collected_pickups: Vec<u32>,
     pub bloodstain: Option<BloodstainData>,
 
@@ -159,6 +162,7 @@ impl Default for SaveData {
             unlocked_shortcuts: [false; SHORTCUT_COUNT],
             defeated_bosses: [false; BOSS_COUNT],
             destroyed_walls: [false; DESTROYABLE_WALL_COUNT],
+            defeated_invaders: [false; INVADER_COUNT],
             collected_pickups: Vec::new(),
             bloodstain: None,
             rt_mode: RtMode::default(),

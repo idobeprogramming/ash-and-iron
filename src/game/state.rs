@@ -22,7 +22,7 @@ use crate::game::combat::{
     ProjectileKind,
 };
 use crate::game::enemies::{
-    spawn_world_enemies, Enemy, EnemyAiState, EnemyArchetype, EnemyAttackKind,
+    spawn_world_enemies, Enemy, EnemyAiState, EnemyArchetype, EnemyAttackKind, INVADER_TRIGGERS,
 };
 use crate::game::items::{
     ItemId, ResinBuff, ASHEN_VIAL_HEAL_AMOUNT, ASHEN_VIAL_HEAL_RATIO, CINDER_SHARD_ASH_VALUE,
@@ -32,10 +32,12 @@ use crate::game::items::{
 use crate::game::player::{AttackKind, Player, PlayerAction};
 use crate::game::save::{
     default_save_path, load_or_default_at_path, save_to_path, BloodstainData, SaveData,
-    SaveLoadStatus, BOSS_COUNT, DESTROYABLE_WALL_COUNT, SHORTCUT_COUNT, TOMB_COUNT,
+    SaveLoadStatus, BOSS_COUNT, DESTROYABLE_WALL_COUNT, INVADER_COUNT, SHORTCUT_COUNT, TOMB_COUNT,
 };
 use crate::game::weapons::{DamageType, ElementKind};
-use crate::game::world3d::{InteractableKind, InteractablePrompt, PickupReward, World3D, ZoneId};
+use crate::game::world3d::{
+    InteractableKind, InteractablePrompt, PickupReward, TrapKind, World3D, ZoneId,
+};
 use glam::{Mat4, Vec3};
 use std::path::PathBuf;
 
@@ -85,6 +87,14 @@ impl TombWarpResult {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct PendingInvader {
+    pub index: usize,
+    pub timer: f32,
+    pub pos: Vec3,
+    pub zone: ZoneId,
+}
+
 pub struct GameState {
     pub app_state: AppState,
     pub save_path: PathBuf,
@@ -113,6 +123,9 @@ pub struct GameState {
     pub unlocked_shortcuts: [bool; SHORTCUT_COUNT],
     pub defeated_bosses: [bool; BOSS_COUNT],
     pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
+    pub defeated_invaders: [bool; INVADER_COUNT],
+    pub pending_invader: Option<PendingInvader>,
+    pub trap_hit_cooldown: f32,
     pub collected_pickups: Vec<u32>,
     pub active_boss_idx: Option<usize>,
 
@@ -201,6 +214,7 @@ impl GameState {
         let unlocked_shortcuts = save_data.unlocked_shortcuts;
         let defeated_bosses = save_data.defeated_bosses;
         let destroyed_walls = save_data.destroyed_walls;
+        let defeated_invaders = save_data.defeated_invaders;
         let collected_pickups = save_data.collected_pickups.clone();
 
         Self {
@@ -227,6 +241,9 @@ impl GameState {
             unlocked_shortcuts,
             defeated_bosses,
             destroyed_walls,
+            defeated_invaders,
+            pending_invader: None,
+            trap_hit_cooldown: 0.0,
             collected_pickups,
             active_boss_idx: None,
             locked_target_idx: None,
@@ -291,6 +308,7 @@ impl GameState {
         self.save_data.unlocked_shortcuts = self.unlocked_shortcuts;
         self.save_data.defeated_bosses = self.defeated_bosses;
         self.save_data.destroyed_walls = self.destroyed_walls;
+        self.save_data.defeated_invaders = self.defeated_invaders;
         self.save_data.collected_pickups = self.collected_pickups.clone();
         self.save_data.rt_mode = self.rt_config.mode;
         self.save_data.rt_quality = self.rt_config.quality;
@@ -313,6 +331,9 @@ impl GameState {
         self.unlocked_shortcuts = [false; SHORTCUT_COUNT];
         self.defeated_bosses = [false; BOSS_COUNT];
         self.destroyed_walls = [false; DESTROYABLE_WALL_COUNT];
+        self.defeated_invaders = [false; INVADER_COUNT];
+        self.pending_invader = None;
+        self.trap_hit_cooldown = 0.0;
         self.collected_pickups.clear();
         self.enemies = spawn_world_enemies(&self.defeated_bosses);
         self.projectiles.clear();
@@ -980,8 +1001,9 @@ impl GameState {
             outcomes.shake_duration = outcomes.shake_duration.max(0.14);
         }
 
-        // Fire melee / weapon art release
+        // Fire melee / weapon art release + check destroyable / illusory walls!
         if let Some(kind) = released_attack {
+            self.try_shatter_nearby_walls(&mut outcomes);
             resolve_player_attack_release(
                 &mut self.player,
                 kind,
@@ -1243,6 +1265,15 @@ impl GameState {
             self.player.poise = (self.player.poise + 18.0 * dt).min(self.player.max_poise);
         }
 
+        // Rolling directly into a destroyable/illusory wall shatters it too (classic Souls!)
+        if matches!(self.player.action, PlayerAction::Rolling { .. }) {
+            self.try_shatter_nearby_walls(&mut outcomes);
+        }
+
+        // Tick active dungeon traps & smoke-spawning invading NPCs
+        self.step_dungeon_traps(dt, &mut outcomes);
+        self.step_invaders(dt, &mut outcomes);
+
         // Update enemies & AI FSM
         self.step_enemies(dt, dt_ms, &mut outcomes);
 
@@ -1302,6 +1333,178 @@ impl GameState {
             ZoneId::CalderaThrone if !self.defeated_bosses[3] => Some(3),
             _ => None,
         };
+    }
+
+    /// Checks whether a melee strike, jump slam, or dodge roll shatters an adjacent destroyable wall.
+    pub fn try_shatter_nearby_walls(&mut self, out: &mut CombatOutcomes) -> bool {
+        let mut shattered_any = false;
+        let ppos = self.player.pos + Vec3::new(0.0, 1.0, 0.0);
+        for dw in &self.world.destroyable_walls {
+            if self.destroyed_walls[dw.index] || dw.zone != self.player.zone {
+                continue;
+            }
+            if ppos.distance(dw.center) <= dw.radius + 1.25 {
+                self.destroyed_walls[dw.index] = true;
+                shattered_any = true;
+                self.particles.spawn_stone_debris(dw.center, 40);
+                self.camera.add_shake(0.28, 0.32);
+                out.add_rumble(RumbleKind::HeavyHit);
+                self.last_interaction_message = format!("Shattered {}!", dw.hint);
+                self.zone_banner = Some(("=== ILLUSORY WALL SHATTERED ===".to_string(), 2.8));
+                out.events.push(format!("Destroyed wall {}: {}", dw.index, dw.hint));
+            }
+        }
+        if shattered_any {
+            self.auto_save();
+        }
+        shattered_any
+    }
+
+    /// Evaluates active dungeon traps (Floor Spikes, Pendulum Blades, Lava Jets, Dart Slits).
+    fn step_dungeon_traps(&mut self, dt: f32, out: &mut CombatOutcomes) {
+        if self.trap_hit_cooldown > 0.0 {
+            self.trap_hit_cooldown = (self.trap_hit_cooldown - dt).max(0.0);
+        }
+        if self.player.hp <= 0.0 {
+            return;
+        }
+        let invuln = self.player.iframe_timer > 0.0 || self.trap_hit_cooldown > 0.0;
+        let traps = self.world.traps.clone();
+        for tr in &traps {
+            if tr.zone != self.player.zone {
+                continue;
+            }
+            let cycle = ((self.time + tr.phase_offset) / tr.period).fract();
+            match tr.kind {
+                TrapKind::FloorSpikes => {
+                    if cycle >= 0.14 && cycle <= 0.54 {
+                        let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
+                        // Players can jump cleanly OVER active floor spikes!
+                        if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 0.85 {
+                            self.apply_trap_hit(tr.damage, 30.0, "Impaled by Floor Spike Trap!", out);
+                        }
+                    }
+                }
+                TrapKind::PendulumBlade => {
+                    let swing_x = (cycle * std::f32::consts::TAU).sin() * 4.6;
+                    let bob_pos = tr.pos + Vec3::new(swing_x, 1.0, 0.0);
+                    let dist = (self.player.pos + Vec3::Y - bob_pos).length();
+                    if !invuln && dist <= 1.35 {
+                        self.apply_trap_hit(tr.damage, 0.0, "Struck by Iron Pendulum Blade!", out);
+                    }
+                }
+                TrapKind::LavaJet => {
+                    if cycle < 0.34 {
+                        self.particles.spawn_ember(tr.pos + Vec3::new(0.0, 0.5, 0.0), Rgb::EMBER);
+                        let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
+                        if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 2.6 {
+                            self.apply_trap_hit(tr.damage, 0.0, "Scorched by Volcanic Lava Jet!", out);
+                        }
+                    }
+                }
+                TrapKind::DartSlit => {
+                    if cycle < dt / tr.period && self.player.pos.distance(tr.pos) < 15.0 {
+                        let dir = (self.player.pos - tr.pos).normalize_or_zero();
+                        self.projectiles.push(Projectile3D {
+                            kind: ProjectileKind::CrossbowBolt,
+                            pos: tr.pos + Vec3::new(0.0, 1.15, 0.0),
+                            vel: dir * 18.0,
+                            gravity: 0.0,
+                            damage: tr.damage,
+                            poise_damage: 14.0,
+                            damage_type: DamageType::Thrust,
+                            element: ElementKind::Physical,
+                            color: Rgb::IRON,
+                            life: 1.4,
+                            from_player: false,
+                            zone: tr.zone,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn apply_trap_hit(&mut self, dmg: f32, bleed: f32, msg: &str, out: &mut CombatOutcomes) {
+        self.trap_hit_cooldown = 0.85;
+        let mit = self.player.equipped_armor.stats().phys_def;
+        let eff = (dmg * (1.0 - mit)).max(4.0);
+        self.player.hp = (self.player.hp - eff).max(0.0);
+        self.player.hit_flash_timer = 0.25;
+        if bleed > 0.0 {
+            self.player.bleed_buildup += bleed;
+        }
+        self.particles.spawn_blood_burst(self.player.pos + Vec3::Y, self.player.pos.y, 12, true);
+        self.camera.add_shake(0.24, 0.25);
+        out.add_rumble(RumbleKind::PlayerDamaged);
+        self.last_interaction_message = msg.to_string();
+        if self.player.hp <= 0.0 {
+            out.player_died = true;
+        }
+    }
+
+    /// Triggers & manifests 5 Dark Spirit Invading NPCs out of swirling dark smoke vortexes!
+    fn step_invaders(&mut self, dt: f32, out: &mut CombatOutcomes) {
+        // 1. Check if any undefeated invader is triggered in the current zone
+        if self.pending_invader.is_none() {
+            for trig in INVADER_TRIGGERS {
+                if self.defeated_invaders[trig.index] || trig.zone != self.player.zone {
+                    continue;
+                }
+                let already_active = self.enemies.iter().any(|e| e.invader_idx == Some(trig.index));
+                if !already_active && self.player.pos.distance(trig.spawn_pos) <= 16.0 {
+                    self.pending_invader = Some(PendingInvader {
+                        index: trig.index,
+                        timer: 1.8,
+                        pos: trig.spawn_pos,
+                        zone: trig.zone,
+                    });
+                    self.boss_banner = Some((format!("=== INVADED BY DARK SPIRIT: {} ===", trig.name), 3.6));
+                    self.screen_flash_tint = Rgb::BLOOD;
+                    self.screen_flash_strength = 0.35;
+                    out.add_rumble(RumbleKind::BossShockwave);
+                    out.events.push(format!("Invaded by Dark Spirit {}", trig.name));
+                    break;
+                }
+            }
+        }
+
+        // 2. Drive active smoke-vortex manifestation -> spawn Invader NPC!
+        if let Some(mut pend) = self.pending_invader {
+            pend.timer -= dt;
+            self.particles.spawn_invader_smoke_vortex(pend.pos, self.time);
+            if pend.timer <= 0.0 {
+                let trig = INVADER_TRIGGERS[pend.index];
+                self.enemies.push(Enemy::spawn_invader(trig));
+                self.particles.spawn_shockwave_ring(pend.pos, 3.2, Rgb::BLOOD, 24);
+                self.camera.add_shake(0.28, 0.32);
+                self.pending_invader = None;
+            } else {
+                self.pending_invader = Some(pend);
+            }
+        }
+
+        // 3. Invader AI heals once at <35% HP & records permanent defeat when slain!
+        let mut invader_slain = false;
+        for e in &mut self.enemies {
+            if let Some(inv_idx) = e.invader_idx {
+                if !e.alive && !self.defeated_invaders[inv_idx] {
+                    self.defeated_invaders[inv_idx] = true;
+                    invader_slain = true;
+                    let name = INVADER_TRIGGERS[inv_idx].name;
+                    self.boss_banner = Some((format!("=== DARK SPIRIT {} VANQUISHED ===", name), 3.4));
+                    self.last_interaction_message = format!("Banished Dark Spirit {}!", name);
+                    out.events.push(format!("Defeated Dark Spirit {}", name));
+                } else if e.alive && e.invader_heals_left > 0 && e.hp < e.max_hp * 0.35 {
+                    e.invader_heals_left -= 1;
+                    e.hp = (e.hp + e.max_hp * 0.45).min(e.max_hp);
+                    self.particles.spawn_sparks(e.pos + Vec3::Y, Rgb::GOLD, 18);
+                }
+            }
+        }
+        if invader_slain {
+            self.auto_save();
+        }
     }
 
     fn orient_player_toward_lock_target(&mut self) {
@@ -1901,12 +2104,20 @@ impl GameState {
                 continue;
             };
             let mat = Mat4::from_translation(e.pos) * Mat4::from_rotation_y(e.yaw);
-            let tint = if e.archetype == EnemyArchetype::Syrith && !e.illuminated {
+            let tint = if e.invader_idx.is_some() {
+                Some(Rgb::new(225, 36, 52))
+            } else if e.archetype == EnemyArchetype::Syrith && !e.illuminated {
                 Some(Rgb::new(34, 24, 52))
             } else {
                 None
             };
-            let em_boost = if e.blinded { 0.35 } else { 0.0 };
+            let em_boost = if e.invader_idx.is_some() {
+                0.42
+            } else if e.blinded {
+                0.35
+            } else {
+                0.0
+            };
             if submit_cpu_raster {
                 self.renderer
                     .submit_triangles_transformed(&tris, mat, tint, em_boost);
@@ -1971,7 +2182,15 @@ impl GameState {
             self.player.zone,
             &mut self.lights_scratch,
         );
-        // Boss Phase 2 dynamic auras
+        // Boss Phase 2 dynamic auras & Smoke Invader Crimson Vortex light
+        if let Some(pend) = self.pending_invader {
+            self.lights_scratch.push(PointLight::new(
+                pend.pos + Vec3::new(0.0, 1.4, 0.0),
+                Rgb::BLOOD,
+                16.0,
+                2.5,
+            ));
+        }
         for e in &self.enemies {
             if e.alive && e.archetype.is_boss() && (e.phase >= 2 || e.armor_cracked) {
                 let col = match e.archetype {
@@ -2043,5 +2262,65 @@ impl GameState {
         self.enemies
             .iter()
             .find(|e| e.alive && e.archetype.boss_index() == Some(bidx))
+    }
+}
+
+#[cfg(test)]
+mod dungeon_mechanics_tests {
+    use super::*;
+
+    #[test]
+    fn destroyable_wall_shatters_and_clears_collider() {
+        let tmp = std::env::temp_dir().join("ash_iron_test_wall.json");
+        let mut st = GameState::new(Some(tmp.clone()), Some(RtMode::Off), None, 80, 24);
+        st.app_state = AppState::Playing;
+        let dw = st.world.destroyable_walls[0].clone();
+        st.player.zone = dw.zone;
+        st.player.pos = Vec3::new(dw.center.x - 1.5, 12.0, dw.center.z);
+        assert!(!st.destroyed_walls[0]);
+
+        let mut out = CombatOutcomes::default();
+        assert!(st.try_shatter_nearby_walls(&mut out));
+        assert!(st.destroyed_walls[0]);
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn invader_spawns_out_of_dark_smoke_vortex_and_traps_respect_jump_height() {
+        let tmp = std::env::temp_dir().join("ash_iron_test_invader.json");
+        let mut st = GameState::new(Some(tmp.clone()), Some(RtMode::Off), None, 80, 24);
+        st.app_state = AppState::Playing;
+        // Walk into BlightedHollow invader trigger
+        let trig = INVADER_TRIGGERS[0];
+        st.player.zone = trig.zone;
+        st.player.pos = trig.spawn_pos + Vec3::new(0.0, 0.0, -5.0);
+
+        let mut out = CombatOutcomes::default();
+        st.step_invaders(0.05, &mut out);
+        assert!(st.pending_invader.is_some(), "Smoke vortex manifestation must start");
+        assert!(!st.particles.particles.is_empty(), "Smoke vortex must spawn dark smoke particles");
+
+        // Advance past 1.8s smoke spawn ritual
+        st.step_invaders(2.0, &mut out);
+        assert!(st.pending_invader.is_none());
+        assert!(
+            st.enemies.iter().any(|e| e.invader_idx == Some(0) && e.alive),
+            "Dark Spirit invader must materialize out of the smoke"
+        );
+
+        // Floor spike trap: jumping above +0.9m cleanly avoids spike damage!
+        let trap = st.world.traps[0].clone();
+        st.player.zone = trap.zone;
+        st.time = trap.period * 0.25 - trap.phase_offset;
+        st.player.pos = trap.pos + Vec3::new(0.0, 1.15, 0.0);
+        let hp_before = st.player.hp;
+        st.step_dungeon_traps(0.016, &mut out);
+        assert_eq!(st.player.hp, hp_before, "Jumping above floor spikes must avoid damage");
+
+        // Grounded on active floor spikes deals damage
+        st.player.pos = trap.pos;
+        st.step_dungeon_traps(0.016, &mut out);
+        assert!(st.player.hp < hp_before, "Standing on active floor spikes must deal damage");
+        let _ = std::fs::remove_file(tmp);
     }
 }

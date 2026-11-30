@@ -188,7 +188,63 @@ pub struct Enemy {
     pub base_damage: f32,
     pub collision_radius: f32,
     pub attack_seq: u32,
+    pub invader_idx: Option<usize>,
+    pub invader_heals_left: u8,
+    pub custom_display_name: Option<String>,
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct InvaderTrigger {
+    pub index: usize,
+    pub name: &'static str,
+    pub zone: ZoneId,
+    pub spawn_pos: Vec3,
+    pub level: u32,
+    pub archetype: EnemyArchetype,
+}
+
+pub const INVADER_TRIGGERS: [InvaderTrigger; 5] = [
+    InvaderTrigger {
+        index: 0,
+        name: "Bloodfinger Vex",
+        zone: ZoneId::BlightedHollow,
+        spawn_pos: Vec3::new(36.0, 4.0, 250.0),
+        level: 9,
+        archetype: EnemyArchetype::BloodFlagellant,
+    },
+    InvaderTrigger {
+        index: 1,
+        name: "Pale Inquisitor Sol",
+        zone: ZoneId::SunkenVaults,
+        spawn_pos: Vec3::new(134.0, 2.0, 208.0),
+        level: 17,
+        archetype: EnemyArchetype::BlackIronKnight,
+    },
+    InvaderTrigger {
+        index: 2,
+        name: "Froststalker Nyx",
+        zone: ZoneId::FrostfangAbyss,
+        spawn_pos: Vec3::new(112.0, 12.0, 138.0),
+        level: 21,
+        archetype: EnemyArchetype::ShadowStalker,
+    },
+    InvaderTrigger {
+        index: 3,
+        name: "Ashen Executioner Morvath",
+        zone: ZoneId::CalderaCastle,
+        spawn_pos: Vec3::new(-140.0, 0.0, -24.0),
+        level: 34,
+        archetype: EnemyArchetype::BlackIronKnight,
+    },
+    InvaderTrigger {
+        index: 4,
+        name: "Warden-Slayer Krix",
+        zone: ZoneId::AbyssalGaol,
+        spawn_pos: Vec3::new(-166.0, -4.0, 298.0),
+        level: 39,
+        archetype: EnemyArchetype::BloodFlagellant,
+    },
+];
 
 impl Enemy {
     pub fn spawn(
@@ -284,7 +340,32 @@ impl Enemy {
             base_damage: dmg,
             collision_radius: radius,
             attack_seq: 0,
+            invader_idx: None,
+            invader_heals_left: 0,
+            custom_display_name: None,
         }
+    }
+
+    /// Spawns a crimson Dark Spirit Invading NPC emerging from smoke!
+    pub fn spawn_invader(trig: InvaderTrigger) -> Self {
+        let mut e = Self::spawn_scaled(
+            &format!("Invader_{}", trig.index),
+            trig.archetype,
+            trig.zone,
+            trig.spawn_pos,
+            trig.level,
+            false,
+        );
+        e.max_hp = (e.max_hp * 1.45).round();
+        e.hp = e.max_hp;
+        e.ash_reward = e.ash_reward.saturating_mul(3);
+        e.illuminated = true;
+        e.targetable = true;
+        e.aggro_range = 24.0;
+        e.invader_idx = Some(trig.index);
+        e.invader_heals_left = 1;
+        e.custom_display_name = Some(format!("Dark Spirit {}", trig.name));
+        e
     }
 
     pub fn respawn_standard(&mut self) {
