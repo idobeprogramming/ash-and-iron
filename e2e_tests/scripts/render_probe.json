@@ -1,0 +1,14 @@
+{
+  "schema_version": 1,
+  "name": "render_probe",
+  "dt_ms": 16,
+  "reset_save": true,
+  "viewport": { "cols": 120, "rows": 40 },
+  "steps": [
+    { "action": "NewGame" },
+    { "action": "SelectMenuOption", "label": "SelectItem", "arg": "LumenFlashbang" },
+    { "action": "Press", "button": "X" },
+    { "action": "Press", "button": "RB" },
+    { "action": "Wait", "duration_ms": 160 }
+  ]
+}

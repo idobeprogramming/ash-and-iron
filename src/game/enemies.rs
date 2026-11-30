@@ -1,0 +1,555 @@
+//! Bestiary (6 standard 3D enemies) and 3 challenging two-phase Bosses with
+//! distinct exploitable weaknesses and guaranteed unique Boss Weapon drops.
+
+use crate::engine::mesh::{ActorPose, BossMeshKind, EnemyMeshKind};
+use crate::engine::terminal::Rgb;
+use crate::game::weapons::{DamageType, ElementKind, StatusKind, WeaponId};
+use crate::game::world3d::ZoneId;
+use glam::Vec3;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum EnemyArchetype {
+    HollowHusk,
+    AshHound,
+    BoneCrossbowman,
+    BloodFlagellant,
+    BlackIronKnight,
+    ShadowStalker,
+    Syrith,
+    Malakor,
+    Vaelor,
+}
+
+impl EnemyArchetype {
+    pub const fn code_name(self) -> &'static str {
+        match self {
+            Self::HollowHusk => "HollowHusk",
+            Self::AshHound => "AshHound",
+            Self::BoneCrossbowman => "BoneCrossbowman",
+            Self::BloodFlagellant => "BloodFlagellant",
+            Self::BlackIronKnight => "BlackIronKnight",
+            Self::ShadowStalker => "ShadowStalker",
+            Self::Syrith => "Syrith",
+            Self::Malakor => "Malakor",
+            Self::Vaelor => "Vaelor",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::HollowHusk => "Hollow Husk",
+            Self::AshHound => "Ash Hound",
+            Self::BoneCrossbowman => "Bone Crossbowman",
+            Self::BloodFlagellant => "Blood Flagellant",
+            Self::BlackIronKnight => "Black Iron Knight",
+            Self::ShadowStalker => "Shadow Stalker",
+            Self::Syrith => "Syrith, Matron of the Weeping Crypt",
+            Self::Malakor => "Malakor, the Iron Ossuary",
+            Self::Vaelor => "Vaelor, Keeper of the Extinguished Flame",
+        }
+    }
+
+    pub const fn boss_index(self) -> Option<usize> {
+        match self {
+            Self::Syrith => Some(0),
+            Self::Malakor => Some(1),
+            Self::Vaelor => Some(2),
+            _ => None,
+        }
+    }
+
+    pub const fn boss_weapon_drop(self) -> Option<WeaponId> {
+        match self {
+            Self::Syrith => Some(WeaponId::UmbralStiletto),
+            Self::Malakor => Some(WeaponId::OssuaryGreathammer),
+            Self::Vaelor => Some(WeaponId::GreatswordOfThePaleFlame),
+            _ => None,
+        }
+    }
+
+    pub const fn is_boss(self) -> bool {
+        self.boss_index().is_some()
+    }
+
+    pub const fn enemy_mesh_kind(self) -> Option<EnemyMeshKind> {
+        match self {
+            Self::HollowHusk => Some(EnemyMeshKind::HollowHusk),
+            Self::AshHound => Some(EnemyMeshKind::AshHound),
+            Self::BoneCrossbowman => Some(EnemyMeshKind::BoneCrossbowman),
+            Self::BloodFlagellant => Some(EnemyMeshKind::BloodFlagellant),
+            Self::BlackIronKnight => Some(EnemyMeshKind::BlackIronKnight),
+            Self::ShadowStalker => Some(EnemyMeshKind::ShadowStalker),
+            _ => None,
+        }
+    }
+
+    pub const fn boss_mesh_kind(self) -> Option<BossMeshKind> {
+        match self {
+            Self::Syrith => Some(BossMeshKind::Syrith),
+            Self::Malakor => Some(BossMeshKind::Malakor),
+            Self::Vaelor => Some(BossMeshKind::Vaelor),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnemyAttackKind {
+    Melee,
+    Horizontal,
+    Slam,
+    Bolt,
+    DarknessCast,
+}
+
+impl EnemyAttackKind {
+    pub fn from_name(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "horizontal" => Self::Horizontal,
+            "slam" => Self::Slam,
+            "bolt" => Self::Bolt,
+            "darkness_cast" => Self::DarknessCast,
+            _ => Self::Melee,
+        }
+    }
+
+    pub const fn is_parryable(self) -> bool {
+        matches!(self, Self::Melee | Self::Horizontal)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EnemyAiState {
+    Idle,
+    Chase,
+    Windup {
+        kind: EnemyAttackKind,
+        remaining_ms: u32,
+        total_ms: u32,
+    },
+    Recover {
+        remaining_ms: u32,
+    },
+    Staggered {
+        remaining_ms: u32,
+        parried: bool,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct Enemy {
+    pub id: String,
+    pub archetype: EnemyArchetype,
+    pub zone: ZoneId,
+    pub spawn_pos: Vec3,
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub walk_phase: f32,
+
+    // Health & poise
+    pub hp: f32,
+    pub max_hp: f32,
+    pub poise: f32,
+    pub max_poise: f32,
+    pub alive: bool,
+    pub ash_reward: u32,
+
+    // Visibility, lighting & tactical states
+    pub illuminated: bool,
+    pub illuminated_timer: f32,
+    pub blinded: bool,
+    pub blind_timer: f32,
+    pub targetable: bool,
+    pub guarding: bool,
+    pub armor_cracked: bool,
+    pub armor_integrity: f32,
+    pub phase: u8,
+
+    // Status buildups & active statuses
+    pub bleed_buildup: f32,
+    pub burn_timer: f32,
+    pub frost_timer: f32,
+    pub active_statuses: Vec<StatusKind>,
+
+    // AI & combat timers
+    pub ai_state: EnemyAiState,
+    pub attack_cooldown: f32,
+    pub hit_flash_timer: f32,
+    pub aggro_range: f32,
+    pub attack_range: f32,
+    pub move_speed: f32,
+    pub base_damage: f32,
+    pub collision_radius: f32,
+    pub attack_seq: u32,
+}
+
+impl Enemy {
+    pub fn spawn(
+        id: &str,
+        archetype: EnemyArchetype,
+        zone: ZoneId,
+        pos: Vec3,
+        already_defeated: bool,
+    ) -> Self {
+        let (max_hp, max_poise, ash_reward, aggro, range, speed, dmg, radius, init_illum, init_guard) =
+            match archetype {
+                EnemyArchetype::HollowHusk => (82.0, 24.0, 80, 12.0, 2.2, 2.6, 22.0, 0.55, true, false),
+                EnemyArchetype::AshHound => (50.0, 20.0, 90, 14.0, 2.1, 4.4, 20.0, 0.50, true, false),
+                EnemyArchetype::BoneCrossbowman => (55.0, 20.0, 100, 18.0, 14.0, 2.0, 24.0, 0.50, true, false),
+                EnemyArchetype::BloodFlagellant => (85.0, 35.0, 130, 13.0, 2.3, 3.6, 24.0, 0.55, true, false),
+                EnemyArchetype::BlackIronKnight => (150.0, 80.0, 260, 14.0, 2.6, 2.4, 34.0, 0.72, true, true),
+                EnemyArchetype::ShadowStalker => (90.0, 25.0, 180, 13.0, 2.3, 4.1, 28.0, 0.55, false, false),
+                EnemyArchetype::Syrith => (420.0, 70.0, 1200, 22.0, 2.9, 4.2, 34.0, 0.75, false, false),
+                EnemyArchetype::Malakor => (520.0, 120.0, 1800, 24.0, 3.4, 2.5, 44.0, 1.05, true, false),
+                EnemyArchetype::Vaelor => (740.0, 100.0, 3000, 26.0, 3.3, 3.8, 36.0, 0.90, true, false),
+            };
+
+        let targetable = archetype != EnemyArchetype::ShadowStalker || init_illum;
+
+        Self {
+            id: id.to_string(),
+            archetype,
+            zone,
+            spawn_pos: pos,
+            pos,
+            yaw: std::f32::consts::PI,
+            walk_phase: 0.0,
+            hp: if already_defeated { 0.0 } else { max_hp },
+            max_hp,
+            poise: max_poise,
+            max_poise,
+            alive: !already_defeated,
+            ash_reward,
+            illuminated: init_illum,
+            illuminated_timer: 0.0,
+            blinded: false,
+            blind_timer: 0.0,
+            targetable,
+            guarding: init_guard,
+            armor_cracked: false,
+            armor_integrity: 100.0,
+            phase: 1,
+            bleed_buildup: 0.0,
+            burn_timer: 0.0,
+            frost_timer: 0.0,
+            active_statuses: Vec::new(),
+            ai_state: EnemyAiState::Idle,
+            attack_cooldown: 0.6,
+            hit_flash_timer: 0.0,
+            aggro_range: aggro,
+            attack_range: range,
+            move_speed: speed,
+            base_damage: dmg,
+            collision_radius: radius,
+            attack_seq: 0,
+        }
+    }
+
+    pub fn respawn_standard(&mut self) {
+        if self.archetype.is_boss() {
+            return;
+        }
+        self.alive = true;
+        self.pos = self.spawn_pos;
+        self.hp = self.max_hp;
+        self.poise = self.max_poise;
+        self.bleed_buildup = 0.0;
+        self.burn_timer = 0.0;
+        self.frost_timer = 0.0;
+        self.blinded = false;
+        self.blind_timer = 0.0;
+        self.illuminated = self.archetype != EnemyArchetype::ShadowStalker;
+        self.illuminated_timer = 0.0;
+        self.targetable = self.illuminated;
+        self.guarding = self.archetype == EnemyArchetype::BlackIronKnight;
+        self.active_statuses.clear();
+        self.ai_state = EnemyAiState::Idle;
+        self.attack_cooldown = 0.6;
+    }
+
+    pub fn reset_boss_after_player_death(&mut self) {
+        if !self.archetype.is_boss() || !self.alive {
+            return;
+        }
+        self.pos = self.spawn_pos;
+        self.hp = self.max_hp;
+        self.poise = self.max_poise;
+        self.phase = 1;
+        self.armor_cracked = false;
+        self.armor_integrity = 100.0;
+        self.illuminated = self.archetype != EnemyArchetype::Syrith;
+        self.illuminated_timer = 0.0;
+        self.blinded = false;
+        self.blind_timer = 0.0;
+        self.bleed_buildup = 0.0;
+        self.burn_timer = 0.0;
+        self.frost_timer = 0.0;
+        self.active_statuses.clear();
+        self.ai_state = EnemyAiState::Idle;
+        self.attack_cooldown = 0.8;
+    }
+
+    #[inline]
+    pub fn forward(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos()).normalize_or_zero()
+    }
+
+    #[inline]
+    pub fn is_staggered(&self) -> bool {
+        matches!(self.ai_state, EnemyAiState::Staggered { .. })
+    }
+
+    #[inline]
+    pub fn is_parried(&self) -> bool {
+        matches!(self.ai_state, EnemyAiState::Staggered { parried: true, .. })
+    }
+
+    #[inline]
+    pub fn active_windup_kind(&self) -> Option<EnemyAttackKind> {
+        match self.ai_state {
+            EnemyAiState::Windup { kind, .. } => Some(kind),
+            _ => None,
+        }
+    }
+
+    pub fn add_status_tag(&mut self, status: StatusKind) {
+        if !self.active_statuses.contains(&status) {
+            self.active_statuses.push(status);
+        }
+    }
+
+    /// Computes tactical weakness/resistance multiplier for an incoming attack.
+    pub fn weakness_multiplier(
+        &self,
+        dmg_type: DamageType,
+        element: ElementKind,
+        is_heavy: bool,
+    ) -> f32 {
+        let mut mult = 1.0f32;
+        match self.archetype {
+            EnemyArchetype::Syrith => {
+                if self.illuminated {
+                    mult *= crate::game::items::FLASHBANG_SYRITH_DAMAGE_MULT; // 1.35x when lit by Flashbang
+                }
+                if dmg_type == DamageType::Thrust {
+                    mult *= 1.20;
+                }
+            }
+            EnemyArchetype::Malakor => {
+                if element == ElementKind::Fire {
+                    mult *= 1.35;
+                }
+                if self.armor_cracked {
+                    mult *= 1.45;
+                } else if dmg_type == DamageType::Strike || is_heavy {
+                    mult *= 1.20;
+                } else {
+                    mult *= 0.70;
+                }
+            }
+            EnemyArchetype::Vaelor => {
+                if element == ElementKind::Frost {
+                    mult *= 1.25;
+                }
+                if dmg_type == DamageType::Strike {
+                    mult *= 1.15;
+                }
+            }
+            EnemyArchetype::BlackIronKnight => {
+                if dmg_type == DamageType::Strike || is_heavy {
+                    mult *= 1.35;
+                } else if self.guarding {
+                    mult *= 0.55;
+                }
+            }
+            _ => {}
+        }
+        if self.frost_timer > 0.0 {
+            mult *= 1.15;
+        }
+        mult
+    }
+
+    pub fn build_pose(&self) -> ActorPose {
+        let mut pose = ActorPose {
+            walk_phase: self.walk_phase,
+            guard: self.guarding,
+            hit_flash: self.hit_flash_timer > 0.0,
+            phase2: self.phase >= 2,
+            has_shield: self.archetype == EnemyArchetype::BlackIronKnight,
+            ..Default::default()
+        };
+
+        match self.ai_state {
+            EnemyAiState::Windup {
+                remaining_ms,
+                total_ms,
+                ..
+            } => {
+                let frac = 1.0 - (remaining_ms as f32 / total_ms.max(1) as f32);
+                pose.attack_t = (frac * 0.55).clamp(0.05, 0.6);
+                // Telegraph flash near strike release
+                if remaining_ms <= 160 {
+                    pose.hit_flash = true;
+                }
+            }
+            EnemyAiState::Recover { remaining_ms } => {
+                let frac = 1.0 - (remaining_ms as f32 / 500.0).clamp(0.0, 1.0);
+                pose.attack_t = 0.6 + frac * 0.4;
+            }
+            EnemyAiState::Staggered { remaining_ms, .. } => {
+                pose.stagger_t = (remaining_ms as f32 / 1400.0).clamp(0.2, 1.0);
+            }
+            _ => {}
+        }
+
+        if self.burn_timer > 0.0 {
+            pose.resin_color = Some(Rgb::EMBER);
+        } else if self.frost_timer > 0.0 {
+            pose.resin_color = Some(Rgb::PALE_FLAME);
+        }
+        pose
+    }
+
+    /// Selects the next telegraphed attack pattern for this enemy/boss.
+    pub fn choose_attack(&mut self) -> (EnemyAttackKind, u32) {
+        self.attack_seq = self.attack_seq.wrapping_add(1);
+        match self.archetype {
+            EnemyArchetype::BoneCrossbowman => (EnemyAttackKind::Bolt, 540),
+            EnemyArchetype::Syrith => {
+                if self.phase >= 2 && self.attack_seq % 2 == 0 {
+                    (EnemyAttackKind::Horizontal, 380)
+                } else {
+                    (EnemyAttackKind::Melee, 440)
+                }
+            }
+            EnemyArchetype::Malakor => {
+                if self.phase >= 2 && self.attack_seq % 2 == 0 {
+                    (EnemyAttackKind::Slam, 680)
+                } else if self.attack_seq % 3 == 0 {
+                    (EnemyAttackKind::Slam, 740)
+                } else {
+                    (EnemyAttackKind::Horizontal, 580)
+                }
+            }
+            EnemyArchetype::Vaelor => {
+                if self.phase >= 2 && self.attack_seq % 3 == 0 {
+                    (EnemyAttackKind::DarknessCast, 720)
+                } else if self.attack_seq % 2 == 0 {
+                    (EnemyAttackKind::Horizontal, 440)
+                } else {
+                    (EnemyAttackKind::Slam, 580)
+                }
+            }
+            EnemyArchetype::BlackIronKnight => {
+                if self.attack_seq % 2 == 0 {
+                    (EnemyAttackKind::Horizontal, 520)
+                } else {
+                    (EnemyAttackKind::Melee, 480)
+                }
+            }
+            _ => (EnemyAttackKind::Melee, 460),
+        }
+    }
+}
+
+/// Spawns the canonical enemies and 3 Bosses across the interconnected 9-zone world.
+pub fn spawn_world_enemies(defeated_bosses: &[bool; 3]) -> Vec<Enemy> {
+    vec![
+        // Open Area #2: Windswept Graveyard
+        Enemy::spawn(
+            "HollowHusk_01",
+            EnemyArchetype::HollowHusk,
+            ZoneId::WindsweptGraveyard,
+            Vec3::new(2.0, 1.5, 38.0),
+            false,
+        ),
+        Enemy::spawn(
+            "AshHound_01",
+            EnemyArchetype::AshHound,
+            ZoneId::WindsweptGraveyard,
+            Vec3::new(-3.0, 1.5, 42.0),
+            false,
+        ),
+        Enemy::spawn(
+            "BoneCrossbowman_01",
+            EnemyArchetype::BoneCrossbowman,
+            ZoneId::WindsweptGraveyard,
+            Vec3::new(5.0, 1.5, 46.0),
+            false,
+        ),
+        // Dungeon #1: Weeping Catacombs (pitch-dark!)
+        Enemy::spawn(
+            "BloodFlagellant_01",
+            EnemyArchetype::BloodFlagellant,
+            ZoneId::WeepingCatacombs,
+            Vec3::new(16.0, -6.0, 81.0),
+            false,
+        ),
+        Enemy::spawn(
+            "ShadowStalker_01",
+            EnemyArchetype::ShadowStalker,
+            ZoneId::WeepingCatacombs,
+            Vec3::new(15.0, -6.0, 84.0),
+            false,
+        ),
+        // Dungeon #2: Rust Cloister
+        Enemy::spawn(
+            "BlackIronKnight_01",
+            EnemyArchetype::BlackIronKnight,
+            ZoneId::RustCloister,
+            Vec3::new(-32.0, 8.0, 102.0),
+            false,
+        ),
+        // Boss #1: Syrith, Matron of the Weeping Crypt (drops Umbral Stiletto)
+        Enemy::spawn(
+            "Syrith",
+            EnemyArchetype::Syrith,
+            ZoneId::CryptSanctum,
+            Vec3::new(12.5, -9.0, 114.0),
+            defeated_bosses[0],
+        ),
+        // Boss #2: Malakor, the Iron Ossuary (drops Ossuary Greathammer)
+        Enemy::spawn(
+            "Malakor",
+            EnemyArchetype::Malakor,
+            ZoneId::OssuarySpan,
+            Vec3::new(-32.0, 12.0, 138.0),
+            defeated_bosses[1],
+        ),
+        // Boss #3: Vaelor, Keeper of the Extinguished Flame (drops Greatsword of the Pale Flame)
+        Enemy::spawn(
+            "Vaelor",
+            EnemyArchetype::Vaelor,
+            ZoneId::AltarOfAsh,
+            Vec3::new(-10.0, 5.0, 164.0),
+            defeated_bosses[2],
+        ),
+    ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bosses_have_distinct_weaknesses_and_unique_weapon_drops() {
+        let mut syrith = Enemy::spawn("Syrith", EnemyArchetype::Syrith, ZoneId::CryptSanctum, Vec3::ZERO, false);
+        assert_eq!(syrith.archetype.boss_weapon_drop(), Some(WeaponId::UmbralStiletto));
+        let dark_mult = syrith.weakness_multiplier(DamageType::Slash, ElementKind::Physical, false);
+        syrith.illuminated = true;
+        let lit_mult = syrith.weakness_multiplier(DamageType::Slash, ElementKind::Physical, false);
+        assert!(lit_mult > dark_mult * 1.3);
+
+        let mut malakor = Enemy::spawn("Malakor", EnemyArchetype::Malakor, ZoneId::OssuarySpan, Vec3::ZERO, false);
+        assert_eq!(malakor.archetype.boss_weapon_drop(), Some(WeaponId::OssuaryGreathammer));
+        let intact = malakor.weakness_multiplier(DamageType::Slash, ElementKind::Physical, false);
+        malakor.armor_cracked = true;
+        let cracked = malakor.weakness_multiplier(DamageType::Slash, ElementKind::Physical, false);
+        assert!(cracked > intact * 2.0);
+
+        let vaelor = Enemy::spawn("Vaelor", EnemyArchetype::Vaelor, ZoneId::AltarOfAsh, Vec3::ZERO, false);
+        assert_eq!(vaelor.archetype.boss_weapon_drop(), Some(WeaponId::GreatswordOfThePaleFlame));
+        assert!(vaelor.weakness_multiplier(DamageType::Strike, ElementKind::Frost, false) > 1.3);
+    }
+}

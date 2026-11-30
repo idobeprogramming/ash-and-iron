@@ -1,0 +1,1883 @@
+//! Master game state orchestrator for Ash & Iron:
+//! drives the 240 Hz fixed simulation, Iron Spike Tomb ritual, 3D ray-traced
+//! rendering, boss arenas, Tomb-to-Tomb warping, and auto-save persistence.
+
+use crate::engine::input::{BufferedAction, FrameInput, InputManager, RumbleKind};
+use crate::engine::mesh::{
+    build_boss_mesh, build_enemy_mesh, build_player_mesh, build_slash_ribbon, build_wall_block,
+};
+use crate::engine::particles3d::ParticleSystem3D;
+use crate::engine::raytracer::{
+    RtConfig, RtMode, RtQuality, RtScene, RtStats, RT_MASK_PLAYER_BODY,
+};
+use crate::engine::renderer3d::{PointLight, RenderEnv, Renderer3D, MAT_EMISSIVE};
+use crate::engine::terminal::{Rgb, TerminalBuffer};
+use crate::game::armors::RollTier;
+use crate::game::camera::{wrap_angle, Camera3D, CameraMode};
+use crate::game::combat::{
+    collect_combat_lights, resolve_enemy_hit_on_player, resolve_player_attack_release,
+    tick_projectiles, ActiveFirePatch, ActiveFlashbang, CombatOutcomes, Projectile3D,
+    ProjectileKind,
+};
+use crate::game::enemies::{
+    spawn_world_enemies, Enemy, EnemyAiState, EnemyArchetype, EnemyAttackKind,
+};
+use crate::game::items::{
+    ItemId, ResinBuff, ASHEN_VIAL_HEAL_AMOUNT, ASHEN_VIAL_HEAL_RATIO, CINDER_SHARD_ASH_VALUE,
+    FLASHBANG_THROW_SPEED, PITCH_FIREBOMB_THROW_SPEED, THROWING_DAGGER_DAMAGE,
+    THROWING_DAGGER_POISE_DAMAGE, THROWING_DAGGER_SPEED,
+};
+use crate::game::player::{AttackKind, Player, PlayerAction};
+use crate::game::save::{
+    default_save_path, load_or_default_at_path, save_to_path, BloodstainData, SaveData,
+    SaveLoadStatus,
+};
+use crate::game::weapons::{DamageType, ElementKind};
+use crate::game::world3d::{InteractableKind, InteractablePrompt, PickupReward, World3D, ZoneId};
+use glam::{Mat4, Vec3};
+use std::path::PathBuf;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppState {
+    Title,
+    Playing,
+    SpikeTombAnim,
+    SpikeTombMenu,
+    Inventory,
+    Dead,
+    Victory,
+}
+
+impl AppState {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "Title",
+            Self::Playing => "Playing",
+            Self::SpikeTombAnim => "SpikeTombAnim",
+            Self::SpikeTombMenu => "SpikeTombMenu",
+            Self::Inventory => "Inventory",
+            Self::Dead => "Dead",
+            Self::Victory => "Victory",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TombWarpResult {
+    None,
+    Warped,
+    RejectedNotAtTomb,
+    RejectedUndiscovered,
+    RejectedSameTomb,
+}
+
+impl TombWarpResult {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "None",
+            Self::Warped => "Warped",
+            Self::RejectedNotAtTomb => "RejectedNotAtTomb",
+            Self::RejectedUndiscovered => "RejectedUndiscovered",
+            Self::RejectedSameTomb => "RejectedSameTomb",
+        }
+    }
+}
+
+pub struct GameState {
+    pub app_state: AppState,
+    pub save_path: PathBuf,
+    pub save_data: SaveData,
+    pub has_existing_save: bool,
+
+    pub world: World3D,
+    pub rt_scene: RtScene,
+    pub renderer: Renderer3D,
+    pub rt_config: RtConfig,
+    pub last_rt_stats: RtStats,
+
+    pub player: Player,
+    pub camera: Camera3D,
+    pub enemies: Vec<Enemy>,
+    pub particles: ParticleSystem3D,
+    pub projectiles: Vec<Projectile3D>,
+    pub flashbangs: Vec<ActiveFlashbang>,
+    pub fire_patches: Vec<ActiveFirePatch>,
+
+    // World progression
+    pub discovered_tombs: [bool; 2],
+    pub last_tomb: usize,
+    pub at_tomb_index: Option<usize>,
+    pub tomb_warp_result: TombWarpResult,
+    pub unlocked_shortcuts: [bool; 4],
+    pub defeated_bosses: [bool; 3],
+    pub collected_pickups: Vec<u32>,
+    pub active_boss_idx: Option<usize>,
+
+    // Lock-on & interaction
+    pub locked_target_idx: Option<usize>,
+    pub nearest_prompt: Option<InteractablePrompt>,
+    pub last_interaction_message: String,
+
+    // Spike Tomb ritual animation
+    pub tomb_anim_elapsed: f32,
+    pub tomb_lid_slammed: bool,
+
+    // Visual juice & banners
+    pub time: f32,
+    pub hitstop_timer: f32,
+    pub screen_flash_tint: Rgb,
+    pub screen_flash_strength: f32,
+    pub zone_banner: Option<(String, f32)>,
+    pub boss_banner: Option<(String, f32)>,
+    pub event_log: Vec<String>,
+
+    // Menu cursors
+    pub title_cursor: usize,
+    pub tomb_menu_cursor: usize,
+    pub tomb_sub_cursor: usize,
+    pub inv_cursor: usize,
+
+    // Runtime metrics & controls
+    pub fps_smoothed: f32,
+    pub frame_ms_smoothed: f32,
+    pub ticks_simulated: u64,
+    pub frames_rendered: u64,
+    pub using_gamepad: bool,
+    pub gamepad_name: String,
+    pub quit_requested: bool,
+
+    // Reusable per-frame lights scratch buffer
+    pub lights_scratch: Vec<PointLight>,
+    pub last_ambient_luminance: f32,
+    pub last_flash_intensity: f32,
+    pub pending_rumbles: Vec<RumbleKind>,
+    pub gpu_adapter_label: Option<String>,
+}
+
+impl GameState {
+    pub fn new(
+        save_path: Option<PathBuf>,
+        rt_mode_override: Option<RtMode>,
+        rt_quality_override: Option<RtQuality>,
+        viewport_w: usize,
+        viewport_h: usize,
+    ) -> Self {
+        let path = save_path.unwrap_or_else(default_save_path);
+        let (mut save_data, load_status) = load_or_default_at_path(&path);
+        let has_existing_save = matches!(load_status, SaveLoadStatus::Loaded);
+
+        if let Some(m) = rt_mode_override {
+            save_data.rt_mode = m;
+        }
+        if let Some(q) = rt_quality_override {
+            save_data.rt_quality = q;
+        }
+
+        let mut event_log = Vec::new();
+        if let SaveLoadStatus::RecoveredFromCorrupt(msg) = load_status {
+            event_log.push(format!("Corrupted save recovered: {}", msg));
+        }
+
+        let world = World3D::build();
+        let rt_scene = world.build_rt_scene();
+        let renderer = Renderer3D::new(viewport_w.max(40), viewport_h.max(16));
+        let rt_config = RtConfig {
+            mode: save_data.rt_mode,
+            quality: save_data.rt_quality,
+            threads: 0,
+        };
+
+        let player = Player::from_save(&save_data);
+        let enemies = spawn_world_enemies(&save_data.defeated_bosses);
+        let discovered_tombs = save_data.discovered_tombs;
+        let last_tomb = save_data.last_tomb.min(1);
+        let unlocked_shortcuts = save_data.unlocked_shortcuts;
+        let defeated_bosses = save_data.defeated_bosses;
+        let collected_pickups = save_data.collected_pickups.clone();
+
+        Self {
+            app_state: AppState::Title,
+            save_path: path,
+            save_data,
+            has_existing_save,
+            world,
+            rt_scene,
+            renderer,
+            rt_config,
+            last_rt_stats: RtStats::default(),
+            player,
+            camera: Camera3D::default(),
+            enemies,
+            particles: ParticleSystem3D::new(),
+            projectiles: Vec::new(),
+            flashbangs: Vec::new(),
+            fire_patches: Vec::new(),
+            discovered_tombs,
+            last_tomb,
+            at_tomb_index: None,
+            tomb_warp_result: TombWarpResult::None,
+            unlocked_shortcuts,
+            defeated_bosses,
+            collected_pickups,
+            active_boss_idx: None,
+            locked_target_idx: None,
+            nearest_prompt: None,
+            last_interaction_message: String::new(),
+            tomb_anim_elapsed: 0.0,
+            tomb_lid_slammed: false,
+            time: 0.0,
+            hitstop_timer: 0.0,
+            screen_flash_tint: Rgb::BLACK,
+            screen_flash_strength: 0.0,
+            zone_banner: None,
+            boss_banner: None,
+            event_log,
+            title_cursor: 0,
+            tomb_menu_cursor: 0,
+            tomb_sub_cursor: 0,
+            inv_cursor: 0,
+            fps_smoothed: 144.0,
+            frame_ms_smoothed: 6.9,
+            ticks_simulated: 0,
+            frames_rendered: 0,
+            using_gamepad: false,
+            gamepad_name: String::new(),
+            quit_requested: false,
+            lights_scratch: Vec::with_capacity(48),
+            last_ambient_luminance: ZoneId::AshenSanctuary.base_ambient(),
+            last_flash_intensity: 0.0,
+            pending_rumbles: Vec::new(),
+            gpu_adapter_label: None,
+        }
+    }
+
+    pub fn push_event(&mut self, msg: impl Into<String>) {
+        let s = msg.into();
+        self.event_log.push(s);
+        if self.event_log.len() > 64 {
+            self.event_log.remove(0);
+        }
+    }
+
+    pub fn auto_save(&mut self) {
+        self.player.sync_to_save(&mut self.save_data);
+        self.save_data.discovered_tombs = self.discovered_tombs;
+        self.save_data.last_tomb = self.last_tomb;
+        self.save_data.unlocked_shortcuts = self.unlocked_shortcuts;
+        self.save_data.defeated_bosses = self.defeated_bosses;
+        self.save_data.collected_pickups = self.collected_pickups.clone();
+        self.save_data.rt_mode = self.rt_config.mode;
+        self.save_data.rt_quality = self.rt_config.quality;
+        let _ = save_to_path(&self.save_path, &self.save_data);
+        self.has_existing_save = true;
+    }
+
+    pub fn start_new_game(&mut self) {
+        let rt_mode = self.rt_config.mode;
+        let rt_quality = self.rt_config.quality;
+        self.save_data = SaveData {
+            rt_mode,
+            rt_quality,
+            ..SaveData::default()
+        };
+        self.player = Player::from_save(&self.save_data);
+        self.discovered_tombs = [true, false];
+        self.last_tomb = 0;
+        self.at_tomb_index = None;
+        self.unlocked_shortcuts = [false; 4];
+        self.defeated_bosses = [false; 3];
+        self.collected_pickups.clear();
+        self.enemies = spawn_world_enemies(&self.defeated_bosses);
+        self.projectiles.clear();
+        self.flashbangs.clear();
+        self.fire_patches.clear();
+        self.particles.clear_decals();
+        self.active_boss_idx = None;
+        self.locked_target_idx = None;
+        self.app_state = AppState::Playing;
+        self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.2));
+        self.push_event("Awakened at Ashen Sanctuary");
+        self.auto_save();
+    }
+
+    pub fn continue_game(&mut self) {
+        self.app_state = AppState::Playing;
+        self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.0));
+        self.push_event(format!("Returned to {}", self.player.zone.display_name()));
+    }
+
+    /// Fixed-timestep simulation step (`dt` typically 1/240s in live mode or `dt_ms/1000` in headless).
+    pub fn step_simulation(
+        &mut self,
+        dt: f32,
+        input: &FrameInput,
+        mut input_mgr: Option<&mut InputManager>,
+    ) {
+        self.ticks_simulated += 1;
+        self.time += dt;
+        self.using_gamepad = input.using_gamepad;
+        if input.gamepad_connected {
+            self.gamepad_name = input.gamepad_name.clone();
+        }
+        if input.quit_requested {
+            self.auto_save();
+            self.quit_requested = true;
+            return;
+        }
+
+        // Decay screen flash & banners
+        if self.screen_flash_strength > 0.0 {
+            self.screen_flash_strength = (self.screen_flash_strength - dt * 2.1).max(0.0);
+        }
+        if let Some((_, ref mut t)) = self.zone_banner {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.zone_banner = None;
+            }
+        }
+        if let Some((_, ref mut t)) = self.boss_banner {
+            *t -= dt;
+            if *t <= 0.0 {
+                self.boss_banner = None;
+            }
+        }
+
+        // Hitstop micro-freeze for meaty Souls-like impact
+        if self.hitstop_timer > 0.0 {
+            self.hitstop_timer = (self.hitstop_timer - dt).max(0.0);
+            self.particles.update(dt * 0.25);
+            return;
+        }
+
+        // Tick world shortcut animations, flashbang lighting decay & ambient ash particles
+        self.world.tick_animations(dt, &self.unlocked_shortcuts);
+        for fb in &mut self.flashbangs {
+            fb.elapsed_sec += dt;
+        }
+        self.flashbangs.retain(|fb| fb.elapsed_sec < fb.duration_sec);
+        self.particles.update(dt);
+        self.particles
+            .spawn_ambient_ash(self.player.pos, self.player.zone.is_outdoor());
+        for tomb in &self.world.tombs {
+            if tomb.zone == self.player.zone {
+                self.particles
+                    .spawn_ember(tomb.pos + Vec3::new(0.0, 0.8, 0.0), Rgb::BLOOD);
+            }
+        }
+
+        match self.app_state {
+            AppState::Title => {
+                self.camera.update_title_orbit(self.time);
+                self.handle_title_input(input);
+            }
+            AppState::SpikeTombAnim => {
+                self.step_spike_tomb_ritual(dt);
+            }
+            AppState::SpikeTombMenu => {
+                if let Some(tidx) = self.at_tomb_index {
+                    let tomb = &self.world.tombs[tidx];
+                    self.camera
+                        .update_tomb_ritual(tomb.pos, tomb.yaw, 1.0, self.time);
+                }
+                self.handle_tomb_menu_input(input);
+            }
+            AppState::Inventory => {
+                self.handle_inventory_input(input);
+            }
+            AppState::Dead => {
+                if input.confirm || input.interact {
+                    self.respawn_at_last_tomb();
+                }
+            }
+            AppState::Victory => {
+                if input.confirm || input.interact || input.cancel || input.menu_toggle {
+                    self.app_state = AppState::Playing;
+                    self.push_event("Continued exploring with Greatsword of the Pale Flame");
+                }
+            }
+            AppState::Playing => {
+                self.step_playing(dt, input, input_mgr.as_deref_mut());
+            }
+        }
+
+        // Flush haptic rumbles if InputManager is attached (interactive mode)
+        if let Some(mgr) = input_mgr {
+            for r in self.pending_rumbles.drain(..) {
+                mgr.trigger_rumble(r);
+            }
+        } else {
+            self.pending_rumbles.clear();
+        }
+    }
+
+    fn handle_title_input(&mut self, input: &FrameInput) {
+        let max_items = 5usize; // New Game, Continue, RT Mode, RT Quality, Quit
+        if input.nav_up {
+            self.title_cursor = (self.title_cursor + max_items - 1) % max_items;
+        }
+        if input.nav_down {
+            self.title_cursor = (self.title_cursor + 1) % max_items;
+        }
+        if input.nav_left || input.nav_right {
+            if self.title_cursor == 2 {
+                self.cycle_rt_mode(if input.nav_right { 1 } else { -1 });
+            } else if self.title_cursor == 3 {
+                self.cycle_rt_quality(if input.nav_right { 1 } else { -1 });
+            }
+        }
+        if input.confirm {
+            match self.title_cursor {
+                0 => self.start_new_game(),
+                1 => {
+                    if self.has_existing_save {
+                        self.continue_game();
+                    } else {
+                        self.start_new_game();
+                    }
+                }
+                2 => self.cycle_rt_mode(1),
+                3 => self.cycle_rt_quality(1),
+                4 => self.quit_requested = true,
+                _ => {}
+            }
+        }
+    }
+
+    pub fn cycle_rt_mode(&mut self, dir: i32) {
+        let modes = [RtMode::Off, RtMode::Hybrid, RtMode::Full];
+        let idx = modes.iter().position(|&m| m == self.rt_config.mode).unwrap_or(1);
+        let next = (idx as i32 + dir).rem_euclid(3) as usize;
+        self.rt_config.mode = modes[next];
+        self.save_data.rt_mode = self.rt_config.mode;
+    }
+
+    pub fn cycle_rt_quality(&mut self, dir: i32) {
+        let quals = [RtQuality::Low, RtQuality::Medium, RtQuality::High];
+        let idx = quals
+            .iter()
+            .position(|&q| q == self.rt_config.quality)
+            .unwrap_or(1);
+        let next = (idx as i32 + dir).rem_euclid(3) as usize;
+        self.rt_config.quality = quals[next];
+        self.save_data.rt_quality = self.rt_config.quality;
+    }
+
+    pub fn begin_spike_tomb_ritual(&mut self, tomb_idx: usize) {
+        let idx = tomb_idx.min(1);
+        self.at_tomb_index = Some(idx);
+        self.discovered_tombs[idx] = true;
+        self.last_tomb = idx;
+        self.tomb_anim_elapsed = 0.0;
+        self.tomb_lid_slammed = false;
+        self.tomb_menu_cursor = 0;
+        self.tomb_sub_cursor = 0;
+        self.world.tomb_lid_close[idx] = 0.0;
+        self.player.pos = self.world.tombs[idx].pos;
+        self.player.zone = self.world.tombs[idx].zone;
+        self.player.action = PlayerAction::Idle;
+        self.locked_target_idx = None;
+        self.app_state = AppState::SpikeTombAnim;
+        self.last_interaction_message = format!("Entered {}", self.world.tombs[idx].name);
+    }
+
+    fn step_spike_tomb_ritual(&mut self, dt: f32) {
+        let Some(tidx) = self.at_tomb_index else {
+            self.app_state = AppState::Playing;
+            return;
+        };
+        self.tomb_anim_elapsed += dt;
+        let t = self.tomb_anim_elapsed;
+
+        // 0.0..0.32s lid begins creaking; 0.32..0.52s spiked lid slams violently shut!
+        let close_t = if t < 0.32 {
+            (t / 0.32) * 0.22
+        } else {
+            let slam = ((t - 0.32) / 0.20).clamp(0.0, 1.0);
+            0.22 + slam * slam * 0.78
+        };
+        self.world.tomb_lid_close[tidx] = close_t;
+
+        if close_t >= 0.99 && !self.tomb_lid_slammed {
+            self.complete_spike_tomb_slam(tidx);
+        }
+
+        let tomb = &self.world.tombs[tidx];
+        self.camera
+            .update_tomb_ritual(tomb.pos, tomb.yaw, (t / 1.05).clamp(0.0, 1.0), self.time);
+
+        if t >= 1.05 {
+            self.app_state = AppState::SpikeTombMenu;
+        }
+    }
+
+    pub fn complete_spike_tomb_slam(&mut self, tidx: usize) {
+        if self.tomb_lid_slammed {
+            return;
+        }
+        self.tomb_lid_slammed = true;
+        self.world.tomb_lid_close[tidx] = 1.0;
+        let tomb_pos = self.world.tombs[tidx].pos;
+
+        // Visceral crimson impact: spikes seal the tomb, restoring life & refilling flasks
+        self.screen_flash_tint = Rgb::BLOOD;
+        self.screen_flash_strength = 0.80;
+        self.camera.add_shake(0.45, 0.42);
+        self.pending_rumbles.push(RumbleKind::SpikeTombSlam);
+        self.particles
+            .spawn_blood_burst(tomb_pos + Vec3::new(0.0, 0.85, 0.0), tomb_pos.y, 34, true);
+
+        self.player.rest_at_tomb();
+        self.particles.clear_decals();
+        for e in &mut self.enemies {
+            e.respawn_standard();
+        }
+        self.auto_save();
+        self.push_event(format!("Iron Spike Tomb #{} ritual completed", tidx + 1));
+    }
+
+    fn handle_tomb_menu_input(&mut self, input: &FrameInput) {
+        if input.nav_up {
+            self.tomb_menu_cursor = (self.tomb_menu_cursor + 3) % 4;
+            self.tomb_sub_cursor = 0;
+        }
+        if input.nav_down {
+            self.tomb_menu_cursor = (self.tomb_menu_cursor + 1) % 4;
+            self.tomb_sub_cursor = 0;
+        }
+
+        match self.tomb_menu_cursor {
+            0 => {
+                // Ascend stats: VIT, END, STR, DEX, ARC
+                if input.nav_left {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 4) % 5;
+                }
+                if input.nav_right {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % 5;
+                }
+                if input.confirm {
+                    let stat = ["VIT", "END", "STR", "DEX", "ARC"][self.tomb_sub_cursor % 5];
+                    match self.player.ascend_stat(stat) {
+                        Ok(msg) => {
+                            self.last_interaction_message = msg.clone();
+                            self.push_event(msg);
+                            self.auto_save();
+                        }
+                        Err(e) => self.last_interaction_message = e.to_string(),
+                    }
+                }
+            }
+            1 => {
+                // Temper Armament (+0..+5)
+                let count = self.player.unlocked_weapons.len().max(1);
+                if input.nav_left {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + count - 1) % count;
+                }
+                if input.nav_right {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % count;
+                }
+                if input.confirm {
+                    let wid = self.player.unlocked_weapons[self.tomb_sub_cursor % count];
+                    match self.player.temper_weapon(wid) {
+                        Ok(lvl) => {
+                            let msg = format!("Tempered {} to +{}", wid.stats().name, lvl);
+                            self.last_interaction_message = msg.clone();
+                            self.push_event(msg);
+                            self.auto_save();
+                        }
+                        Err(err) => {
+                            self.last_interaction_message = match err {
+                                crate::game::weapons::TemperError::MaxLevelReached => {
+                                    "Armament already at maximum +5 temper".to_string()
+                                }
+                                crate::game::weapons::TemperError::InsufficientShards => {
+                                    "Insufficient Black Iron Shards".to_string()
+                                }
+                                crate::game::weapons::TemperError::InsufficientAsh => {
+                                    "Insufficient Ash to Temper".to_string()
+                                }
+                            };
+                        }
+                    }
+                }
+            }
+            2 => {
+                // Tomb Warp (strictly between the 2 discovered Spike Tombs)
+                if input.nav_left || input.nav_right {
+                    self.tomb_sub_cursor = 1 - (self.tomb_sub_cursor % 2);
+                }
+                if input.confirm {
+                    self.try_tomb_warp(self.tomb_sub_cursor % 2);
+                }
+            }
+            3 => {
+                // Emerge from Spike Tomb
+                if input.confirm {
+                    self.emerge_from_tomb();
+                }
+            }
+            _ => {}
+        }
+
+        if input.cancel {
+            self.emerge_from_tomb();
+        }
+    }
+
+    pub fn try_tomb_warp(&mut self, target_tomb: usize) -> TombWarpResult {
+        if self.app_state != AppState::SpikeTombMenu || self.at_tomb_index.is_none() {
+            self.tomb_warp_result = TombWarpResult::RejectedNotAtTomb;
+            self.last_interaction_message = "Must be inside an Iron Spike Tomb to warp".to_string();
+            return self.tomb_warp_result;
+        }
+        if target_tomb >= 2 {
+            self.tomb_warp_result = TombWarpResult::RejectedUndiscovered;
+            self.last_interaction_message = "Invalid Iron Spike Tomb destination".to_string();
+            return self.tomb_warp_result;
+        }
+        if Some(target_tomb) == self.at_tomb_index {
+            self.tomb_warp_result = TombWarpResult::RejectedSameTomb;
+            self.last_interaction_message = "Already at selected Iron Spike Tomb".to_string();
+            return self.tomb_warp_result;
+        }
+        if !self.discovered_tombs[target_tomb] {
+            self.tomb_warp_result = TombWarpResult::RejectedUndiscovered;
+            self.last_interaction_message = "Target Iron Spike Tomb not discovered".to_string();
+            return self.tomb_warp_result;
+        }
+
+        if let Some(old) = self.at_tomb_index {
+            self.world.tomb_lid_close[old] = 0.0;
+        }
+        self.at_tomb_index = Some(target_tomb);
+        self.last_tomb = target_tomb;
+        self.world.tomb_lid_close[target_tomb] = 1.0;
+        let dest = &self.world.tombs[target_tomb];
+        self.player.pos = dest.pos;
+        self.player.zone = dest.zone;
+        self.tomb_warp_result = TombWarpResult::Warped;
+        self.last_interaction_message = format!("Warped to {}", dest.zone.code_name());
+        self.push_event(format!("Tomb Warp -> {}", dest.zone.code_name()));
+        self.auto_save();
+        self.tomb_warp_result
+    }
+
+    pub fn emerge_from_tomb(&mut self) {
+        let tidx = self.at_tomb_index.unwrap_or(self.last_tomb).min(1);
+        self.world.tomb_lid_close[tidx] = 0.0;
+        let tomb = &self.world.tombs[tidx];
+        self.player.pos = tomb.stand_pos;
+        self.player.zone = tomb.zone;
+        self.at_tomb_index = None;
+        self.app_state = AppState::Playing;
+        self.auto_save();
+    }
+
+    fn handle_inventory_input(&mut self, input: &FrameInput) {
+        let weapon_count = self.player.unlocked_weapons.len();
+        let armor_count = self.player.unlocked_armors.len();
+        let rt_start = weapon_count + armor_count;
+        let total_rows = rt_start + 2; // Weapons + Armors + RT Mode + RT Quality
+        if self.inv_cursor >= total_rows {
+            self.inv_cursor = 0;
+        }
+        if input.nav_up {
+            self.inv_cursor = (self.inv_cursor + total_rows - 1) % total_rows;
+        }
+        if input.nav_down {
+            self.inv_cursor = (self.inv_cursor + 1) % total_rows;
+        }
+        if self.inv_cursor < weapon_count {
+            let wid = self.player.unlocked_weapons[self.inv_cursor];
+            if input.confirm {
+                self.player.primary_weapon = wid;
+                self.player.active_slot = 0;
+                self.last_interaction_message = format!("Equipped {} (Primary)", wid.stats().name);
+            } else if input.nav_right {
+                self.player.secondary_weapon = Some(wid);
+                self.last_interaction_message = format!("Equipped {} (Secondary)", wid.stats().name);
+            }
+        } else if self.inv_cursor < rt_start {
+            let aid = self.player.unlocked_armors[self.inv_cursor - weapon_count];
+            if input.confirm || input.nav_right {
+                self.player.equip_armor(aid);
+                self.last_interaction_message = format!(
+                    "Equipped {} [{} ROLL]",
+                    aid.stats().name,
+                    self.player.roll_tier().label()
+                );
+            }
+        } else if self.inv_cursor == rt_start {
+            if input.confirm || input.nav_right {
+                self.cycle_rt_mode(1);
+            } else if input.nav_left {
+                self.cycle_rt_mode(-1);
+            }
+        } else if self.inv_cursor == rt_start + 1 {
+            if input.confirm || input.nav_right {
+                self.cycle_rt_quality(1);
+            } else if input.nav_left {
+                self.cycle_rt_quality(-1);
+            }
+        }
+        if input.cancel || input.menu_toggle {
+            self.app_state = AppState::Playing;
+            self.auto_save();
+        }
+    }
+
+    pub fn respawn_at_last_tomb(&mut self) {
+        let tidx = self.last_tomb.min(1);
+        let tomb = &self.world.tombs[tidx];
+        self.player.pos = tomb.stand_pos;
+        self.player.zone = tomb.zone;
+        self.player.rest_at_tomb();
+        self.active_boss_idx = None;
+        self.locked_target_idx = None;
+        self.projectiles.clear();
+        self.fire_patches.clear();
+        for e in &mut self.enemies {
+            e.respawn_standard();
+            e.reset_boss_after_player_death();
+        }
+        self.app_state = AppState::Playing;
+        self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.0));
+        self.auto_save();
+    }
+
+    fn step_playing(
+        &mut self,
+        dt: f32,
+        input: &FrameInput,
+        mut input_mgr: Option<&mut InputManager>,
+    ) {
+        let dt_ms = (dt * 1000.0).round().max(1.0) as u32;
+        let mut outcomes = CombatOutcomes::default();
+
+        // Menu / quick-slot toggles
+        if input.menu_toggle {
+            self.app_state = AppState::Inventory;
+            return;
+        }
+        if input.toggle_camera {
+            self.camera.mode = self.camera.mode.toggle();
+        }
+        if input.swap_primary {
+            self.player.swap_weapon_slot(None);
+        } else if input.swap_secondary {
+            self.player.swap_weapon_slot(None);
+        }
+        if input.cycle_item {
+            self.player.item_belt.next_slot();
+        }
+        if input.lock_on {
+            self.toggle_lock_on();
+        } else if input.switch_target_dir != 0 && self.locked_target_idx.is_some() {
+            self.switch_lock_on_target(input.switch_target_dir);
+        }
+
+        // Validate locked target
+        if let Some(ti) = self.locked_target_idx {
+            let valid = ti < self.enemies.len()
+                && self.enemies[ti].alive
+                && self.enemies[ti].targetable
+                && self.enemies[ti].pos.distance(self.player.pos) <= 28.0;
+            if !valid {
+                self.locked_target_idx = None;
+            }
+        }
+
+        // Timers
+        if self.player.iframe_timer > 0.0 {
+            self.player.iframe_timer = (self.player.iframe_timer - dt).max(0.0);
+        }
+        if self.player.hit_flash_timer > 0.0 {
+            self.player.hit_flash_timer = (self.player.hit_flash_timer - dt).max(0.0);
+        }
+        if self.player.combo_reset_timer > 0.0 {
+            self.player.combo_reset_timer = (self.player.combo_reset_timer - dt).max(0.0);
+            if self.player.combo_reset_timer <= 0.0 {
+                self.player.combo_step = 0;
+            }
+        }
+        ResinBuff::tick_slot(&mut self.player.active_resin, dt);
+        if self.player.bleed_buildup > 0.0 {
+            self.player.bleed_buildup = (self.player.bleed_buildup - dt * 5.0).max(0.0);
+        }
+
+        // Tick active Fire Patches (Flashbangs already ticked globally in step_simulation)
+        for fp in &mut self.fire_patches {
+            fp.remaining_sec -= dt;
+            fp.tick_acc += dt;
+            if fp.tick_acc >= 0.45 {
+                fp.tick_acc -= 0.45;
+                self.particles.spawn_ember(fp.pos, fp.color);
+                if fp.from_player {
+                    for e in &mut self.enemies {
+                        if e.alive && e.zone == fp.zone && e.pos.distance(fp.pos) <= fp.radius {
+                            crate::game::combat::apply_damage_to_enemy(
+                                e,
+                                &mut self.player,
+                                12.0,
+                                6.0,
+                                DamageType::Arcane,
+                                ElementKind::Fire,
+                                None,
+                                false,
+                                false,
+                                1.0,
+                                &mut self.defeated_bosses,
+                                &mut self.particles,
+                                &mut outcomes,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        self.fire_patches.retain(|fp| fp.remaining_sec > 0.0);
+
+        // Compute world movement vector relative to camera
+        let cam_fwd = self.camera.forward_xz();
+        let cam_right = self.camera.right_xz();
+        let raw_move = cam_fwd * input.move_vec.y + cam_right * input.move_vec.x;
+        let move_mag = input.move_vec.length().min(1.0);
+        let move_dir = if raw_move.length_squared() > 1e-4 {
+            raw_move.normalize()
+        } else {
+            Vec3::ZERO
+        };
+
+        // Advance active player action state machine
+        let mut released_attack: Option<AttackKind> = None;
+        let mut triggered_item: Option<ItemId> = None;
+        let mut lunge_delta = Vec3::ZERO;
+        let player_fwd = self.player.forward();
+        let cur_roll_tier = self.player.roll_tier();
+        let active_w_stats = self.player.active_weapon().stats();
+        let mut fat_roll_landed = false;
+
+        match &mut self.player.action {
+            PlayerAction::Idle => {}
+            PlayerAction::Rolling {
+                elapsed,
+                duration_ms,
+            } => {
+                *elapsed += dt_ms;
+                let progress = (*elapsed as f32 / (*duration_ms).max(1) as f32).clamp(0.0, 1.0);
+                let speed = 10.5 * cur_roll_tier.speed_multiplier() * (1.0 - progress * 0.35);
+                lunge_delta = self.player.roll_dir * speed * dt;
+                if *elapsed >= *duration_ms {
+                    self.player.action = PlayerAction::Idle;
+                    if cur_roll_tier == RollTier::Fat {
+                        fat_roll_landed = true;
+                    }
+                }
+            }
+            PlayerAction::Attacking {
+                kind,
+                elapsed_ms,
+                windup_ms,
+                active_ms,
+                recovery_ms,
+                hit_emitted,
+            } => {
+                *elapsed_ms += dt_ms;
+                if !*hit_emitted && *elapsed_ms >= *windup_ms {
+                    *hit_emitted = true;
+                    released_attack = Some(*kind);
+                }
+                if *elapsed_ms >= *windup_ms && *elapsed_ms <= *windup_ms + *active_ms {
+                    let lunge = if active_w_stats.is_ranged {
+                        0.0
+                    } else if matches!(kind, AttackKind::WeaponArt(_)) {
+                        7.0
+                    } else if matches!(kind, AttackKind::Heavy) {
+                        3.6 - ((active_w_stats.weight - 4.0) / 18.0).clamp(0.0, 1.0) * 1.1
+                    } else {
+                        2.9 - ((active_w_stats.weight - 4.0) / 18.0).clamp(0.0, 1.0) * 0.9
+                    };
+                    lunge_delta = player_fwd * lunge * dt;
+                }
+                if *elapsed_ms >= *windup_ms + *active_ms + *recovery_ms {
+                    self.player.action = PlayerAction::Idle;
+                }
+            }
+            PlayerAction::Parrying {
+                elapsed_ms,
+                window_ms,
+                recovery_ms,
+            } => {
+                *elapsed_ms += dt_ms;
+                if *elapsed_ms >= *window_ms + *recovery_ms {
+                    self.player.action = PlayerAction::Idle;
+                }
+            }
+            PlayerAction::UsingItem {
+                item,
+                elapsed_ms,
+                trigger_ms,
+                total_ms,
+                triggered,
+            } => {
+                *elapsed_ms += dt_ms;
+                if !*triggered && *elapsed_ms >= *trigger_ms {
+                    *triggered = true;
+                    triggered_item = Some(*item);
+                }
+                if *elapsed_ms >= *total_ms {
+                    self.player.action = PlayerAction::Idle;
+                }
+            }
+            PlayerAction::Staggered { remaining_ms } => {
+                *remaining_ms = remaining_ms.saturating_sub(dt_ms);
+                if *remaining_ms == 0 {
+                    self.player.action = PlayerAction::Idle;
+                }
+            }
+        }
+
+        // Fat roll heavy landing thump
+        if fat_roll_landed {
+            self.particles
+                .spawn_shockwave_ring(self.player.pos, 1.4, Rgb::STONE, 10);
+            outcomes.shake_intensity = outcomes.shake_intensity.max(0.11);
+            outcomes.shake_duration = outcomes.shake_duration.max(0.14);
+        }
+
+        // Fire melee / weapon art release
+        if let Some(kind) = released_attack {
+            resolve_player_attack_release(
+                &mut self.player,
+                kind,
+                &mut self.enemies,
+                &mut self.projectiles,
+                &mut self.flashbangs,
+                &mut self.fire_patches,
+                &mut self.particles,
+                &mut self.defeated_bosses,
+                self.locked_target_idx,
+                false,
+                &mut outcomes,
+            );
+        }
+
+        // Fire item activation
+        if let Some(item) = triggered_item {
+            self.activate_item_effect(item, &mut outcomes);
+        }
+
+        // Consume Souls-like input actions (or buffered actions when Idle)
+        if self.player.can_act() {
+            let want_interact = input.interact
+                || input_mgr
+                    .as_deref_mut()
+                    .map_or(false, |m| m.consume_buffered(BufferedAction::Interact));
+            let want_dodge = input.dodge_pressed
+                || input_mgr
+                    .as_deref_mut()
+                    .map_or(false, |m| m.consume_buffered(BufferedAction::Dodge));
+            let want_parry = input.parry_or_art
+                || input_mgr
+                    .as_deref_mut()
+                    .map_or(false, |m| m.consume_buffered(BufferedAction::ParryOrArt));
+            let want_heavy = input.heavy_attack
+                || input_mgr
+                    .as_deref_mut()
+                    .map_or(false, |m| m.consume_buffered(BufferedAction::HeavyAttack));
+            let want_light = input.light_attack
+                || input_mgr
+                    .as_deref_mut()
+                    .map_or(false, |m| m.consume_buffered(BufferedAction::LightAttack));
+            let want_item = input.use_item
+                || input_mgr
+                    .as_deref_mut()
+                    .map_or(false, |m| m.consume_buffered(BufferedAction::UseItem));
+
+            if want_interact {
+                self.try_interact(&mut outcomes);
+            } else if want_dodge {
+                if self.player.try_start_dodge(move_dir) {
+                    self.push_event("Player performed dodge roll");
+                }
+            } else if want_parry {
+                if let Err(msg) = self.player.try_start_parry_or_art() {
+                    if msg != "Busy" {
+                        self.last_interaction_message = msg.to_string();
+                    }
+                } else {
+                    self.orient_player_toward_lock_target();
+                }
+            } else if want_heavy {
+                if let Err(msg) = self.player.try_start_attack(true) {
+                    if msg != "Busy" {
+                        self.last_interaction_message = msg.to_string();
+                    }
+                } else {
+                    self.orient_player_toward_lock_target();
+                }
+            } else if want_light {
+                if let Err(msg) = self.player.try_start_attack(false) {
+                    if msg != "Busy" {
+                        self.last_interaction_message = msg.to_string();
+                    }
+                } else {
+                    self.orient_player_toward_lock_target();
+                }
+            } else if want_item {
+                if let Err(msg) = self.player.try_start_use_item() {
+                    if msg != "Busy" {
+                        self.last_interaction_message = msg.to_string();
+                    }
+                }
+            }
+        }
+
+        // Guarding & free movement when Idle (or slow walk while drinking)
+        let mut walk_delta = Vec3::ZERO;
+        if self.player.can_act() {
+            self.player.is_guarding = input.guard_held;
+            let sprinting =
+                input.sprint_held && move_mag > 0.25 && !self.player.is_guarding && self.player.stamina > 1.0;
+            self.player.is_sprinting = sprinting;
+            self.player.is_moving = move_mag > 0.08;
+
+            if self.player.is_moving {
+                let speed = if sprinting {
+                    self.player.stamina = (self.player.stamina - 18.0 * dt).max(0.0);
+                    self.player.stamina_regen_delay = 0.35;
+                    7.4
+                } else if self.player.is_guarding {
+                    2.6
+                } else {
+                    4.8 * move_mag
+                };
+                walk_delta = move_dir * speed * dt;
+                self.player.walk_phase += dt * speed * 2.1;
+
+                if self.locked_target_idx.is_none() {
+                    let target_yaw = move_dir.x.atan2(move_dir.z);
+                    let diff = wrap_angle(target_yaw - self.player.yaw);
+                    self.player.yaw = wrap_angle(self.player.yaw + diff * (dt * 14.0).min(1.0));
+                }
+            }
+        } else {
+            self.player.is_sprinting = false;
+            self.player.is_moving = false;
+            if matches!(self.player.action, PlayerAction::UsingItem { .. }) && move_mag > 0.1 {
+                walk_delta = move_dir * 1.4 * dt;
+            }
+        }
+
+        if let Some(ti) = self.locked_target_idx {
+            let to_t = self.enemies[ti].pos - self.player.pos;
+            if to_t.length_squared() > 0.01 {
+                self.player.yaw = to_t.x.atan2(to_t.z);
+            }
+        }
+
+        // Apply movement with smooth wall sliding & seamless zone tracking
+        let total_delta = walk_delta + lunge_delta;
+        if total_delta.length_squared() > 1e-8 {
+            let old_zone = self.player.zone;
+            let (new_pos, new_zone, _) = self.world.move_actor(
+                self.player.pos,
+                total_delta,
+                0.48,
+                &self.unlocked_shortcuts,
+                &self.defeated_bosses,
+            );
+            self.player.pos = new_pos;
+            self.player.zone = new_zone;
+            if new_zone != old_zone {
+                self.on_zone_entered(new_zone);
+            }
+        }
+
+        // Stamina & poise regeneration
+        if self.player.stamina_regen_delay > 0.0 {
+            self.player.stamina_regen_delay = (self.player.stamina_regen_delay - dt).max(0.0);
+        } else if !self.player.is_sprinting && self.player.can_act() {
+            let rate = if self.player.is_guarding { 12.0 } else { 36.0 };
+            self.player.stamina = (self.player.stamina + rate * dt).min(self.player.max_stamina);
+        }
+        if self.player.hit_flash_timer <= 0.0 && self.player.can_act() {
+            self.player.poise = (self.player.poise + 18.0 * dt).min(self.player.max_poise);
+        }
+
+        // Update enemies & AI FSM
+        self.step_enemies(dt, dt_ms, &mut outcomes);
+
+        // Update flying 3D projectiles
+        tick_projectiles(
+            dt,
+            &mut self.projectiles,
+            &mut self.flashbangs,
+            &mut self.fire_patches,
+            &mut self.player,
+            &mut self.enemies,
+            &self.world,
+            &self.unlocked_shortcuts,
+            &mut self.defeated_bosses,
+            &mut self.particles,
+            &mut outcomes,
+        );
+
+        // Apply combat outcomes (hitstop, shake, flash, rumble, boss drop banner, death)
+        self.apply_outcomes(outcomes);
+
+        // Update nearest interactable prompt
+        let bs_pos = self.player.bloodstain.map(|b| b.pos);
+        self.nearest_prompt = self.world.find_nearest_interactable(
+            self.player.pos,
+            &self.unlocked_shortcuts,
+            &self.defeated_bosses,
+            &self.collected_pickups,
+            bs_pos,
+        );
+
+        // Update 3D orbital camera with spring-arm collision
+        let lock_pos = self.locked_target_idx.map(|i| self.enemies[i].pos);
+        self.camera.update(
+            dt,
+            input.camera_vec,
+            self.player.pos,
+            lock_pos,
+            &self.world,
+            &self.unlocked_shortcuts,
+            self.time,
+        );
+    }
+
+    pub fn on_zone_entered(&mut self, zone: ZoneId) {
+        self.zone_banner = Some((zone.display_name().to_string(), 3.0));
+        self.active_boss_idx = match zone {
+            ZoneId::CryptSanctum if !self.defeated_bosses[0] => Some(0),
+            ZoneId::OssuarySpan if !self.defeated_bosses[1] => Some(1),
+            ZoneId::AltarOfAsh if !self.defeated_bosses[2] => Some(2),
+            _ => None,
+        };
+    }
+
+    fn orient_player_toward_lock_target(&mut self) {
+        if let Some(ti) = self.locked_target_idx {
+            let to_t = self.enemies[ti].pos - self.player.pos;
+            if to_t.length_squared() > 0.01 {
+                self.player.yaw = to_t.x.atan2(to_t.z);
+            }
+        }
+    }
+
+    pub fn activate_item_effect(&mut self, item: ItemId, out: &mut CombatOutcomes) {
+        if !self.player.item_belt.consume_item(item) {
+            return;
+        }
+        let throw_dir = if let Some(ti) = self.locked_target_idx {
+            ((self.enemies[ti].pos + Vec3::new(0.0, 1.0, 0.0))
+                - (self.player.pos + Vec3::new(0.0, 1.35, 0.0)))
+            .normalize_or_zero()
+        } else {
+            (self.player.forward() + Vec3::new(0.0, 0.16, 0.0)).normalize_or_zero()
+        };
+
+        match item {
+            ItemId::AshenVial => {
+                let heal = ASHEN_VIAL_HEAL_AMOUNT.max(self.player.max_hp * ASHEN_VIAL_HEAL_RATIO);
+                self.player.hp = (self.player.hp + heal).min(self.player.max_hp);
+                self.particles
+                    .spawn_sparks(self.player.pos + Vec3::Y, Rgb::BLOOD, 18);
+                out.events.push("Used Ashen Vial".to_string());
+            }
+            ItemId::LumenFlashbang => {
+                // Launch 3D flashbang projectile (detonates promptly in room!)
+                self.projectiles.push(Projectile3D {
+                    kind: ProjectileKind::Flashbang,
+                    pos: self.player.pos + Vec3::new(0.0, 1.35, 0.0) + throw_dir * 0.6,
+                    vel: throw_dir * FLASHBANG_THROW_SPEED,
+                    gravity: -11.0,
+                    damage: 0.0,
+                    poise_damage: 45.0,
+                    damage_type: DamageType::Arcane,
+                    element: ElementKind::Light,
+                    color: Rgb::FLASH_WHITE,
+                    life: 0.35,
+                    from_player: true,
+                    zone: self.player.zone,
+                });
+            }
+            ItemId::PitchFirebomb => {
+                self.projectiles.push(Projectile3D {
+                    kind: ProjectileKind::Firebomb,
+                    pos: self.player.pos + Vec3::new(0.0, 1.35, 0.0) + throw_dir * 0.6,
+                    vel: throw_dir * PITCH_FIREBOMB_THROW_SPEED,
+                    gravity: -11.5,
+                    damage: 85.0,
+                    poise_damage: 32.0,
+                    damage_type: DamageType::Arcane,
+                    element: ElementKind::Fire,
+                    color: Rgb::EMBER,
+                    life: 0.45,
+                    from_player: true,
+                    zone: self.player.zone,
+                });
+            }
+            ItemId::ThrowingDagger => {
+                self.projectiles.push(Projectile3D {
+                    kind: ProjectileKind::ThrowingDagger,
+                    pos: self.player.pos + Vec3::new(0.0, 1.30, 0.0) + throw_dir * 0.5,
+                    vel: throw_dir * THROWING_DAGGER_SPEED,
+                    gravity: -1.8,
+                    damage: THROWING_DAGGER_DAMAGE,
+                    poise_damage: THROWING_DAGGER_POISE_DAMAGE,
+                    damage_type: DamageType::Thrust,
+                    element: ElementKind::Physical,
+                    color: Rgb::IRON,
+                    life: 1.5,
+                    from_player: true,
+                    zone: self.player.zone,
+                });
+                out.events.push("Threw Throwing Dagger".to_string());
+            }
+            ItemId::BloodResin | ItemId::CinderResin | ItemId::RimeResin => {
+                ResinBuff::apply_to_slot(&mut self.player.active_resin, item);
+                self.particles
+                    .spawn_sparks(self.player.pos + Vec3::Y, item.spec().tint, 16);
+                out.events.push(format!("Applied {}", item.name()));
+            }
+            ItemId::CinderShard => {
+                self.player.ash = self.player.ash.saturating_add(CINDER_SHARD_ASH_VALUE);
+                self.particles
+                    .spawn_sparks(self.player.pos + Vec3::Y, Rgb::GOLD, 16);
+                out.events
+                    .push(format!("Consumed Cinder Shard (+{} Ash)", CINDER_SHARD_ASH_VALUE));
+            }
+        }
+    }
+
+    pub fn try_interact_now(&mut self) {
+        let bs_pos = self.player.bloodstain.map(|b| b.pos);
+        self.nearest_prompt = self.world.find_nearest_interactable(
+            self.player.pos,
+            &self.unlocked_shortcuts,
+            &self.defeated_bosses,
+            &self.collected_pickups,
+            bs_pos,
+        );
+        let mut out = CombatOutcomes::default();
+        self.try_interact(&mut out);
+        self.apply_outcomes(out);
+    }
+
+    fn try_interact(&mut self, out: &mut CombatOutcomes) {
+        let Some(prompt) = self.nearest_prompt.clone() else {
+            self.last_interaction_message = "Nothing to interact with".to_string();
+            return;
+        };
+
+        match prompt.kind {
+            InteractableKind::SpikeTomb(tidx) => {
+                self.begin_spike_tomb_ritual(tidx);
+            }
+            InteractableKind::Bloodstain => {
+                if let Some(bs) = self.player.bloodstain.take() {
+                    self.player.ash = self.player.ash.saturating_add(bs.ash_amount);
+                    self.last_interaction_message = format!("Recovered {} Ash", bs.ash_amount);
+                    self.particles
+                        .spawn_sparks(bs.pos + Vec3::Y, Rgb::GOLD, 24);
+                    out.events.push("Bloodstain recovered".to_string());
+                    self.auto_save();
+                }
+            }
+            InteractableKind::ShortcutLockedSide(sc_idx) => {
+                if !self.unlocked_shortcuts[sc_idx] {
+                    self.last_interaction_message = "Does not open from this side".to_string();
+                } else if sc_idx == 0 {
+                    self.player.zone = ZoneId::WeepingCatacombs;
+                    self.player.pos = ZoneId::WeepingCatacombs.spawn_pos();
+                    self.on_zone_entered(ZoneId::WeepingCatacombs);
+                } else if sc_idx == 3 {
+                    self.player.zone = ZoneId::SepulcherNave;
+                    self.player.pos = ZoneId::SepulcherNave.spawn_pos();
+                    self.on_zone_entered(ZoneId::SepulcherNave);
+                }
+            }
+            InteractableKind::ShortcutUnlock(sc_idx) => {
+                if !self.unlocked_shortcuts[sc_idx] {
+                    self.unlocked_shortcuts[sc_idx] = true;
+                    let msg = self.world.shortcuts[sc_idx].unlock_message;
+                    self.last_interaction_message = msg.to_string();
+                    self.camera.add_shake(0.22, 0.30);
+                    out.add_rumble(RumbleKind::HeavyHit);
+                    out.events.push(format!(
+                        "Unlocked Shortcut {}: {}",
+                        sc_idx + 1,
+                        self.world.shortcuts[sc_idx].name
+                    ));
+                    self.auto_save();
+                }
+            }
+            InteractableKind::FogGate(boss_idx) => {
+                let enter_pos = self.world.fog_gates[boss_idx].enter_pos;
+                let arena_zone = self.world.fog_gates[boss_idx].arena_zone;
+                let fg_name = self.world.fog_gates[boss_idx].name;
+                self.player.pos = enter_pos;
+                self.player.zone = arena_zone;
+                self.on_zone_entered(arena_zone);
+                self.last_interaction_message = format!("Traversed {}", fg_name);
+            }
+            InteractableKind::Pickup(pid) => {
+                if !self.collected_pickups.contains(&pid) {
+                    if let Some(p) = self.world.pickups.iter().find(|p| p.id == pid).cloned() {
+                        self.collected_pickups.push(pid);
+                        match p.reward {
+                            PickupReward::Weapon(wid) => {
+                                self.player.unlock_weapon(wid);
+                                self.last_interaction_message =
+                                    format!("Acquired {}", wid.stats().name);
+                                out.events.push(format!("Acquired {:?}", wid));
+                            }
+                            PickupReward::Armor(aid) => {
+                                self.player.unlock_armor(aid);
+                                self.last_interaction_message =
+                                    format!("Acquired {} Armor", aid.stats().name);
+                                out.events.push(format!("Acquired {} armor", aid.stats().name));
+                            }
+                            PickupReward::Item(iid, amt) => {
+                                self.player.item_belt.add_item(iid, amt);
+                                self.last_interaction_message =
+                                    format!("Picked up {} x{}", iid.name(), amt);
+                            }
+                            PickupReward::ShardsAndFlashbang { shards, flashbangs } => {
+                                self.player.black_iron_shards += shards;
+                                self.player
+                                    .item_belt
+                                    .add_item(ItemId::LumenFlashbang, flashbangs);
+                                self.last_interaction_message =
+                                    format!("Picked up Black Iron Shards x{}", shards);
+                                out.events.push(format!("Collected {}", p.code_name));
+                            }
+                            PickupReward::Ash(amt) => {
+                                self.player.ash += amt;
+                                self.last_interaction_message = format!("Gained {} Ash", amt);
+                            }
+                        }
+                        self.particles.spawn_sparks(p.pos + Vec3::Y, Rgb::GOLD, 16);
+                        self.auto_save();
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn toggle_lock_on(&mut self) {
+        if self.locked_target_idx.is_some() {
+            self.locked_target_idx = None;
+            return;
+        }
+        let mut best: Option<(usize, f32)> = None;
+        for (i, e) in self.enemies.iter().enumerate() {
+            if !e.alive || !e.targetable || e.zone != self.player.zone {
+                continue;
+            }
+            let d = e.pos.distance(self.player.pos);
+            if d <= 24.0 && best.map_or(true, |(_, bd)| d < bd) {
+                best = Some((i, d));
+            }
+        }
+        self.locked_target_idx = best.map(|(i, _)| i);
+    }
+
+    pub fn switch_lock_on_target(&mut self, dir: i8) {
+        let candidates: Vec<usize> = self
+            .enemies
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| {
+                e.alive
+                    && e.targetable
+                    && e.zone == self.player.zone
+                    && e.pos.distance(self.player.pos) <= 24.0
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if candidates.len() <= 1 {
+            return;
+        }
+        if let Some(cur) = self.locked_target_idx {
+            if let Some(pos) = candidates.iter().position(|&c| c == cur) {
+                let next = (pos as i32 + dir as i32).rem_euclid(candidates.len() as i32) as usize;
+                self.locked_target_idx = Some(candidates[next]);
+            }
+        }
+    }
+
+    fn step_enemies(&mut self, dt: f32, dt_ms: u32, out: &mut CombatOutcomes) {
+        let player_pos = self.player.pos;
+        let player_zone = self.player.zone;
+        let has_room_flash = self
+            .flashbangs
+            .iter()
+            .any(|fb| fb.zone == player_zone && fb.remaining_sec() > 0.0);
+
+        for i in 0..self.enemies.len() {
+            if !self.enemies[i].alive {
+                continue;
+            }
+
+            // Timers & status DoT
+            let e = &mut self.enemies[i];
+            if e.hit_flash_timer > 0.0 {
+                e.hit_flash_timer = (e.hit_flash_timer - dt).max(0.0);
+            }
+            if e.attack_cooldown > 0.0 {
+                e.attack_cooldown = (e.attack_cooldown - dt).max(0.0);
+            }
+            if e.illuminated_timer > 0.0 {
+                e.illuminated_timer = (e.illuminated_timer - dt).max(0.0);
+                if e.illuminated_timer <= 0.0 && !has_room_flash {
+                    if matches!(e.archetype, EnemyArchetype::ShadowStalker | EnemyArchetype::Syrith) {
+                        e.illuminated = false;
+                        if e.archetype == EnemyArchetype::ShadowStalker {
+                            e.targetable = false;
+                        }
+                    }
+                }
+            }
+            if e.blind_timer > 0.0 {
+                e.blind_timer = (e.blind_timer - dt).max(0.0);
+                if e.blind_timer <= 0.0 {
+                    e.blinded = false;
+                }
+            }
+            if e.burn_timer > 0.0 {
+                e.burn_timer = (e.burn_timer - dt).max(0.0);
+                e.hp = (e.hp - 6.0 * dt).max(1.0);
+            }
+            if e.frost_timer > 0.0 {
+                e.frost_timer = (e.frost_timer - dt).max(0.0);
+            }
+
+            // Close-range player belt lantern exposes Shadow Stalkers within 3.0m
+            let dist = e.pos.distance(player_pos);
+            if e.archetype == EnemyArchetype::ShadowStalker && e.zone == player_zone && dist <= 3.0 {
+                e.illuminated = true;
+                e.targetable = true;
+            }
+
+            // Only actively simulate enemies in the player's current zone (or adjacent within aggro)
+            if e.zone != player_zone && dist > 20.0 {
+                continue;
+            }
+
+            // Advance enemy FSM
+            let mut released_attack: Option<EnemyAttackKind> = None;
+            let mut desired_move = Vec3::ZERO;
+
+            match &mut e.ai_state {
+                EnemyAiState::Staggered { remaining_ms, .. } => {
+                    *remaining_ms = remaining_ms.saturating_sub(dt_ms);
+                    if *remaining_ms == 0 {
+                        e.ai_state = EnemyAiState::Idle;
+                    }
+                }
+                EnemyAiState::Recover { remaining_ms } => {
+                    *remaining_ms = remaining_ms.saturating_sub(dt_ms);
+                    if *remaining_ms == 0 {
+                        e.ai_state = EnemyAiState::Idle;
+                    }
+                }
+                EnemyAiState::Windup {
+                    kind,
+                    remaining_ms,
+                    ..
+                } => {
+                    let to_p = player_pos - e.pos;
+                    if to_p.length_squared() > 0.01 {
+                        e.yaw = to_p.x.atan2(to_p.z);
+                    }
+                    *remaining_ms = remaining_ms.saturating_sub(dt_ms);
+                    if *remaining_ms == 0 {
+                        released_attack = Some(*kind);
+                        e.ai_state = EnemyAiState::Recover { remaining_ms: 560 };
+                        e.attack_cooldown = if e.phase >= 2 { 0.85 } else { 1.35 };
+                    }
+                }
+                EnemyAiState::Idle | EnemyAiState::Chase => {
+                    if dist <= e.aggro_range && e.zone == player_zone && !e.blinded {
+                        let to_p = Vec3::new(player_pos.x - e.pos.x, 0.0, player_pos.z - e.pos.z);
+                        if to_p.length_squared() > 0.01 {
+                            e.yaw = to_p.x.atan2(to_p.z);
+                        }
+                        if dist <= e.attack_range && e.attack_cooldown <= 0.0 {
+                            let (kind, windup_ms) = e.choose_attack();
+                            e.ai_state = EnemyAiState::Windup {
+                                kind,
+                                remaining_ms: windup_ms,
+                                total_ms: windup_ms,
+                            };
+                        } else if dist > (e.attack_range * 0.78).max(1.5) {
+                            e.ai_state = EnemyAiState::Chase;
+                            let speed_mult = if e.phase >= 2 { 1.18 } else { 1.0 };
+                            let dir = to_p.normalize_or_zero();
+                            desired_move = dir * e.move_speed * speed_mult * dt;
+                            e.walk_phase += dt * e.move_speed * 2.2;
+                        }
+                    } else {
+                        e.ai_state = EnemyAiState::Idle;
+                    }
+                }
+            }
+
+            if desired_move.length_squared() > 1e-8 {
+                let (new_pos, _, _) = self.world.move_actor(
+                    e.pos,
+                    desired_move,
+                    e.collision_radius,
+                    &self.unlocked_shortcuts,
+                    &self.defeated_bosses,
+                );
+                e.pos = new_pos;
+            }
+
+            if let Some(akind) = released_attack {
+                if akind == EnemyAttackKind::Bolt {
+                    let origin = e.pos + Vec3::new(0.0, 1.25, 0.0);
+                    let dir = ((player_pos + Vec3::new(0.0, 1.0, 0.0)) - origin).normalize_or_zero();
+                    self.projectiles.push(Projectile3D {
+                        kind: ProjectileKind::EnemyCrossbowBolt,
+                        pos: origin + dir * 0.6,
+                        vel: dir * 18.0,
+                        gravity: -0.6,
+                        damage: e.base_damage,
+                        poise_damage: 18.0,
+                        damage_type: DamageType::Thrust,
+                        element: ElementKind::Physical,
+                        color: Rgb::GOLD,
+                        life: 2.0,
+                        from_player: false,
+                        zone: e.zone,
+                    });
+                } else {
+                    if akind == EnemyAttackKind::Slam {
+                        self.particles
+                            .spawn_shockwave_ring(e.pos, 4.2, Rgb::EMBER, 22);
+                        out.shake_intensity = out.shake_intensity.max(0.30);
+                        out.shake_duration = out.shake_duration.max(0.30);
+                        out.add_rumble(RumbleKind::BossShockwave);
+                    } else if akind == EnemyAttackKind::DarknessCast {
+                        self.particles
+                            .spawn_shockwave_ring(e.pos, 5.2, Rgb::PALE_FLAME, 26);
+                        self.fire_patches.push(ActiveFirePatch {
+                            pos: player_pos,
+                            zone: e.zone,
+                            radius: 2.5,
+                            remaining_sec: 4.0,
+                            tick_acc: 0.0,
+                            color: Rgb::PALE_FLAME,
+                            from_player: false,
+                        });
+                    }
+                    let reach = match akind {
+                        EnemyAttackKind::Slam => e.attack_range + 1.4,
+                        EnemyAttackKind::DarknessCast => e.attack_range + 3.5,
+                        _ => e.attack_range + 0.65,
+                    };
+                    if e.pos.distance(player_pos) <= reach && !e.blinded {
+                        resolve_enemy_hit_on_player(
+                            e,
+                            akind,
+                            &mut self.player,
+                            &mut self.particles,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    pub fn apply_outcomes(&mut self, outcomes: CombatOutcomes) {
+        if outcomes.hitstop_sec > self.hitstop_timer {
+            self.hitstop_timer = outcomes.hitstop_sec;
+        }
+        if outcomes.shake_intensity > 0.0 {
+            self.camera
+                .add_shake(outcomes.shake_intensity, outcomes.shake_duration);
+        }
+        if let Some((col, strg)) = outcomes.flash_tint {
+            if strg >= self.screen_flash_strength {
+                self.screen_flash_tint = col;
+                self.screen_flash_strength = strg;
+            }
+        }
+        if let Some(r) = outcomes.rumble {
+            self.pending_rumbles.push(r);
+        }
+        if let Some(msg) = outcomes.interaction_msg {
+            self.last_interaction_message = msg;
+        }
+        for ev in outcomes.events {
+            self.push_event(ev);
+        }
+        if let Some((boss_idx, drop_w)) = outcomes.boss_defeated {
+            self.boss_banner = Some((
+                format!("BOSS WEAPON ACQUIRED: {}", drop_w.stats().name.to_uppercase()),
+                4.5,
+            ));
+            self.active_boss_idx = None;
+            if boss_idx == 2 {
+                self.app_state = AppState::Victory;
+                self.push_event("Heir of Ash Vanquished - Victory");
+            }
+            self.auto_save();
+        }
+        // Immediately clear lock-on if the locked target died or became untargetable
+        if let Some(ti) = self.locked_target_idx {
+            if ti >= self.enemies.len() || !self.enemies[ti].alive || !self.enemies[ti].targetable {
+                self.locked_target_idx = None;
+            }
+        }
+        if outcomes.player_died && self.app_state != AppState::Dead {
+            self.app_state = AppState::Dead;
+            self.player.bloodstain = Some(BloodstainData {
+                pos: self.player.pos,
+                ash_amount: self.player.ash,
+                zone_idx: self.player.zone.index(),
+            });
+            self.player.ash = 0;
+            self.locked_target_idx = None;
+            for e in &mut self.enemies {
+                e.reset_boss_after_player_death();
+            }
+            self.push_event("You Died - Bloodstain dropped");
+            self.auto_save();
+        }
+    }
+
+    /// Prepares dynamic RT BVH, camera projection matrices, dynamic lights, and `RenderEnv`
+    /// for GPU ray tracing without performing any CPU triangle rasterization.
+    pub fn prepare_gpu_frame(&mut self, cols: usize, rows: usize) -> RenderEnv {
+        self.prepare_scene_for_render(cols, rows, false)
+    }
+
+    fn prepare_scene_for_render(&mut self, w: usize, h: usize, submit_cpu_raster: bool) -> RenderEnv {
+        self.frames_rendered += 1;
+        self.renderer.resize(w, h);
+
+        let active_mask = World3D::compute_rt_mask(&self.unlocked_shortcuts, &self.defeated_bosses);
+        self.rt_scene.set_active_mask(active_mask);
+        self.rt_scene.begin_dynamic();
+
+        self.renderer
+            .begin_frame(self.camera.pos, self.camera.target, self.camera.fov_y_rad);
+
+        // 1. Static geometry (only needed by CPU G-buffer rasterizer in Off & Hybrid CPU modes)
+        if submit_cpu_raster {
+            self.world
+                .submit_static_to_renderer(&mut self.renderer, active_mask);
+        }
+
+        // 2. Dynamic world meshes (Spike Tomb lids, shortcut iron gates, loot orbs)
+        self.world.submit_dynamic_world(
+            &mut self.renderer,
+            &mut self.rt_scene,
+            &self.collected_pickups,
+            self.camera.pos,
+            submit_cpu_raster,
+            self.time,
+        );
+
+        // 3. Player character mesh + 3D weapon slash ribbon (hidden in 1st-person or sealed tomb)
+        let hide_player = self.camera.mode == CameraMode::FirstPerson
+            || (self.app_state == AppState::SpikeTombMenu)
+            || (self.app_state == AppState::SpikeTombAnim && self.tomb_lid_slammed)
+            || self.app_state == AppState::Title;
+        let player_pose = self.player.build_pose();
+        let p_mat =
+            Mat4::from_translation(self.player.pos) * Mat4::from_rotation_y(self.player.yaw);
+        if !hide_player {
+            let p_tris = build_player_mesh(&player_pose, self.player.weapon_mesh_kind());
+            if submit_cpu_raster {
+                self.renderer
+                    .submit_triangles_transformed(&p_tris, p_mat, None, 0.0);
+            }
+            self.rt_scene.push_dynamic_triangles_masked(
+                &p_tris,
+                p_mat,
+                None,
+                0.0,
+                RT_MASK_PLAYER_BODY,
+            );
+        }
+
+        if let Some((arc_pts, width, col)) = self.player.active_slash_arc() {
+            let ribbon = build_slash_ribbon(&arc_pts, width, col);
+            if submit_cpu_raster {
+                self.renderer.submit_triangles(&ribbon);
+            }
+            self.rt_scene
+                .push_dynamic_triangles(&ribbon, Mat4::IDENTITY, None, 0.4);
+        }
+
+        // 4. Alive enemies & 3 Bosses
+        for e in &self.enemies {
+            if !e.alive {
+                continue;
+            }
+            if !self.renderer.is_sphere_visible(e.pos + Vec3::Y, 3.2) {
+                continue;
+            }
+            // Shadow Stalker is concealed in pitch darkness unless illuminated
+            if e.archetype == EnemyArchetype::ShadowStalker && !e.illuminated {
+                continue;
+            }
+            let pose = e.build_pose();
+            let tris = if let Some(bk) = e.archetype.boss_mesh_kind() {
+                build_boss_mesh(bk, &pose, e.armor_cracked)
+            } else if let Some(ek) = e.archetype.enemy_mesh_kind() {
+                build_enemy_mesh(ek, &pose)
+            } else {
+                continue;
+            };
+            let mat = Mat4::from_translation(e.pos) * Mat4::from_rotation_y(e.yaw);
+            let tint = if e.archetype == EnemyArchetype::Syrith && !e.illuminated {
+                Some(Rgb::new(34, 24, 52))
+            } else {
+                None
+            };
+            let em_boost = if e.blinded { 0.35 } else { 0.0 };
+            if submit_cpu_raster {
+                self.renderer
+                    .submit_triangles_transformed(&tris, mat, tint, em_boost);
+            }
+            self.rt_scene
+                .push_dynamic_triangles(&tris, mat, tint, em_boost);
+        }
+
+        // 5. Bloodstain 3D crimson beacon
+        if let Some(bs) = self.player.bloodstain {
+            if self.renderer.is_sphere_visible(bs.pos + Vec3::Y, 1.5) {
+                let mut marker = build_wall_block(0.28, 1.15, 0.28, Rgb::BLOOD, MAT_EMISSIVE);
+                for t in &mut marker {
+                    t.emissive = 1.25;
+                }
+                let mat = Mat4::from_translation(bs.pos) * Mat4::from_rotation_y(self.time * 1.8);
+                if submit_cpu_raster {
+                    self.renderer
+                        .submit_triangles_transformed(&marker, mat, None, 0.0);
+                }
+                self.rt_scene
+                    .push_dynamic_triangles(&marker, mat, None, 0.0);
+            }
+        }
+
+        self.rt_scene.finalize_dynamic();
+
+        // 6. Collect all dynamic 3D lights
+        self.lights_scratch.clear();
+        // Player belt lantern anchored cleanly outside the right hip and masked against
+        // self-occlusion by the player's own torso so rolling never causes a light flash.
+        let roll_drop = if player_pose.roll_t > 0.001 {
+            -0.30 * (player_pose.roll_t * std::f32::consts::PI).sin()
+        } else {
+            0.0
+        };
+        let lantern_world = p_mat.transform_point3(Vec3::new(-0.36, 1.04 + roll_drop, 0.24));
+        self.lights_scratch.push(
+            PointLight::new(lantern_world, Rgb::new(255, 198, 132), 12.5, 1.65)
+                .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
+        );
+        // Unique boss weapon light (Greatsword of the Pale Flame!)
+        let active_stats = self.player.active_weapon().stats();
+        if active_stats.emits_light {
+            self.lights_scratch.push(
+                PointLight::new(
+                    self.player.pos + Vec3::new(0.0, 1.35, 0.0) + self.player.forward() * 0.8,
+                    active_stats.light_color,
+                    active_stats.light_radius.max(12.0),
+                    1.9,
+                )
+                .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
+            );
+        }
+        // World braziers & Spike Tomb glows
+        self.world.collect_lights(self.time, &mut self.lights_scratch);
+        // Active Flashbangs, Fire patches, Projectiles
+        let (fb_amb_boost, fb_intensity) = collect_combat_lights(
+            &self.flashbangs,
+            &self.fire_patches,
+            &self.projectiles,
+            self.player.zone,
+            &mut self.lights_scratch,
+        );
+        // Boss Phase 2 dynamic auras
+        for e in &self.enemies {
+            if e.alive && e.archetype.is_boss() && (e.phase >= 2 || e.armor_cracked) {
+                let col = match e.archetype {
+                    EnemyArchetype::Syrith => Rgb::UMBRAL,
+                    EnemyArchetype::Malakor => Rgb::EMBER,
+                    _ => Rgb::PALE_FLAME,
+                };
+                self.lights_scratch.push(PointLight::new(
+                    e.pos + Vec3::new(0.0, 1.8, 0.0),
+                    col,
+                    14.0,
+                    1.85,
+                ));
+            }
+        }
+
+        let zone = if self.app_state == AppState::Title {
+            ZoneId::AshenSanctuary
+        } else {
+            self.player.zone
+        };
+        let eff_ambient = (zone.base_ambient() + fb_amb_boost).clamp(0.03, 1.0);
+        self.last_ambient_luminance = eff_ambient;
+        self.last_flash_intensity = fb_intensity;
+
+        RenderEnv {
+            ambient: eff_ambient,
+            ambient_color: if fb_amb_boost > 0.1 {
+                Rgb::FLASH_WHITE
+            } else {
+                Rgb::new(115, 126, 152)
+            },
+            fog_color: zone.fog_color(),
+            fog_density: zone.fog_density() * (1.0 - fb_intensity * 0.55),
+            is_outdoor: zone.is_outdoor(),
+            flash_tint: self.screen_flash_tint,
+            flash_strength: self.screen_flash_strength,
+            time: self.time,
+        }
+    }
+
+    /// Renders the complete 3D ray-traced ASCII scene into `term` and returns `RtStats`.
+    pub fn render_3d(&mut self, term: &mut TerminalBuffer) -> RtStats {
+        let submit_cpu = self.rt_config.mode != RtMode::Full;
+        let env = self.prepare_scene_for_render(term.width, term.height, submit_cpu);
+        self.last_rt_stats = self.renderer.render_frame_rt(
+            &self.rt_scene,
+            &self.lights_scratch,
+            &self.particles,
+            &env,
+            &self.rt_config,
+            term,
+        );
+        self.last_rt_stats
+    }
+
+    pub fn active_flashbang_timer(&self) -> f32 {
+        self.flashbangs
+            .iter()
+            .filter(|f| f.zone == self.player.zone)
+            .map(|f| f.remaining_sec())
+            .fold(0.0f32, f32::max)
+    }
+
+    pub fn active_boss(&self) -> Option<&Enemy> {
+        let bidx = self.active_boss_idx?;
+        self.enemies
+            .iter()
+            .find(|e| e.alive && e.archetype.boss_index() == Some(bidx))
+    }
+}

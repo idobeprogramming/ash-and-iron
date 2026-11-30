@@ -1,0 +1,13 @@
+//! Core gameplay modules for Ash & Iron.
+
+pub mod armors;
+pub mod camera;
+pub mod combat;
+pub mod enemies;
+pub mod headless;
+pub mod items;
+pub mod player;
+pub mod save;
+pub mod state;
+pub mod weapons;
+pub mod world3d;

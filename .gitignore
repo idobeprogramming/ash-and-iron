@@ -1,0 +1,9 @@
+/target/
+/saves/
+ash_and_iron_save.json
+*.tmp
+*.bak
+__pycache__/
+*.pyc
+e2e_tests/.pytest_cache/
+e2e_tests/results/

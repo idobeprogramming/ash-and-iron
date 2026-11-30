@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "name": "wait_5ticks",
+  "dt_ms": 16,
+  "reset_save": false,
+  "steps": [
+    { "action": "NewGame" },
+    { "action": "Wait", "duration_ms": 80 }
+  ]
+}

@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "name": "spike_tomb_ritual",
+  "dt_ms": 16,
+  "reset_save": true,
+  "steps": [
+    { "action": "NewGame" },
+    { "action": "ApproachLandmark", "target": "SanctuaryTomb" },
+    { "action": "Press", "button": "A" },
+    { "action": "Wait", "duration_ms": 120 }
+  ]
+}

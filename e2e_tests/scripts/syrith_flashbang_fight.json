@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "name": "syrith_flashbang_fight",
+  "dt_ms": 16,
+  "reset_save": true,
+  "steps": [
+    { "action": "NewGame" },
+    { "action": "Press", "button": "DPadRight" },
+    { "action": "NavigateToZone", "zone": "WeepingCatacombs" },
+    { "action": "ApproachLandmark", "target": "CryptSanctumFogGate" },
+    { "action": "Press", "button": "A" },
+    { "action": "SelectMenuOption", "label": "SelectItem", "arg": "LumenFlashbang" },
+    { "action": "Press", "button": "X" },
+    { "action": "LockOnNearest" },
+    { "action": "Press", "button": "RT" },
+    { "action": "Press", "button": "RT" },
+    { "action": "Wait", "duration_ms": 2000 },
+    { "action": "Press", "button": "RT" },
+    { "action": "Press", "button": "RT" },
+    { "action": "Wait", "duration_ms": 2000 },
+    { "action": "Press", "button": "RT" }
+  ]
+}

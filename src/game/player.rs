@@ -1,0 +1,733 @@
+//! Souls-like player state, stats, stamina/poise, dodge i-frames, guard/parry,
+//! 3-hit combos, Weapon Arts, resin buffs, leveling, and bloodstain tracking.
+
+use crate::engine::mesh::{
+    compute_player_weapon_segment_local, ActorPose, ArmorMeshStyle, WeaponAnimKind, WeaponMeshKind,
+};
+use crate::game::armors::{
+    calc_max_equip_load, compute_roll_tier, ArmorId, RollTier, BASE_PLAYER_POISE,
+};
+use crate::game::items::{ItemBelt, ItemId, ResinBuff};
+use crate::game::save::{BloodstainData, SaveData};
+use crate::game::weapons::{
+    apply_temper, compute_weapon_damage, effective_damage, DamageBreakdown, TemperError,
+    WeaponAnimStyle, WeaponArtKind, WeaponId, WEAPON_COUNT,
+};
+use crate::game::world3d::ZoneId;
+use glam::{Mat4, Vec3};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttackKind {
+    Light(u8), // combo 0, 1, 2
+    Heavy,
+    WeaponArt(WeaponArtKind),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlayerAction {
+    Idle,
+    Rolling { elapsed: u32, duration_ms: u32 },
+    Attacking {
+        kind: AttackKind,
+        elapsed_ms: u32,
+        windup_ms: u32,
+        active_ms: u32,
+        recovery_ms: u32,
+        hit_emitted: bool,
+    },
+    Parrying { elapsed_ms: u32, window_ms: u32, recovery_ms: u32 },
+    UsingItem { item: ItemId, elapsed_ms: u32, trigger_ms: u32, total_ms: u32, triggered: bool },
+    Staggered { remaining_ms: u32 },
+}
+
+pub struct Player {
+    pub pos: Vec3,
+    pub yaw: f32,
+    pub zone: ZoneId,
+    pub walk_phase: f32,
+    pub is_moving: bool,
+    pub is_sprinting: bool,
+    pub is_guarding: bool,
+
+    // Core RPG stats
+    pub level: u32,
+    pub vit: u32,
+    pub end: u32,
+    pub str_stat: u32,
+    pub dex: u32,
+    pub arc: u32,
+
+    // Resources
+    pub hp: f32,
+    pub max_hp: f32,
+    pub stamina: f32,
+    pub max_stamina: f32,
+    pub stamina_regen_delay: f32,
+    pub poise: f32,
+    pub max_poise: f32,
+    pub bleed_buildup: f32,
+    pub ash: u32,
+    pub black_iron_shards: u32,
+
+    // Equipment & inventory
+    pub primary_weapon: WeaponId,
+    pub secondary_weapon: Option<WeaponId>,
+    pub active_slot: u8, // 0 = primary, 1 = secondary
+    pub unlocked_weapons: Vec<WeaponId>,
+    pub temper_levels: [u8; WEAPON_COUNT],
+    pub equipped_armor: ArmorId,
+    pub unlocked_armors: Vec<ArmorId>,
+    pub item_belt: ItemBelt,
+    pub active_resin: Option<ResinBuff>,
+
+    // Combat state
+    pub action: PlayerAction,
+    pub roll_dir: Vec3,
+    pub combo_step: u8,
+    pub combo_reset_timer: f32,
+    pub iframe_timer: f32,
+    pub hit_flash_timer: f32,
+    pub guard_broken: bool,
+    pub bloodstain: Option<BloodstainData>,
+
+    // Telemetry / combat counters
+    pub dodges_triggered: u32,
+    pub parries_landed: u32,
+    pub ripostes_landed: u32,
+    pub backstabs_landed: u32,
+}
+
+impl Player {
+    pub fn from_save(save: &SaveData) -> Self {
+        let max_hp = Self::calc_max_hp(save.vit);
+        let max_stamina = Self::calc_max_stamina(save.end);
+        let hp = if save.hp.is_finite() && save.hp > 0.0 {
+            save.hp.min(max_hp)
+        } else {
+            max_hp
+        };
+        let saved_zone = ZoneId::from_index(save.zone_idx).unwrap_or(if save.last_tomb == 1 {
+            ZoneId::SunkenBasin
+        } else {
+            ZoneId::AshenSanctuary
+        });
+        let spawn = save.player_pos.unwrap_or_else(|| {
+            if save.last_tomb == 1 {
+                Vec3::new(-28.0, -4.0, 68.5)
+            } else {
+                Vec3::new(0.0, 0.0, 0.0)
+            }
+        });
+
+        let mut unlocked = save.unlocked_weapons.clone();
+        if !unlocked.contains(&save.primary_weapon) {
+            unlocked.push(save.primary_weapon);
+        }
+        if !save.secondary_unequipped && !unlocked.contains(&save.secondary_weapon) {
+            unlocked.push(save.secondary_weapon);
+        }
+
+        let mut unlocked_armors = save.unlocked_armors.clone();
+        if !unlocked_armors.contains(&ArmorId::TatteredShroud) {
+            unlocked_armors.insert(0, ArmorId::TatteredShroud);
+        }
+        if !unlocked_armors.contains(&save.equipped_armor) {
+            unlocked_armors.push(save.equipped_armor);
+        }
+        let max_poise = BASE_PLAYER_POISE + save.equipped_armor.stats().poise_bonus;
+
+        Self {
+            pos: spawn,
+            yaw: 0.0,
+            zone: saved_zone,
+            walk_phase: 0.0,
+            is_moving: false,
+            is_sprinting: false,
+            is_guarding: false,
+            level: save.level.max(1),
+            vit: save.vit.max(1),
+            end: save.end.max(1),
+            str_stat: save.str_stat.max(1),
+            dex: save.dex.max(1),
+            arc: save.arc.max(1),
+            hp,
+            max_hp,
+            stamina: max_stamina,
+            max_stamina,
+            stamina_regen_delay: 0.0,
+            poise: max_poise,
+            max_poise,
+            bleed_buildup: 0.0,
+            ash: save.ash,
+            black_iron_shards: save.black_iron_shards,
+            primary_weapon: save.primary_weapon,
+            secondary_weapon: if save.secondary_unequipped {
+                None
+            } else {
+                Some(save.secondary_weapon)
+            },
+            active_slot: if save.secondary_unequipped {
+                0
+            } else {
+                save.active_weapon_slot.min(1)
+            },
+            unlocked_weapons: unlocked,
+            temper_levels: save.temper_levels,
+            equipped_armor: save.equipped_armor,
+            unlocked_armors,
+            item_belt: save.item_belt.clone(),
+            active_resin: None,
+            action: PlayerAction::Idle,
+            roll_dir: Vec3::Z,
+            combo_step: 0,
+            combo_reset_timer: 0.0,
+            iframe_timer: 0.0,
+            hit_flash_timer: 0.0,
+            guard_broken: false,
+            bloodstain: save.bloodstain,
+            dodges_triggered: 0,
+            parries_landed: 0,
+            ripostes_landed: 0,
+            backstabs_landed: 0,
+        }
+    }
+
+    pub fn sync_to_save(&self, save: &mut SaveData) {
+        save.level = self.level;
+        save.vit = self.vit;
+        save.end = self.end;
+        save.str_stat = self.str_stat;
+        save.dex = self.dex;
+        save.arc = self.arc;
+        save.max_hp = self.max_hp;
+        save.hp = if self.hp > 0.0 { self.hp } else { self.max_hp };
+        save.ash = self.ash;
+        save.black_iron_shards = self.black_iron_shards;
+        save.primary_weapon = self.primary_weapon;
+        save.secondary_weapon = self.secondary_weapon.unwrap_or(self.primary_weapon);
+        save.secondary_unequipped = self.secondary_weapon.is_none();
+        save.active_weapon_slot = self.active_slot;
+        save.zone_idx = self.zone.index();
+        save.player_pos = Some(self.pos);
+        save.unlocked_weapons = self.unlocked_weapons.clone();
+        save.temper_levels = self.temper_levels;
+        save.equipped_armor = self.equipped_armor;
+        save.unlocked_armors = self.unlocked_armors.clone();
+        save.item_belt = self.item_belt.clone();
+        save.bloodstain = self.bloodstain;
+    }
+
+    #[inline]
+    pub fn calc_max_hp(vit: u32) -> f32 {
+        100.0 + (vit.saturating_sub(10) as f32) * 15.0
+    }
+
+    #[inline]
+    pub fn calc_max_stamina(end: u32) -> f32 {
+        100.0 + (end.saturating_sub(10) as f32) * 10.0
+    }
+
+    #[inline]
+    pub fn ascend_cost(&self) -> u32 {
+        100 + (self.level.saturating_sub(1)) * 50
+    }
+
+    pub fn ascend_stat(&mut self, stat_name: &str) -> Result<String, &'static str> {
+        let cost = self.ascend_cost();
+        if self.ash < cost {
+            return Err("Insufficient Ash to Ascend");
+        }
+        let label = match stat_name.to_ascii_uppercase().as_str() {
+            "VIT" => {
+                self.vit = (self.vit + 1).min(99);
+                self.max_hp = Self::calc_max_hp(self.vit);
+                self.hp = self.max_hp;
+                "VIT"
+            }
+            "END" => {
+                self.end = (self.end + 1).min(99);
+                self.max_stamina = Self::calc_max_stamina(self.end);
+                self.stamina = self.max_stamina;
+                "END"
+            }
+            "STR" => {
+                self.str_stat = (self.str_stat + 1).min(99);
+                "STR"
+            }
+            "DEX" => {
+                self.dex = (self.dex + 1).min(99);
+                "DEX"
+            }
+            "ARC" => {
+                self.arc = (self.arc + 1).min(99);
+                "ARC"
+            }
+            _ => return Err("Unknown stat"),
+        };
+        self.ash -= cost;
+        self.level += 1;
+        Ok(format!("Ascended {} (Level {})", label, self.level))
+    }
+
+    pub fn temper_weapon(&mut self, id: WeaponId) -> Result<u8, TemperError> {
+        apply_temper(
+            &mut self.temper_levels,
+            id,
+            &mut self.black_iron_shards,
+            &mut self.ash,
+        )
+    }
+
+    pub fn unlock_weapon(&mut self, id: WeaponId) -> bool {
+        if self.unlocked_weapons.contains(&id) {
+            false
+        } else {
+            self.unlocked_weapons.push(id);
+            true
+        }
+    }
+
+    pub fn unlock_armor(&mut self, id: ArmorId) -> bool {
+        if self.unlocked_armors.contains(&id) {
+            false
+        } else {
+            self.unlocked_armors.push(id);
+            true
+        }
+    }
+
+    pub fn equip_armor(&mut self, id: ArmorId) -> bool {
+        if !self.unlocked_armors.contains(&id) {
+            return false;
+        }
+        self.equipped_armor = id;
+        self.max_poise = BASE_PLAYER_POISE + id.stats().poise_bonus;
+        self.poise = self.max_poise;
+        true
+    }
+
+    #[inline]
+    pub fn max_equip_load(&self) -> f32 {
+        calc_max_equip_load(self.end)
+    }
+
+    #[inline]
+    pub fn current_equip_load(&self) -> f32 {
+        self.equipped_armor.stats().weight + self.active_weapon().stats().weight
+    }
+
+    #[inline]
+    pub fn roll_tier(&self) -> RollTier {
+        compute_roll_tier(self.current_equip_load(), self.max_equip_load())
+    }
+
+    #[inline]
+    pub fn armor_mesh_style(&self) -> ArmorMeshStyle {
+        ArmorMeshStyle::from_index(self.equipped_armor.index())
+    }
+
+    #[inline]
+    pub fn weapon_anim_kind(&self) -> WeaponAnimKind {
+        match self.active_weapon().stats().anim_style {
+            WeaponAnimStyle::StraightSword => WeaponAnimKind::StraightSword,
+            WeaponAnimStyle::GreatswordSweep => WeaponAnimKind::GreatswordSweep,
+            WeaponAnimStyle::DaggerFlurry => WeaponAnimKind::DaggerFlurry,
+            WeaponAnimStyle::PolearmThrust => WeaponAnimKind::PolearmThrust,
+            WeaponAnimStyle::PolearmReap => WeaponAnimKind::PolearmReap,
+            WeaponAnimStyle::GreatHammerSlam => WeaponAnimKind::GreatHammerSlam,
+            WeaponAnimStyle::ArcaneCenser => WeaponAnimKind::ArcaneCenser,
+            WeaponAnimStyle::CrossbowAim => WeaponAnimKind::CrossbowAim,
+        }
+    }
+
+    #[inline]
+    pub fn active_weapon(&self) -> WeaponId {
+        if self.active_slot == 1 {
+            self.secondary_weapon.unwrap_or(self.primary_weapon)
+        } else {
+            self.primary_weapon
+        }
+    }
+
+    #[inline]
+    pub fn active_weapon_temper(&self) -> u8 {
+        self.temper_levels[self.active_weapon().index()]
+    }
+
+    pub fn active_weapon_damage_breakdown(&self) -> DamageBreakdown {
+        let w = self.active_weapon();
+        compute_weapon_damage(
+            w,
+            self.temper_levels[w.index()],
+            self.str_stat,
+            self.dex,
+            self.arc,
+            self.active_resin.as_ref(),
+        )
+    }
+
+    pub fn weapon_damage(&self, id: WeaponId) -> f32 {
+        effective_damage(
+            id,
+            self.temper_levels[id.index()],
+            self.str_stat,
+            self.dex,
+            self.arc,
+            if id == self.active_weapon() {
+                self.active_resin.as_ref()
+            } else {
+                None
+            },
+        )
+    }
+
+    pub fn swap_weapon_slot(&mut self, target_slot: Option<u8>) {
+        if self.secondary_weapon.is_none() {
+            self.active_slot = 0;
+            return;
+        }
+        self.active_slot = match target_slot {
+            Some(s) => s.min(1),
+            None => 1 - self.active_slot,
+        };
+        self.combo_step = 0;
+    }
+
+    #[inline]
+    pub fn forward(&self) -> Vec3 {
+        Vec3::new(self.yaw.sin(), 0.0, self.yaw.cos()).normalize_or_zero()
+    }
+
+    #[inline]
+    pub fn is_invulnerable(&self) -> bool {
+        self.iframe_timer > 0.0
+    }
+
+    #[inline]
+    pub fn is_parry_window_active(&self) -> bool {
+        matches!(
+            self.action,
+            PlayerAction::Parrying {
+                elapsed_ms,
+                window_ms,
+                ..
+            } if elapsed_ms <= window_ms
+        )
+    }
+
+    #[inline]
+    pub fn has_hyper_armor(&self) -> bool {
+        match self.action {
+            PlayerAction::Attacking {
+                kind,
+                elapsed_ms,
+                windup_ms,
+                active_ms,
+                ..
+            } => {
+                let stats = self.active_weapon().stats();
+                let in_swing = elapsed_ms >= windup_ms / 2 && elapsed_ms <= windup_ms + active_ms;
+                in_swing
+                    && (stats.hyper_armor
+                        || matches!(kind, AttackKind::Heavy | AttackKind::WeaponArt(_)))
+            }
+            _ => false,
+        }
+    }
+
+    #[inline]
+    pub fn can_act(&self) -> bool {
+        matches!(self.action, PlayerAction::Idle)
+    }
+
+    pub fn try_start_dodge(&mut self, move_dir: Vec3) -> bool {
+        if !self.can_act() {
+            return false;
+        }
+        let tier = self.roll_tier();
+        let roll_cost = tier.stamina_cost();
+        if self.stamina < 12.0 {
+            return false;
+        }
+        self.stamina = (self.stamina - roll_cost).max(0.0);
+        self.stamina_regen_delay = match tier {
+            RollTier::Fast => 0.40,
+            RollTier::Mid => 0.48,
+            RollTier::Fat => 0.62,
+        };
+        self.is_guarding = false;
+        self.roll_dir = if move_dir.length_squared() > 0.01 {
+            move_dir.normalize()
+        } else {
+            self.forward()
+        };
+        self.yaw = self.roll_dir.x.atan2(self.roll_dir.z);
+        self.action = PlayerAction::Rolling {
+            elapsed: 0,
+            duration_ms: tier.duration_ms(),
+        };
+        self.iframe_timer = tier.iframe_sec();
+        self.dodges_triggered += 1;
+        true
+    }
+
+    pub fn try_start_attack(&mut self, heavy: bool) -> Result<(), &'static str> {
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        let stats = self.active_weapon().stats();
+        let cost = if heavy {
+            stats.heavy_stamina_cost
+        } else {
+            stats.stamina_cost
+        };
+        if self.stamina < cost * 0.65 {
+            return Err("Insufficient stamina");
+        }
+        self.stamina = (self.stamina - cost).max(0.0);
+        self.stamina_regen_delay = 0.55;
+        self.is_guarding = false;
+
+        let mult = if heavy { 1.35 } else { 1.0 };
+        let windup_ms = (stats.windup_sec * 1000.0 * mult).round() as u32;
+        let active_ms = (stats.active_sec * 1000.0).round().max(80.0) as u32;
+        let recovery_ms = (stats.recovery_sec * 1000.0 * mult).round() as u32;
+        let kind = if heavy {
+            self.combo_step = 0;
+            AttackKind::Heavy
+        } else {
+            let step = self.combo_step;
+            self.combo_step = (self.combo_step + 1) % 3;
+            self.combo_reset_timer = 1.2;
+            AttackKind::Light(step)
+        };
+
+        self.action = PlayerAction::Attacking {
+            kind,
+            elapsed_ms: 0,
+            windup_ms,
+            active_ms,
+            recovery_ms,
+            hit_emitted: false,
+        };
+        Ok(())
+    }
+
+    pub fn try_start_parry_or_art(&mut self) -> Result<bool, &'static str> {
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        let stats = self.active_weapon().stats();
+        if let Some(art) = stats.weapon_art {
+            if self.stamina < art.stamina_cost * 0.65 {
+                return Err("Insufficient stamina for Weapon Art");
+            }
+            self.stamina = (self.stamina - art.stamina_cost).max(0.0);
+            self.stamina_regen_delay = 0.65;
+            self.is_guarding = false;
+            if art.iframe_duration_sec > 0.0 {
+                self.iframe_timer = art.iframe_duration_sec;
+            }
+            self.action = PlayerAction::Attacking {
+                kind: AttackKind::WeaponArt(art.kind),
+                elapsed_ms: 0,
+                windup_ms: 170,
+                active_ms: 140,
+                recovery_ms: 280,
+                hit_emitted: false,
+            };
+            Ok(true) // true = weapon art
+        } else {
+            if self.stamina < 10.0 {
+                return Err("Insufficient stamina");
+            }
+            self.stamina = (self.stamina - 12.0).max(0.0);
+            self.stamina_regen_delay = 0.45;
+            self.is_guarding = false;
+            self.action = PlayerAction::Parrying {
+                elapsed_ms: 0,
+                window_ms: 220,
+                recovery_ms: 210,
+            };
+            Ok(false) // false = parry
+        }
+    }
+
+    pub fn try_start_use_item(&mut self) -> Result<ItemId, &'static str> {
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        let Some(item) = self.item_belt.active_item_id() else {
+            return Err("No item selected");
+        };
+        if self.item_belt.carried_count(item) == 0 {
+            return Err("No item charges remaining");
+        }
+        if item == ItemId::AshenVial && self.hp >= self.max_hp - 0.5 {
+            return Err("HP already full");
+        }
+        self.is_guarding = false;
+        let (trigger_ms, total_ms) = match item {
+            ItemId::AshenVial => (260, 620),
+            ItemId::LumenFlashbang | ItemId::PitchFirebomb | ItemId::ThrowingDagger => (110, 320),
+            ItemId::BloodResin | ItemId::CinderResin | ItemId::RimeResin => (220, 480),
+            ItemId::CinderShard => (140, 300),
+        };
+        self.action = PlayerAction::UsingItem {
+            item,
+            elapsed_ms: 0,
+            trigger_ms,
+            total_ms,
+            triggered: false,
+        };
+        Ok(item)
+    }
+
+    pub fn rest_at_tomb(&mut self) {
+        self.hp = self.max_hp;
+        self.stamina = self.max_stamina;
+        self.poise = self.max_poise;
+        self.bleed_buildup = 0.0;
+        self.guard_broken = false;
+        self.action = PlayerAction::Idle;
+        self.item_belt.rest_at_tomb();
+    }
+
+    /// Builds the animated `ActorPose` for 3D rendering of the player character.
+    pub fn build_pose(&self) -> ActorPose {
+        let w_stats = self.active_weapon().stats();
+        let mut pose = ActorPose {
+            walk_phase: self.walk_phase,
+            guard: self.is_guarding,
+            hit_flash: self.hit_flash_timer > 0.0,
+            has_shield: !w_stats.is_ranged,
+            resin_color: self.active_resin.as_ref().map(|r| match r.element {
+                crate::game::weapons::ElementKind::Fire => crate::engine::terminal::Rgb::EMBER,
+                crate::game::weapons::ElementKind::Frost => crate::engine::terminal::Rgb::PALE_FLAME,
+                _ => crate::engine::terminal::Rgb::BLOOD,
+            }),
+            armor_style: self.armor_mesh_style(),
+            weapon_anim: self.weapon_anim_kind(),
+            weapon_weight: w_stats.weight,
+            roll_tier: self.roll_tier().index(),
+            ..Default::default()
+        };
+
+        match self.action {
+            PlayerAction::Rolling {
+                elapsed,
+                duration_ms,
+            } => {
+                pose.roll_t = (elapsed as f32 / duration_ms.max(1) as f32).clamp(0.0, 1.0);
+            }
+            PlayerAction::Attacking {
+                kind,
+                elapsed_ms,
+                windup_ms,
+                active_ms,
+                recovery_ms,
+                ..
+            } => {
+                let total = (windup_ms + active_ms + recovery_ms).max(1) as f32;
+                pose.attack_t = (elapsed_ms as f32 / total).clamp(0.01, 1.0);
+                pose.windup_frac = (windup_ms as f32 / total).clamp(0.14, 0.52);
+                pose.active_end_frac =
+                    ((windup_ms + active_ms) as f32 / total).clamp(pose.windup_frac + 0.12, 0.85);
+                match kind {
+                    AttackKind::Light(c) => {
+                        pose.attack_combo = c % 3;
+                        pose.attack_kind_tag = c % 3;
+                    }
+                    AttackKind::Heavy => {
+                        pose.attack_combo = 2;
+                        pose.attack_kind_tag = 3;
+                    }
+                    AttackKind::WeaponArt(_) => {
+                        pose.attack_combo = 2;
+                        pose.attack_kind_tag = 4;
+                    }
+                }
+            }
+            PlayerAction::Parrying {
+                elapsed_ms,
+                window_ms,
+                recovery_ms,
+            } => {
+                pose.guard = true;
+                let total = (window_ms + recovery_ms).max(1) as f32;
+                pose.attack_t = (elapsed_ms as f32 / total).clamp(0.01, 0.7);
+            }
+            PlayerAction::Staggered { remaining_ms } => {
+                pose.stagger_t = (remaining_ms as f32 / 550.0).clamp(0.1, 1.0);
+            }
+            _ => {}
+        }
+        pose
+    }
+
+    pub fn weapon_mesh_kind(&self) -> WeaponMeshKind {
+        WeaponMeshKind::from_index(self.active_weapon().index())
+    }
+
+    /// Generates a progressive 3D slash ribbon tracking the actual animated blade tip
+    /// across the current swing window, returning `(world_pts, ribbon_width, trail_color)`.
+    pub fn active_slash_arc(&self) -> Option<(Vec<Vec3>, f32, crate::engine::terminal::Rgb)> {
+        let PlayerAction::Attacking {
+            elapsed_ms,
+            windup_ms,
+            active_ms,
+            recovery_ms,
+            ..
+        } = self.action
+        else {
+            return None;
+        };
+        if elapsed_ms < windup_ms.saturating_sub(25) || elapsed_ms > windup_ms + active_ms + 75 {
+            return None;
+        }
+        let stats = self.active_weapon().stats();
+        if stats.is_ranged {
+            return None;
+        }
+
+        let base_pose = self.build_pose();
+        let total = (windup_ms + active_ms + recovery_ms).max(1) as f32;
+        let cur_t = (elapsed_ms as f32 / total).clamp(0.01, 1.0);
+        let span = ((active_ms as f32 / total) * 1.15).clamp(0.14, 0.36);
+        let t_start = (cur_t - span).max(base_pose.windup_frac * 0.80);
+        if cur_t - t_start < 0.02 {
+            return None;
+        }
+
+        let w_kind = self.weapon_mesh_kind();
+        let p_mat = Mat4::from_translation(self.pos) * Mat4::from_rotation_y(self.yaw);
+        let steps = 9usize;
+        let mut pts = Vec::with_capacity(steps);
+        for i in 0..steps {
+            let frac = i as f32 / (steps - 1) as f32;
+            let sample_t = t_start + (cur_t - t_start) * frac;
+            let sample_pose = ActorPose {
+                attack_t: sample_t,
+                ..base_pose
+            };
+            let (base_l, tip_l) = compute_player_weapon_segment_local(&sample_pose, w_kind);
+            // Bias slightly toward outer blade tip for clean, dramatic arc readability
+            let pt_l = base_l.lerp(tip_l, 0.82);
+            pts.push(p_mat.transform_point3(pt_l));
+        }
+
+        let weight_norm = ((stats.weight - 2.0) / 19.0).clamp(0.0, 1.0);
+        let ribbon_width = 0.14 + weight_norm * 0.24;
+
+        let col = if let Some(ref resin) = self.active_resin {
+            match resin.element {
+                crate::game::weapons::ElementKind::Fire => crate::engine::terminal::Rgb::EMBER,
+                crate::game::weapons::ElementKind::Frost => crate::engine::terminal::Rgb::PALE_FLAME,
+                _ => crate::engine::terminal::Rgb::BLOOD,
+            }
+        } else {
+            stats.trail_color
+        };
+        Some((pts, ribbon_width, col))
+    }
+}

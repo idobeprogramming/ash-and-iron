@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "name": "malakor_armor_crack",
+  "dt_ms": 16,
+  "reset_save": true,
+  "steps": [
+    { "action": "NewGame" },
+    { "action": "Press", "button": "DPadRight" },
+    { "action": "NavigateToZone", "zone": "RustCloister" },
+    { "action": "ApproachLandmark", "target": "OssuarySpanFogGate" },
+    { "action": "Press", "button": "A" },
+    { "action": "SelectMenuOption", "label": "SelectItem", "arg": "CinderResin" },
+    { "action": "Press", "button": "X" },
+    { "action": "SelectMenuOption", "label": "SelectItem", "arg": "PitchFirebomb" },
+    { "action": "Press", "button": "X" },
+    { "action": "LockOnNearest" },
+    { "action": "Press", "button": "RT" },
+    { "action": "Press", "button": "RT" },
+    { "action": "Wait", "duration_ms": 2000 },
+    { "action": "Press", "button": "RT" },
+    { "action": "Press", "button": "RT" },
+    { "action": "Wait", "duration_ms": 2000 },
+    { "action": "Press", "button": "RT" }
+  ]
+}

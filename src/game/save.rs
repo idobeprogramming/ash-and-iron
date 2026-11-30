@@ -1,0 +1,866 @@
+//! JSON auto-save schema, validation/sanitization, and Windows-safe atomic
+//! file persistence for Ash & Iron.
+
+use crate::engine::raytracer::{RtMode, RtQuality};
+use crate::game::armors::ArmorId;
+use crate::game::items::ItemBelt;
+use crate::game::weapons::{WeaponId, MAX_TEMPER_LEVEL, WEAPON_COUNT};
+use glam::Vec3;
+use serde::{Deserialize, Serialize};
+use std::error::Error;
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+pub const SAVE_VERSION: u32 = 1;
+pub const DEFAULT_SAVE_FILENAME: &str = "ash_and_iron_save.json";
+pub const TOMB_COUNT: usize = 2;
+pub const SHORTCUT_COUNT: usize = 4;
+pub const BOSS_COUNT: usize = 3;
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn default_save_version() -> u32 {
+    SAVE_VERSION
+}
+
+fn default_unlocked_armors() -> Vec<ArmorId> {
+    vec![ArmorId::TatteredShroud]
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct BloodstainData {
+    pub pos: Vec3,
+    pub ash_amount: u32,
+    pub zone_idx: usize,
+}
+
+impl Default for BloodstainData {
+    fn default() -> Self {
+        Self {
+            pos: Vec3::ZERO,
+            ash_amount: 0,
+            zone_idx: 0,
+        }
+    }
+}
+
+/// Alias matching `PROJECT.md` interface contract naming.
+pub type BloodstainSave = BloodstainData;
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SaveData {
+    #[serde(default = "default_save_version")]
+    pub version: u32,
+
+    // Player stats & currencies
+    pub level: u32,
+    pub vit: u32,
+    pub end: u32,
+    pub str_stat: u32,
+    pub dex: u32,
+    pub arc: u32,
+    pub hp: f32,
+    pub max_hp: f32,
+    pub ash: u32,
+    pub black_iron_shards: u32,
+
+    // Equipment & armory
+    pub primary_weapon: WeaponId,
+    pub secondary_weapon: WeaponId,
+    #[serde(default)]
+    pub secondary_unequipped: bool,
+    /// 0 = primary_weapon active, 1 = secondary_weapon active.
+    pub active_weapon_slot: u8,
+    pub unlocked_weapons: Vec<WeaponId>,
+    pub temper_levels: [u8; WEAPON_COUNT],
+    #[serde(default)]
+    pub equipped_armor: ArmorId,
+    #[serde(default = "default_unlocked_armors")]
+    pub unlocked_armors: Vec<ArmorId>,
+
+    // Quick-item belt + Spike Tomb reserve counts (single source of truth)
+    pub item_belt: ItemBelt,
+
+    // World progression
+    pub discovered_tombs: [bool; TOMB_COUNT],
+    pub last_tomb: usize,
+    #[serde(default)]
+    pub zone_idx: usize,
+    #[serde(default)]
+    pub player_pos: Option<Vec3>,
+    pub unlocked_shortcuts: [bool; SHORTCUT_COUNT],
+    pub defeated_bosses: [bool; BOSS_COUNT],
+    pub collected_pickups: Vec<u32>,
+    pub bloodstain: Option<BloodstainData>,
+
+    // Graphics / Ray-Tracing settings
+    pub rt_mode: RtMode,
+    pub rt_quality: RtQuality,
+}
+
+impl Default for SaveData {
+    fn default() -> Self {
+        Self {
+            version: SAVE_VERSION,
+            level: 1,
+            vit: 10,
+            end: 10,
+            str_stat: 10,
+            dex: 10,
+            arc: 10,
+            hp: 100.0,
+            max_hp: 100.0,
+            ash: 0,
+            black_iron_shards: 5,
+            primary_weapon: WeaponId::ForgottenBlade,
+            secondary_weapon: WeaponId::RustedClaymore,
+            secondary_unequipped: false,
+            active_weapon_slot: 0,
+            unlocked_weapons: vec![WeaponId::ForgottenBlade, WeaponId::RustedClaymore],
+            temper_levels: [0; WEAPON_COUNT],
+            equipped_armor: ArmorId::TatteredShroud,
+            unlocked_armors: default_unlocked_armors(),
+            item_belt: ItemBelt::default(),
+            discovered_tombs: [true, false],
+            last_tomb: 0,
+            zone_idx: 0,
+            player_pos: None,
+            unlocked_shortcuts: [false; SHORTCUT_COUNT],
+            defeated_bosses: [false; BOSS_COUNT],
+            collected_pickups: Vec::new(),
+            bloodstain: None,
+            rt_mode: RtMode::default(),
+            rt_quality: RtQuality::default(),
+        }
+    }
+}
+
+impl SaveData {
+    /// Rejects non-finite floats before serialization so invalid values cannot
+    /// produce broken `null` fields in JSON or overwrite valid saves on disk.
+    pub fn validate_finite(&self) -> Result<(), SaveError> {
+        if !self.hp.is_finite() || !self.max_hp.is_finite() {
+            return Err(SaveError::InvalidData(
+                "player hp or max_hp is non-finite".to_string(),
+            ));
+        }
+        if let Some(pos) = self.player_pos {
+            if !pos.is_finite() {
+                return Err(SaveError::InvalidData(
+                    "player position contains non-finite coordinates".to_string(),
+                ));
+            }
+        }
+        if let Some(stain) = &self.bloodstain {
+            if !stain.pos.is_finite() {
+                return Err(SaveError::InvalidData(
+                    "bloodstain position contains non-finite coordinates".to_string(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Clamps indices, stats, HP, temper levels, weapon unlocks, and belt slots.
+    pub fn sanitize(&mut self) {
+        self.version = SAVE_VERSION;
+        self.level = self.level.max(1);
+        self.vit = self.vit.max(1);
+        self.end = self.end.max(1);
+        self.str_stat = self.str_stat.max(1);
+        self.dex = self.dex.max(1);
+        self.arc = self.arc.max(1);
+
+        self.max_hp = if self.max_hp.is_finite() {
+            self.max_hp.max(1.0)
+        } else {
+            200.0
+        };
+        self.hp = if self.hp.is_finite() {
+            self.hp.clamp(0.0, self.max_hp)
+        } else {
+            self.max_hp
+        };
+
+        if self.active_weapon_slot > 1 {
+            self.active_weapon_slot = 0;
+        }
+
+        let mut deduped_weapons: Vec<WeaponId> = Vec::with_capacity(self.unlocked_weapons.len() + 2);
+        for &w in &self.unlocked_weapons {
+            if !deduped_weapons.contains(&w) {
+                deduped_weapons.push(w);
+            }
+        }
+        if !deduped_weapons.contains(&self.primary_weapon) {
+            deduped_weapons.push(self.primary_weapon);
+        }
+        if !deduped_weapons.contains(&self.secondary_weapon) {
+            deduped_weapons.push(self.secondary_weapon);
+        }
+        self.unlocked_weapons = deduped_weapons;
+
+        for level in &mut self.temper_levels {
+            *level = (*level).min(MAX_TEMPER_LEVEL);
+        }
+
+        let mut deduped_armors: Vec<ArmorId> = Vec::with_capacity(self.unlocked_armors.len() + 2);
+        for &a in &self.unlocked_armors {
+            if !deduped_armors.contains(&a) {
+                deduped_armors.push(a);
+            }
+        }
+        if !deduped_armors.contains(&ArmorId::TatteredShroud) {
+            deduped_armors.insert(0, ArmorId::TatteredShroud);
+        }
+        if !deduped_armors.contains(&self.equipped_armor) {
+            deduped_armors.push(self.equipped_armor);
+        }
+        self.unlocked_armors = deduped_armors;
+
+        if self.last_tomb >= TOMB_COUNT || !self.discovered_tombs[self.last_tomb] {
+            self.last_tomb = 0;
+        }
+        if self.zone_idx >= 9 {
+            self.zone_idx = 0;
+        }
+        if let Some(p) = self.player_pos {
+            if !p.is_finite() {
+                self.player_pos = None;
+            }
+        }
+
+        let mut deduped_pickups: Vec<u32> = Vec::with_capacity(self.collected_pickups.len());
+        for &pickup in &self.collected_pickups {
+            if !deduped_pickups.contains(&pickup) {
+                deduped_pickups.push(pickup);
+            }
+        }
+        self.collected_pickups = deduped_pickups;
+
+        if self
+            .bloodstain
+            .as_ref()
+            .is_some_and(|stain| !stain.pos.is_finite())
+        {
+            self.bloodstain = None;
+        }
+
+        self.item_belt.sanitize();
+    }
+
+    #[inline]
+    pub fn is_weapon_unlocked(&self, id: WeaponId) -> bool {
+        self.unlocked_weapons.contains(&id)
+    }
+
+    pub fn unlock_weapon(&mut self, id: WeaponId) -> bool {
+        if self.is_weapon_unlocked(id) {
+            false
+        } else {
+            self.unlocked_weapons.push(id);
+            true
+        }
+    }
+
+    #[inline]
+    pub fn temper_level(&self, id: WeaponId) -> u8 {
+        self.temper_levels[id.index()].min(MAX_TEMPER_LEVEL)
+    }
+
+    #[inline]
+    pub fn set_temper_level(&mut self, id: WeaponId, level: u8) {
+        self.temper_levels[id.index()] = level.min(MAX_TEMPER_LEVEL);
+    }
+
+    #[inline]
+    pub fn has_collected_pickup(&self, pickup_id: u32) -> bool {
+        self.collected_pickups.contains(&pickup_id)
+    }
+
+    pub fn mark_pickup_collected(&mut self, pickup_id: u32) -> bool {
+        if self.has_collected_pickup(pickup_id) {
+            false
+        } else {
+            self.collected_pickups.push(pickup_id);
+            true
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum SaveError {
+    NotFound(PathBuf),
+    Io { path: PathBuf, source: io::Error },
+    Serialize(serde_json::Error),
+    Corrupted { path: PathBuf, source: serde_json::Error },
+    UnsupportedVersion(u32),
+    InvalidData(String),
+}
+
+impl fmt::Display for SaveError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            SaveError::NotFound(path) => write!(f, "save file not found: {}", path.display()),
+            SaveError::Io { path, source } => {
+                write!(f, "save I/O error at {}: {}", path.display(), source)
+            }
+            SaveError::Serialize(err) => write!(f, "failed to serialize save data: {}", err),
+            SaveError::Corrupted { path, source } => {
+                write!(f, "corrupted save JSON at {}: {}", path.display(), source)
+            }
+            SaveError::UnsupportedVersion(ver) => {
+                write!(f, "unsupported save version: {}", ver)
+            }
+            SaveError::InvalidData(msg) => write!(f, "invalid save data: {}", msg),
+        }
+    }
+}
+
+impl Error for SaveError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            SaveError::Io { source, .. } => Some(source),
+            SaveError::Serialize(err) => Some(err),
+            SaveError::Corrupted { source, .. } => Some(source),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SaveLoadStatus {
+    Loaded,
+    CreatedDefault,
+    RecoveredFromCorrupt(String),
+}
+
+#[inline]
+pub fn default_save_path() -> PathBuf {
+    PathBuf::from(DEFAULT_SAVE_FILENAME)
+}
+
+/// Atomically writes `data` as pretty JSON to `path` via a unique same-directory
+/// temporary file, flushing and syncing before closing and renaming.
+pub fn save_to_path(path: &Path, data: &SaveData) -> Result<(), SaveError> {
+    data.validate_finite()?;
+    let json = serde_json::to_string_pretty(data).map_err(SaveError::Serialize)?;
+
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| SaveError::InvalidData("save path has no file name".to_string()))?;
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| SaveError::Io {
+                path: parent.to_path_buf(),
+                source,
+            })?;
+        }
+    }
+
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_name = format!(
+        "{}.{}.{}.tmp",
+        file_name.to_string_lossy(),
+        std::process::id(),
+        seq
+    );
+    let tmp_path = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.join(tmp_name),
+        _ => PathBuf::from(tmp_name),
+    };
+
+    let write_res = (|| -> io::Result<()> {
+        let mut file = File::create(&tmp_path)?;
+        file.write_all(json.as_bytes())?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+
+    if let Err(source) = write_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SaveError::Io {
+            path: tmp_path,
+            source,
+        });
+    }
+
+    if let Err(source) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(SaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        });
+    }
+
+    Ok(())
+}
+
+pub fn load_from_path(path: &Path) -> Result<SaveData, SaveError> {
+    let raw = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Err(SaveError::NotFound(path.to_path_buf()));
+        }
+        Err(source) => {
+            return Err(SaveError::Io {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    let mut data = match serde_json::from_str::<SaveData>(&raw) {
+        Ok(d) => d,
+        Err(source) => {
+            // Gracefully ingest external/legacy schema_version save files by sanitizing valid fields
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if val.get("schema_version").is_some() {
+                    let mut migrated = migrate_external_save(&val);
+                    migrated.sanitize();
+                    return Ok(migrated);
+                }
+            }
+            return Err(SaveError::Corrupted {
+                path: path.to_path_buf(),
+                source,
+            });
+        }
+    };
+
+    if data.version == 0 || data.version > SAVE_VERSION {
+        return Err(SaveError::UnsupportedVersion(data.version));
+    }
+
+    // If an external schema_version JSON matched #[serde(default)] partially, merge its weapons/stats too
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+        if val.get("schema_version").is_some() && val.get("weapons").is_some() {
+            data = migrate_external_save(&val);
+        }
+    }
+
+    data.sanitize();
+    Ok(data)
+}
+
+fn weapon_from_str_compat(s: &str) -> Option<WeaponId> {
+    match s {
+        "ForgottenBlade" => Some(WeaponId::ForgottenBlade),
+        "WatchersSword" => Some(WeaponId::WatchersSword),
+        "RustedClaymore" => Some(WeaponId::RustedClaymore),
+        "AshCleaver" => Some(WeaponId::AshCleaver),
+        "BloodlettingDirk" => Some(WeaponId::BloodlettingDirk),
+        "ExecutionersFangs" => Some(WeaponId::ExecutionersFangs),
+        "CryptSpear" => Some(WeaponId::CryptSpear),
+        "PenitentsScythe" => Some(WeaponId::PenitentsScythe),
+        "OssuaryMaul" => Some(WeaponId::OssuaryMaul),
+        "SepulcherBreaker" => Some(WeaponId::SepulcherBreaker),
+        "CursedCenser" => Some(WeaponId::CursedCenser),
+        "BoneCrossbow" => Some(WeaponId::BoneCrossbow),
+        "UmbralStiletto" => Some(WeaponId::UmbralStiletto),
+        "OssuaryGreathammer" => Some(WeaponId::OssuaryGreathammer),
+        "GreatswordOfThePaleFlame" => Some(WeaponId::GreatswordOfThePaleFlame),
+        _ => None,
+    }
+}
+
+fn migrate_external_save(val: &serde_json::Value) -> SaveData {
+    let mut data = SaveData::default();
+    if let Some(lvl) = val.get("level").and_then(|v| v.as_u64()) {
+        data.level = lvl as u32;
+    }
+    if let Some(stats) = val.get("stats").and_then(|v| v.as_object()) {
+        if let Some(v) = stats.get("vit").and_then(|v| v.as_u64()) { data.vit = v as u32; }
+        if let Some(v) = stats.get("end").and_then(|v| v.as_u64()) { data.end = v as u32; }
+        if let Some(v) = stats.get("str").and_then(|v| v.as_u64()) { data.str_stat = v as u32; }
+        if let Some(v) = stats.get("dex").and_then(|v| v.as_u64()) { data.dex = v as u32; }
+        if let Some(v) = stats.get("arc").and_then(|v| v.as_u64()) { data.arc = v as u32; }
+    }
+    if let Some(v) = val.get("max_hp").and_then(|v| v.as_f64()) { data.max_hp = v as f32; }
+    if let Some(v) = val.get("hp").and_then(|v| v.as_f64()) { data.hp = v as f32; }
+    if let Some(v) = val.get("ash").and_then(|v| v.as_u64()) { data.ash = v as u32; }
+    if let Some(v) = val.get("black_iron_shards").and_then(|v| v.as_u64()) {
+        data.black_iron_shards = v as u32;
+    }
+    if let Some(s) = val.get("equipped_primary").and_then(|v| v.as_str()).and_then(weapon_from_str_compat) {
+        data.primary_weapon = s;
+    }
+    if let Some(s) = val.get("equipped_secondary").and_then(|v| v.as_str()).and_then(weapon_from_str_compat) {
+        data.secondary_weapon = s;
+    }
+    if let Some(weapons) = val.get("weapons").and_then(|v| v.as_array()) {
+        data.unlocked_weapons.clear();
+        for w in weapons {
+            if let Some(wid) = w.get("id").and_then(|v| v.as_str()).and_then(weapon_from_str_compat) {
+                data.unlock_weapon(wid);
+                if let Some(t) = w.get("temper").and_then(|v| v.as_u64()) {
+                    data.temper_levels[wid.index()] = t.min(MAX_TEMPER_LEVEL as u64) as u8;
+                }
+            }
+        }
+    }
+    if let Some(arr) = val.get("discovered_tombs").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().take(TOMB_COUNT).enumerate() {
+            if let Some(b) = v.as_bool() {
+                data.discovered_tombs[i] = b;
+            }
+        }
+    }
+    if let Some(lt) = val.get("last_tomb").and_then(|v| v.as_u64()) {
+        data.last_tomb = lt as usize;
+    }
+    if let Some(arr) = val.get("unlocked_shortcuts").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().take(SHORTCUT_COUNT).enumerate() {
+            if let Some(b) = v.as_bool() {
+                data.unlocked_shortcuts[i] = b;
+            }
+        }
+    }
+    if let Some(arr) = val.get("defeated_bosses").and_then(|v| v.as_array()) {
+        for (i, v) in arr.iter().take(BOSS_COUNT).enumerate() {
+            if let Some(b) = v.as_bool() {
+                data.defeated_bosses[i] = b;
+            }
+        }
+    }
+    if let Some(m) = val.get("rt_mode").and_then(|v| v.as_str()) {
+        data.rt_mode = match m.to_ascii_lowercase().as_str() {
+            "hybrid" => RtMode::Hybrid,
+            "full" => RtMode::Full,
+            _ => RtMode::Off,
+        };
+    }
+    if let Some(q) = val.get("rt_quality").and_then(|v| v.as_str()) {
+        data.rt_quality = match q.to_ascii_lowercase().as_str() {
+            "low" => RtQuality::Low,
+            "high" => RtQuality::High,
+            _ => RtQuality::Medium,
+        };
+    }
+    data
+}
+
+pub fn load_or_default_at_path(path: &Path) -> (SaveData, SaveLoadStatus) {
+    match load_from_path(path) {
+        Ok(data) => (data, SaveLoadStatus::Loaded),
+        Err(SaveError::NotFound(_)) => (SaveData::default(), SaveLoadStatus::CreatedDefault),
+        Err(err) => (
+            SaveData::default(),
+            SaveLoadStatus::RecoveredFromCorrupt(err.to_string()),
+        ),
+    }
+}
+
+pub fn delete_save_at_path(path: &Path) -> Result<(), SaveError> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(SaveError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+pub fn reset_save_at_path(path: &Path) -> Result<SaveData, SaveError> {
+    delete_save_at_path(path)?;
+    let fresh = SaveData::default();
+    save_to_path(path, &fresh)?;
+    Ok(fresh)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::items::{InventoryItem, ItemId};
+
+    static TEST_DIR_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDirGuard {
+        path: PathBuf,
+    }
+
+    impl TempDirGuard {
+        fn new(label: &str) -> Self {
+            let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "ash_and_iron_save_test_{}_{}_{}",
+                label,
+                std::process::id(),
+                seq
+            ));
+            fs::create_dir_all(&dir).expect("create temp test dir");
+            Self { path: dir }
+        }
+    }
+
+    impl Drop for TempDirGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.path);
+        }
+    }
+
+    struct TempFileGuard {
+        path: PathBuf,
+    }
+
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+
+    #[test]
+    fn save_and_load_roundtrip_preserves_all_fields() {
+        let dir = TempDirGuard::new("roundtrip");
+        let path = dir.path.join("save.json");
+
+        let mut data = SaveData::default();
+        data.level = 27;
+        data.vit = 22;
+        data.end = 18;
+        data.str_stat = 30;
+        data.dex = 24;
+        data.arc = 15;
+        data.max_hp = 410.0;
+        data.hp = 312.5;
+        data.ash = 4820;
+        data.black_iron_shards = 11;
+        data.primary_weapon = WeaponId::UmbralStiletto;
+        data.secondary_weapon = WeaponId::GreatswordOfThePaleFlame;
+        data.active_weapon_slot = 1;
+        data.unlock_weapon(WeaponId::UmbralStiletto);
+        data.unlock_weapon(WeaponId::GreatswordOfThePaleFlame);
+        data.set_temper_level(WeaponId::UmbralStiletto, 4);
+        data.set_temper_level(WeaponId::GreatswordOfThePaleFlame, 5);
+        data.item_belt.add_item(ItemId::LumenFlashbang, 6);
+        data.item_belt.consume_item(ItemId::AshenVial);
+        data.item_belt.next_slot();
+        data.discovered_tombs = [true, true];
+        data.last_tomb = 1;
+        data.unlocked_shortcuts = [true, false, true, true];
+        data.defeated_bosses = [true, true, false];
+        data.mark_pickup_collected(101);
+        data.mark_pickup_collected(205);
+        data.bloodstain = Some(BloodstainData {
+            pos: Vec3::new(14.5, -2.0, 38.25),
+            ash_amount: 1950,
+            zone_idx: 4,
+        });
+        data.rt_mode = RtMode::Full;
+        data.rt_quality = RtQuality::High;
+
+        save_to_path(&path, &data).expect("save roundtrip");
+        let loaded = load_from_path(&path).expect("load roundtrip");
+        assert_eq!(loaded, data);
+    }
+
+    #[test]
+    fn atomic_overwrite_replaces_existing_file_and_leaves_no_tmp() {
+        let dir = TempDirGuard::new("atomic_overwrite");
+        let path = dir.path.join("save.json");
+
+        let mut first = SaveData::default();
+        first.ash = 100;
+        save_to_path(&path, &first).expect("first save");
+
+        let mut second = SaveData::default();
+        second.ash = 9999;
+        second.defeated_bosses[0] = true;
+        save_to_path(&path, &second).expect("second save");
+
+        let loaded = load_from_path(&path).expect("reload overwritten");
+        assert_eq!(loaded.ash, 9999);
+        assert!(loaded.defeated_bosses[0]);
+
+        for entry in fs::read_dir(&dir.path).expect("read temp dir") {
+            let entry = entry.expect("dir entry");
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(!name.ends_with(".tmp"), "leftover tmp file found: {}", name);
+        }
+    }
+
+    #[test]
+    fn relative_filename_save_works_without_empty_parent_error() {
+        let seq = TEST_DIR_SEQ.fetch_add(1, Ordering::Relaxed);
+        let rel_name = format!("_ash_iron_rel_test_{}_{}.json", std::process::id(), seq);
+        let rel_guard = TempFileGuard {
+            path: PathBuf::from(&rel_name),
+        };
+        let mut data = SaveData::default();
+        data.ash = 42;
+        save_to_path(&rel_guard.path, &data).expect("save bare relative filename");
+        let loaded = load_from_path(&rel_guard.path).expect("load bare relative filename");
+        assert_eq!(loaded.ash, 42);
+
+        let dir = TempDirGuard::new("nested");
+        let nested_path = dir.path.join("a").join("b").join("save.json");
+        save_to_path(&nested_path, &data).expect("save nested subdir");
+        let loaded_nested = load_from_path(&nested_path).expect("load nested subdir");
+        assert_eq!(loaded_nested.ash, 42);
+    }
+
+    #[test]
+    fn missing_file_returns_not_found_and_load_or_default_creates_default() {
+        let dir = TempDirGuard::new("missing");
+        let path = dir.path.join("does_not_exist.json");
+
+        assert!(matches!(load_from_path(&path), Err(SaveError::NotFound(_))));
+        let (data, status) = load_or_default_at_path(&path);
+        assert_eq!(status, SaveLoadStatus::CreatedDefault);
+        assert_eq!(data, SaveData::default());
+        assert!(!path.exists());
+    }
+
+    #[test]
+    fn corrupted_json_returns_corrupted_and_recovers_gracefully() {
+        let dir = TempDirGuard::new("corrupt");
+        let path = dir.path.join("corrupt.json");
+        fs::write(&path, "{ invalid json !!!").expect("write corrupt file");
+
+        assert!(matches!(
+            load_from_path(&path),
+            Err(SaveError::Corrupted { .. })
+        ));
+        let (data, status) = load_or_default_at_path(&path);
+        assert!(matches!(status, SaveLoadStatus::RecoveredFromCorrupt(_)));
+        assert_eq!(data, SaveData::default());
+        assert!(path.exists());
+    }
+
+    #[test]
+    fn unsupported_version_is_rejected_and_partial_json_uses_defaults() {
+        let dir = TempDirGuard::new("version_partial");
+        let future_path = dir.path.join("future.json");
+        fs::write(&future_path, r#"{ "version": 999 }"#).expect("write future version");
+        assert!(matches!(
+            load_from_path(&future_path),
+            Err(SaveError::UnsupportedVersion(999))
+        ));
+
+        let zero_path = dir.path.join("zero.json");
+        fs::write(&zero_path, r#"{ "version": 0 }"#).expect("write version zero");
+        assert!(matches!(
+            load_from_path(&zero_path),
+            Err(SaveError::UnsupportedVersion(0))
+        ));
+
+        let partial_path = dir.path.join("partial.json");
+        fs::write(&partial_path, r#"{ "ash": 777 }"#).expect("write partial json");
+        let loaded = load_from_path(&partial_path).expect("partial json should load");
+        assert_eq!(loaded.version, SAVE_VERSION);
+        assert_eq!(loaded.ash, 777);
+        assert_eq!(loaded.primary_weapon, WeaponId::ForgottenBlade);
+        assert_eq!(loaded.vit, 10);
+    }
+
+    #[test]
+    fn nan_and_inf_are_rejected_before_overwriting_valid_save() {
+        let dir = TempDirGuard::new("nan_inf");
+        let path = dir.path.join("save.json");
+
+        let mut valid = SaveData::default();
+        valid.ash = 1234;
+        save_to_path(&path, &valid).expect("save valid baseline");
+
+        let mut bad_hp = valid.clone();
+        bad_hp.hp = f32::NAN;
+        assert!(matches!(
+            save_to_path(&path, &bad_hp),
+            Err(SaveError::InvalidData(_))
+        ));
+
+        let mut bad_stain = valid.clone();
+        bad_stain.bloodstain = Some(BloodstainData {
+            pos: Vec3::INFINITY,
+            ash_amount: 500,
+            zone_idx: 0,
+        });
+        assert!(matches!(
+            save_to_path(&path, &bad_stain),
+            Err(SaveError::InvalidData(_))
+        ));
+
+        // Original valid save on disk must remain untouched
+        let reloaded = load_from_path(&path).expect("reload intact valid save");
+        assert_eq!(reloaded, valid);
+    }
+
+    #[test]
+    fn load_sanitizes_out_of_range_indices_and_duplicate_weapons() {
+        let dir = TempDirGuard::new("sanitize");
+        let path = dir.path.join("dirty.json");
+
+        let mut dirty = SaveData::default();
+        dirty.level = 0;
+        dirty.vit = 0;
+        dirty.hp = -5.0;
+        dirty.max_hp = 150.0;
+        dirty.active_weapon_slot = 9;
+        dirty.primary_weapon = WeaponId::CryptSpear;
+        dirty.secondary_weapon = WeaponId::BloodlettingDirk;
+        dirty.unlocked_weapons = vec![
+            WeaponId::ForgottenBlade,
+            WeaponId::ForgottenBlade,
+            WeaponId::BloodlettingDirk,
+        ];
+        dirty.temper_levels = [12; WEAPON_COUNT];
+        dirty.last_tomb = 99;
+        dirty.collected_pickups = vec![5, 5, 8];
+        dirty.item_belt = ItemBelt {
+            slots: vec![
+                InventoryItem::new(ItemId::AshenVial, 99, 99),
+                InventoryItem::new(ItemId::AshenVial, 2, 0),
+                InventoryItem::new(ItemId::LumenFlashbang, 10, 50),
+            ],
+            active_slot: 42,
+        };
+
+        save_to_path(&path, &dirty).expect("save dirty test fixture");
+        let clean = load_from_path(&path).expect("load and sanitize");
+
+        assert_eq!(clean.level, 1);
+        assert_eq!(clean.vit, 1);
+        assert_eq!(clean.hp, 0.0);
+        assert_eq!(clean.active_weapon_slot, 0);
+        assert_eq!(clean.last_tomb, 0);
+        assert_eq!(clean.temper_levels, [MAX_TEMPER_LEVEL; WEAPON_COUNT]);
+        assert_eq!(
+            clean.unlocked_weapons,
+            vec![
+                WeaponId::ForgottenBlade,
+                WeaponId::BloodlettingDirk,
+                WeaponId::CryptSpear,
+            ]
+        );
+        assert_eq!(clean.collected_pickups, vec![5, 8]);
+        assert_eq!(clean.item_belt.slots.len(), 2);
+        assert_eq!(clean.item_belt.carried_count(ItemId::AshenVial), 3);
+        assert_eq!(clean.item_belt.reserve_count(ItemId::AshenVial), 0);
+        assert_eq!(clean.item_belt.carried_count(ItemId::LumenFlashbang), 2);
+        assert_eq!(clean.item_belt.reserve_count(ItemId::LumenFlashbang), 20);
+        assert_eq!(clean.item_belt.active_slot, 1);
+    }
+
+    #[test]
+    fn reset_save_at_path_overwrites_corrupted_save_with_clean_default() {
+        let dir = TempDirGuard::new("reset");
+        let path = dir.path.join("save.json");
+        fs::write(&path, "corrupted bytes").expect("write corrupt data");
+
+        let fresh = reset_save_at_path(&path).expect("reset save");
+        assert_eq!(fresh, SaveData::default());
+
+        let (loaded, status) = load_or_default_at_path(&path);
+        assert_eq!(status, SaveLoadStatus::Loaded);
+        assert_eq!(loaded, SaveData::default());
+        assert_eq!(loaded.equipped_armor, ArmorId::TatteredShroud);
+        assert_eq!(loaded.unlocked_armors, vec![ArmorId::TatteredShroud]);
+    }
+}
