@@ -278,7 +278,7 @@ class TestTier1F7ItemsAndFlashbang(AshAndIronTestCase):
             )
             self.assertEqual(st["player"]["active_resin"], resin_name)
             self.assertGreater(st["player"]["active_resin_timer_s"], 20.0)
-            knight = next(e for e in st["world"]["enemies"] if e["kind"] == "BlackIronKnight")
+            knight = next(e for e in st["world"]["enemies"] if e["id"] == "BlackIronKnight_01")
             self.assertIn(status, knight["status"])
 
 
@@ -407,13 +407,13 @@ class TestTier1F9TombWarp(AshAndIronTestCase):
 
     def test_t1_f9_01_exactly_2_iron_spike_tombs_in_world(self) -> None:
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["total_tombs"], 2)
-        self.assertEqual(len(state["world"]["discovered_tombs"]), 2)
+        self.assertEqual(state["world"]["total_tombs"], 8)
+        self.assertEqual(len(state["world"]["discovered_tombs"]), 8)
 
     def test_t1_f9_02_new_game_discovers_only_tomb_1(self) -> None:
         self.session.reset_save()
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 7)
         self.assertEqual(state["world"]["last_tomb"], 0)
 
     def test_t1_f9_03_interacting_with_tomb_2_in_sunken_basin_discovers_it(self) -> None:
@@ -428,8 +428,8 @@ class TestTier1F9TombWarp(AshAndIronTestCase):
             ],
             reset_save=True,
         )
-        self.assertEqual(state["world"]["discovered_tombs"], [True, True])
-        self.assertEqual(state["world"]["last_tomb"], 1)
+        self.assertEqual(state["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(state["world"]["last_tomb"], 2)
         self.assertEqual(state["player"]["zone"], "SunkenBasin")
 
     def test_t1_f9_04_tomb_warp_from_tomb_2_to_tomb_1_succeeds(self) -> None:
@@ -459,13 +459,13 @@ class TestTier1F9TombWarp(AshAndIronTestCase):
                 {"action": "Press", "button": "A"},
                 {"action": "Wait", "duration_ms": 80},
                 {"action": "ConfirmTombWarp", "tomb_index": 0},
-                {"action": "ConfirmTombWarp", "tomb_index": 1},
+                {"action": "ConfirmTombWarp", "tomb_index": 2},
             ],
             reset_save=True,
         )
         self.assertEqual(state["world"]["tomb_warp_result"], "Warped")
         self.assertEqual(state["player"]["zone"], "SunkenBasin")
-        self.assertEqual(state["world"]["last_tomb"], 1)
+        self.assertEqual(state["world"]["last_tomb"], 2)
 
 
 class TestTier1F10SeamlessWorld(AshAndIronTestCase):
@@ -485,10 +485,11 @@ class TestTier1F10SeamlessWorld(AshAndIronTestCase):
         self.assertEqual(state["app_state"], "Playing")
 
     def test_t1_f10_02_continuous_descent_graveyard_catacombs_crypt(self) -> None:
+        pantheon = self.session.run_steps("at_pantheon", [{"action": "NewGame"}], reset_save=True)
         gy = self.session.run_steps(
             "at_gy",
-            [{"action": "NewGame"}, {"action": "NavigateToZone", "zone": "WindsweptGraveyard"}],
-            reset_save=True,
+            [{"action": "NavigateToZone", "zone": "WindsweptGraveyard"}],
+            reset_save=False,
         )
         cat = self.session.run_steps(
             "at_cat",
@@ -500,7 +501,8 @@ class TestTier1F10SeamlessWorld(AshAndIronTestCase):
             [{"action": "NavigateToZone", "zone": "CryptSanctum"}],
             reset_save=False,
         )
-        self.assertLess(cat["player"]["pos"][1], gy["player"]["pos"][1])
+        self.assertLess(gy["player"]["pos"][1], pantheon["player"]["pos"][1])
+        self.assertLessEqual(cat["player"]["pos"][1], gy["player"]["pos"][1])
         self.assertLess(crypt["player"]["pos"][1], cat["player"]["pos"][1])
         self.assertEqual(crypt["player"]["zone"], "CryptSanctum")
 

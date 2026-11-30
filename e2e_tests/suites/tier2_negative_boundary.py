@@ -52,7 +52,7 @@ class TestTier2F1CliBoundaries(AshAndIronTestCase):
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 7)
 
 
 class TestTier2F2RayTracingBoundaries(AshAndIronTestCase):
@@ -206,14 +206,14 @@ class TestTier2F4CameraBoundaries(AshAndIronTestCase):
             "single_enemy_lock",
             [
                 {"action": "NewGame"},
-                {"action": "NavigateToZone", "zone": "RustCloister"},
+                {"action": "NavigateToZone", "zone": "OssuarySpan"},
                 {"action": "Press", "button": "R3"},
                 {"action": "Look", "yaw": 1.0, "pitch": 0.0, "duration_ms": 48},
             ],
             reset_save=True,
         )
         self.assertTrue(st["player"]["locked_on"])
-        self.assertEqual(st["player"]["locked_target"], "BlackIronKnight_01")
+        self.assertEqual(st["player"]["locked_target"], "Malakor")
 
     def test_t2_f4_05_rapid_camera_toggle_spam_while_locked_on(self) -> None:
         steps = [
@@ -243,6 +243,7 @@ class TestTier2F5InputBoundaries(AshAndIronTestCase):
         self.assertEqual(st["player"]["dodges_triggered"], 1)
 
     def test_t2_f5_02_sub_deadzone_analog_stick_produces_zero_drift(self) -> None:
+        init = self.session.run_steps("deadzone_init", [{"action": "NewGame"}], reset_save=True)
         st = self.session.run_steps(
             "deadzone",
             [
@@ -252,7 +253,7 @@ class TestTier2F5InputBoundaries(AshAndIronTestCase):
             ],
             reset_save=True,
         )
-        self.assertEqual(st["player"]["pos"], [0.0, 0.0, 0.0])
+        self.assertEqual(st["player"]["pos"], init["player"]["pos"])
         self.assertEqual(st["player"]["camera_yaw"], 0.0)
 
     def test_t2_f5_03_expired_input_buffer_over_165ms_does_not_fire(self) -> None:
@@ -325,7 +326,27 @@ class TestTier2F6WeaponBoundaries(AshAndIronTestCase):
         st = self.session.run_steps("temper_cap", steps, reset_save=False)
         w_rec = next(w for w in st["inventory"]["weapons"] if w["id"] == "ForgottenBlade")
         self.assertEqual(w_rec["temper"], 5)
-        self.assertIn("maximum", st["world"]["last_interaction_message"].lower())
+        # Verify 6th temper is blocked by 4-tier smithing material requirement
+        self.assertIn("insufficient", st["world"]["last_interaction_message"].lower())
+        # Verify +10 MAX_TEMPER_LEVEL hard cap cannot be exceeded
+        max_save = json.loads(self.session.save_path.read_text(encoding="utf-8"))
+        max_save["temper_levels"][0] = 10
+        max_save["ash"] = 50000
+        max_save["pale_ash_slabs"] = 5
+        self.session.save_path.write_text(json.dumps(max_save), encoding="utf-8")
+        st_max = self.session.run_steps(
+            "temper_max_10",
+            [
+                {"action": "ApproachLandmark", "target": "SanctuaryTomb"},
+                {"action": "Press", "button": "A"},
+                {"action": "Wait", "duration_ms": 80},
+                {"action": "SelectMenuOption", "label": "Temper Armament", "arg": "ForgottenBlade"},
+            ],
+            reset_save=False,
+        )
+        w_max = next(w for w in st_max["inventory"]["weapons"] if w["id"] == "ForgottenBlade")
+        self.assertEqual(w_max["temper"], 10)
+        self.assertIn("maximum", st_max["world"]["last_interaction_message"].lower())
 
     def test_t2_f6_02_tempering_blocked_with_zero_ash(self) -> None:
         st = self.session.run_steps(
@@ -520,7 +541,7 @@ class TestTier2F8SpikeTombBoundaries(AshAndIronTestCase):
         self.assertTrue(any("you died" in ev.lower() for ev in respawned["events"]))
         self.assertEqual(respawned["app_state"], "Playing")
         self.assertEqual(respawned["player"]["zone"], "SunkenBasin")
-        self.assertEqual(respawned["world"]["last_tomb"], 1)
+        self.assertEqual(respawned["world"]["last_tomb"], 2)
 
     def test_t2_f8_04_resting_with_full_hp_and_vials_does_not_overflow(self) -> None:
         st = self.session.run_steps(
@@ -647,7 +668,7 @@ class TestTier2F10WorldBoundaries(AshAndIronTestCase):
             ],
             reset_save=True,
         )
-        self.assertEqual(st["player"]["pos"][1], 0.0)
+        self.assertEqual(st["player"]["pos"][1], 28.0)
 
     def test_t2_f10_02_rapid_zone_boundary_oscillation(self) -> None:
         steps = [{"action": "NewGame"}]
@@ -744,7 +765,7 @@ class TestTier2F11ShortcutBoundaries(AshAndIronTestCase):
             ],
             reset_save=True,
         )
-        self.assertEqual(st["player"]["zone"], "AshenSanctuary")
+        self.assertEqual(st["player"]["zone"], "FrostpeakOverlook")
 
     def test_t2_f11_03_reactivating_unlocked_shortcut_is_idempotent(self) -> None:
         st = self.session.run_steps(
@@ -1125,20 +1146,20 @@ class TestTier2F15SaveAndUiBoundaries(AshAndIronTestCase):
     def test_t2_f15_01_corrupted_json_save_recovers_gracefully(self) -> None:
         self.session.save_path.write_text("{corrupt_json:::", encoding="utf-8")
         _, st = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(st["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
         self.assertEqual(st["player"]["level"], 1)
 
     def test_t2_f15_02_empty_zero_byte_save_recovers_gracefully(self) -> None:
         self.session.save_path.write_text("", encoding="utf-8")
         _, st = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(st["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
 
     def test_t2_f15_03_missing_save_file_initializes_defaults(self) -> None:
         if self.session.save_path.exists():
             self.session.save_path.unlink()
         _, st = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
         self.assertEqual(st["app_state"], "Playing")
-        self.assertEqual(st["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
 
     def test_t2_f15_04_out_of_bounds_save_indices_sanitized_safely(self) -> None:
         bad_save = {
@@ -1183,7 +1204,7 @@ class TestTier2F15SaveAndUiBoundaries(AshAndIronTestCase):
         self.assertEqual(st["world"]["last_tomb"], 0)
         blade = next(x for x in st["inventory"]["weapons"] if x["id"] == "ForgottenBlade")
         claymore = next(x for x in st["inventory"]["weapons"] if x["id"] == "RustedClaymore")
-        self.assertEqual(blade["temper"], 5)
+        self.assertEqual(blade["temper"], 10)
         self.assertEqual(claymore["temper"], 5)
         self.assertEqual(st["rendering"]["rt_mode"], "Off")
         self.assertEqual(st["rendering"]["rt_quality"], "Medium")

@@ -65,12 +65,12 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
                 {"action": "ConfirmTombWarp", "tomb_index": 0},
                 {"action": "SelectMenuOption", "label": "Ascend", "arg": "STR"},
                 {"action": "SelectMenuOption", "label": "Temper Armament", "arg": "RustedClaymore"},
-                {"action": "ConfirmTombWarp", "tomb_index": 1},
+                {"action": "ConfirmTombWarp", "tomb_index": 2},
                 {"action": "SelectMenuOption", "label": "Emerge"},
             ],
             reset_save=False,
         )
-        self.assertEqual(s1["world"]["discovered_tombs"], [True, True])
+        self.assertEqual(s1["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
         self.assertTrue(s1["world"]["defeated_bosses"][0])
 
         # 6-7: Rust Cloister -> Shortcut 3 -> Malakor -> Sepulcher Nave -> Shortcut 4 -> Vaelor -> Victory
@@ -124,9 +124,9 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             ],
             reset_save=False,
         )
-        self.assertEqual(s2["world"]["discovered_tombs"], [True, True])
-        self.assertEqual(s2["world"]["unlocked_shortcuts"], [True, True, True, True])
-        self.assertEqual(s2["world"]["defeated_bosses"], [True, True, True])
+        self.assertEqual(s2["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(s2["world"]["unlocked_shortcuts"][:4], [True, True, True, True])
+        self.assertEqual(s2["world"]["defeated_bosses"][:3], [True, True, True])
         owned = {w["id"] for w in s2["inventory"]["weapons"]}
         self.assertTrue(
             {"UmbralStiletto", "OssuaryGreathammer", "GreatswordOfThePaleFlame"}.issubset(owned)
@@ -200,7 +200,7 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             ],
             reset_save=False,
         )
-        self.assertEqual(reclaimed["world"]["last_tomb"], 1)
+        self.assertEqual(reclaimed["world"]["last_tomb"], 2)
         self.assertEqual(reclaimed["player"]["ash"], ash_earned)
         self.assertEqual(reclaimed["player"]["hp"], reclaimed["player"]["max_hp"])
 
@@ -299,13 +299,13 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             reset_save=False,
         )
         _, resumed = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(resumed["world"]["discovered_tombs"], [True, True])
+        self.assertEqual(resumed["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
         self.assertTrue(resumed["world"]["unlocked_shortcuts"][0])
         self.assertTrue(resumed["world"]["defeated_bosses"][0])
 
         self.session.save_path.write_text("{truncated_json", encoding="utf-8")
         _, recovered = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(recovered["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(recovered["world"]["discovered_tombs"], [True] + [False] * 7)
 
         res = self.session.reset_save()
         self.assertEqual(res.returncode, 0)

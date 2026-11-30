@@ -1813,7 +1813,7 @@ impl World3D {
         }
 
         // =====================================================================
-        // ZONE 10: FROSTFANG ABYSS (Dungeon #5 — EARLY-ACCESS Lv 18-24 Glacial Chasm!)
+        // ZONE 10: FROSTFANG ABYSS (Dungeon #5 -- EARLY-ACCESS Lv 18-24 Glacial Chasm!)
         // X: +72..+142, Z: +82..+156 (Rim Y=24 -> Ice Stair -> Lower Vault Y=12)
         // =====================================================================
         b.add_floor_flat(72.0, 102.0, 82.0, 122.0, 24.0, ZoneId::FrostfangAbyss, glacial_ice, MAT_ICE, None, None, MASK_STATIC);
@@ -1839,7 +1839,7 @@ impl World3D {
         b.add_brazier_collided(Vec3::new(118.0, 12.0, 138.0), true, Rgb::PALE_FLAME, 20.0, 2.0);
 
         // =====================================================================
-        // ZONE 9: DROWNED ARCHIVE (Dungeon #4 — Arcane Water Dungeon Lv 14-20)
+        // ZONE 9: DROWNED ARCHIVE (Dungeon #4 -- Arcane Water Dungeon Lv 14-20)
         // X: +104..+164, Z: +156..+224 (Upper Y=12 -> Stair -> Flooded Archive Y=2)
         // =====================================================================
         b.add_floor_flat(96.0, 124.0, 178.0, 188.0, 12.0, ZoneId::SunkenVaults, wet_marble, MAT_STONE, None, None, MASK_STATIC);
@@ -1873,7 +1873,7 @@ impl World3D {
         b.static_lights.push(PointLight::new(Vec3::new(134.0, 9.0, 208.0), Rgb::new(110, 175, 250), 28.0, 1.9));
 
         // =====================================================================
-        // ZONE 11: OBSIDIAN CINDER TRENCH (Dungeon #6 — EARLY-ACCESS Lv 20-26!)
+        // ZONE 11: OBSIDIAN CINDER TRENCH (Dungeon #6 -- EARLY-ACCESS Lv 20-26!)
         // Basalt Gorge: X: -114..-102, Z: +124..+156 (Y: 2 -> -12)
         // Trench: X: -148..-84, Z: +68..+124, Y = -12.0
         // =====================================================================
@@ -1991,7 +1991,7 @@ impl World3D {
         }
 
         // =====================================================================
-        // ZONE 14: THE ABYSSAL GAOL (Dungeon #9 — Ultra-Endgame Prison Lv 34-42!)
+        // ZONE 14: THE ABYSSAL GAOL (Dungeon #9 -- Ultra-Endgame Prison Lv 34-42!)
         // X: -196..-132, Z: +236..+308 (Upper Tier Y=12 -> Stair -> Deep Cells Y=-4)
         // =====================================================================
         b.add_floor_flat(-168.0, -132.0, 236.0, 268.0, 12.0, ZoneId::AbyssalGaol, crypt_stone.scale(0.75), MAT_METAL, None, None, MASK_STATIC);

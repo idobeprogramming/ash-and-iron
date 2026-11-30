@@ -18,23 +18,47 @@ ZONES: tuple[str, ...] = (
     "OssuarySpan",
     "SepulcherNave",
     "AltarOfAsh",
+    "TorchProcessional",
+    "FrostpeakOverlook",
+    "BlightedHollow",
+    "SunkenVaults",
+    "FrostfangAbyss",
+    "CinderTrench",
+    "GrandViaduct",
+    "CalderaCastle",
+    "AbyssalGaol",
+    "CalderaThrone",
 )
 
 OPEN_AREAS: tuple[str, ...] = (
     "AshenSanctuary",
+    "FrostpeakOverlook",
     "WindsweptGraveyard",
     "SunkenBasin",
+    "GrandViaduct",
 )
 
 DUNGEONS: tuple[str, ...] = (
     "WeepingCatacombs",
     "RustCloister",
     "SepulcherNave",
+    "BlightedHollow",
+    "SunkenVaults",
+    "FrostfangAbyss",
+    "CinderTrench",
+    "CalderaCastle",
+    "AbyssalGaol",
 )
 
 TOMBS: tuple[str, ...] = (
     "SanctuaryTomb",
+    "FrostpeakTomb",
     "SunkenBasinTomb",
+    "BelfryTomb",
+    "FrostfangTomb",
+    "ViaductTomb",
+    "CalderaTomb",
+    "ArchiveTomb",
 )
 
 SHORTCUTS: tuple[str, ...] = (
@@ -42,6 +66,11 @@ SHORTCUTS: tuple[str, ...] = (
     "PortcullisLever",
     "IronDrawbridge",
     "SanctuaryCageLift",
+    "CatacombsAbyssGate",
+    "BlightedHollowLift",
+    "CalderaMineLift",
+    "VolcanoInnerGate",
+    "GaolViaductGate",
 )
 
 WEAPON_CATEGORIES: tuple[str, ...] = (
@@ -103,6 +132,7 @@ ITEMS: tuple[str, ...] = (
     "CinderResin",
     "RimeResin",
     "CinderShard",
+    "AshenManaPhial",
 )
 
 STANDARD_ENEMIES: tuple[str, ...] = (
@@ -114,14 +144,17 @@ STANDARD_ENEMIES: tuple[str, ...] = (
     "ShadowStalker",
 )
 
-BOSSES: tuple[str, ...] = ("Syrith", "Malakor", "Vaelor")
+BOSSES: tuple[str, ...] = ("Syrith", "Malakor", "Vaelor", "Ignis")
 
 APP_STATES: tuple[str, ...] = (
     "Title",
+    "ProfileSelect",
+    "CharacterCreation",
     "Playing",
     "SpikeTombAnim",
     "SpikeTombMenu",
     "Inventory",
+    "NpcDialogue",
     "Dead",
     "Victory",
 )
@@ -417,12 +450,12 @@ def validate_dump_state(data: dict[str, Any]) -> None:
     ):
         if wkey not in world:
             raise AssertionError(f"Missing world.{wkey}")
-    if world["total_tombs"] != 2 or len(world["discovered_tombs"]) != 2:
-        raise AssertionError(f"Expected strictly 2 Spike Tombs, got {world['total_tombs']}")
-    if len(world["unlocked_shortcuts"]) != 4:
-        raise AssertionError(f"Expected 4 shortcuts, got {len(world['unlocked_shortcuts'])}")
-    if len(world["defeated_bosses"]) != 3:
-        raise AssertionError(f"Expected 3 bosses, got {len(world['defeated_bosses'])}")
+    if world["total_tombs"] != 8 or len(world["discovered_tombs"]) != 8:
+        raise AssertionError(f"Expected 8 Spike Tombs, got {world['total_tombs']} / {len(world['discovered_tombs'])}")
+    if len(world["unlocked_shortcuts"]) != 9:
+        raise AssertionError(f"Expected 9 shortcuts, got {len(world['unlocked_shortcuts'])}")
+    if len(world["defeated_bosses"]) != 4:
+        raise AssertionError(f"Expected 4 bosses, got {len(world['defeated_bosses'])}")
     _assert_finite(world["flashbang_room_light_timer_s"], "world.flashbang_room_light_timer_s")
     _assert_finite(world["flash_light_intensity"], "world.flash_light_intensity")
     _assert_finite(world["ambient_luminance"], "world.ambient_luminance")

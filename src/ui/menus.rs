@@ -320,7 +320,7 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     let w_lvl = state.player.temper_levels[chosen_w.index()];
     let temper_line = if let Some(cost) = temper_cost(w_lvl) {
         format!(
-            "Temper Weapon    < {} +{} > ({} {}, {} Ash)",
+            "Temper Armament  < {} +{} > ({} {}, {} Ash)",
             chosen_w.stats().name,
             w_lvl,
             cost.shards,
@@ -328,7 +328,7 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
             cost.ash
         )
     } else {
-        format!("Temper Weapon    < {} +{} > (MAX +{})", chosen_w.stats().name, w_lvl, MAX_TEMPER_LEVEL)
+        format!("Temper Armament  < {} +{} > (MAX +{})", chosen_w.stats().name, w_lvl, MAX_TEMPER_LEVEL)
     };
 
     let infs = crate::game::weapons::WeaponInfusion::ALL;

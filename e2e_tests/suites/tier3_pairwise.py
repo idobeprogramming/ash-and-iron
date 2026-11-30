@@ -125,7 +125,7 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
                 {"action": "Press", "button": "A"},
                 {"action": "Wait", "duration_ms": 80},
                 {"action": "ConfirmTombWarp", "tomb_index": 0},
-                {"action": "ConfirmTombWarp", "tomb_index": 1},
+                {"action": "ConfirmTombWarp", "tomb_index": 2},
                 {"action": "SelectMenuOption", "label": "Emerge"},
                 {"action": "NavigateToZone", "zone": "RustCloister"},
                 {"action": "ApproachLandmark", "target": "Bloodstain"},
@@ -342,7 +342,7 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
             reset_save=True,
         )
         self.assertEqual(st["player"]["backstabs_landed"], 1)
-        knight = next(e for e in st["world"]["enemies"] if e["kind"] == "BlackIronKnight")
+        knight = next(e for e in st["world"]["enemies"] if e["id"] == "BlackIronKnight_01")
         self.assertIn("Bleed", knight["status"])
 
     def test_t3_14_f14_f6_f12_umbral_stiletto_shadowstep_lunge_evades_swing(self) -> None:
@@ -375,7 +375,7 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
             reset_save=False,
         )
         self.assertTrue(any("Earthshatter Slam" in ev for ev in st["events"]))
-        knight = next(e for e in st["world"]["enemies"] if e["kind"] == "BlackIronKnight")
+        knight = next(e for e in st["world"]["enemies"] if e["id"] == "BlackIronKnight_01")
         self.assertIn("Burn", knight["status"])
         self.assertFalse(knight["guarding"])
         self.assertTrue(knight["staggered"])
@@ -421,7 +421,7 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
             ],
             reset_save=False,
         )
-        self.assertEqual(st["world"]["discovered_tombs"], [True, False])
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
         self.assertEqual(st["world"]["tomb_warp_result"], "RejectedUndiscovered")
 
     def test_t3_18_f7_f12_f10_ashen_vial_and_guard_on_ossuary_span(self) -> None:

@@ -54,7 +54,7 @@ pub fn run_bench(
         rows,
     );
     state.app_state = AppState::Playing;
-    state.player.pos = Vec3::new(0.0, 0.0, -3.5);
+    state.player.pos = ZoneId::AshenSanctuary.spawn_pos();
     state.player.zone = ZoneId::AshenSanctuary;
     state.camera.yaw = 0.0;
     state.camera.pitch = 0.16;
@@ -62,7 +62,7 @@ pub fn run_bench(
     // Trigger an active Lumen Flashbang illuminating the sanctuary + wet-stone shrine
     let mut out = CombatOutcomes::default();
     detonate_flashbang(
-        Vec3::new(0.0, 0.2, 2.0),
+        state.player.pos + Vec3::new(0.0, 0.2, 5.0),
         ZoneId::AshenSanctuary,
         &mut state.flashbangs,
         &mut state.enemies,
@@ -170,7 +170,7 @@ pub fn run_bench_gpu(
         rows,
     );
     state.app_state = AppState::Playing;
-    state.player.pos = Vec3::new(0.0, 0.0, -3.5);
+    state.player.pos = ZoneId::AshenSanctuary.spawn_pos();
     state.player.zone = ZoneId::AshenSanctuary;
     state.camera.yaw = 0.0;
     state.camera.pitch = 0.16;
@@ -183,7 +183,7 @@ pub fn run_bench_gpu(
 
     let mut out = CombatOutcomes::default();
     detonate_flashbang(
-        Vec3::new(0.0, 0.2, 2.0),
+        state.player.pos + Vec3::new(0.0, 0.2, 5.0),
         ZoneId::AshenSanctuary,
         &mut state.flashbangs,
         &mut state.enemies,
@@ -607,7 +607,7 @@ pub fn run_headless_script(
         .and_then(|i| state.enemies.get(i))
         .map(|e| e.id.clone());
 
-    let player_json = json!({
+    let mut player_json = json!({
         "zone": state.player.zone.code_name(),
         "pos": [state.player.pos.x, state.player.pos.y, state.player.pos.z],
         "hp": (state.player.hp * 100.0).round() / 100.0,
@@ -620,9 +620,12 @@ pub fn run_headless_script(
         "level": state.player.level,
         "stats": {
             "vit": state.player.vit,
+            "mnd": state.player.mnd,
             "end": state.player.end,
             "str": state.player.str_stat,
             "dex": state.player.dex,
+            "int": state.player.int,
+            "fth": state.player.fth,
             "arc": state.player.arc,
         },
         "camera_mode": state.camera.mode.as_str(),
@@ -651,14 +654,31 @@ pub fn run_headless_script(
         "active_item": item_code_name(active_item_id),
         "input_device": input_device,
     });
+    if let Some(obj) = player_json.as_object_mut() {
+        obj.insert("fp".into(), json!((state.player.fp * 100.0).round() / 100.0));
+        obj.insert("max_fp".into(), json!(state.player.max_fp));
+        obj.insert("large_iron_shards".into(), json!(state.player.large_iron_shards));
+        obj.insert("black_iron_chunks".into(), json!(state.player.black_iron_chunks));
+        obj.insert("pale_ash_slabs".into(), json!(state.player.pale_ash_slabs));
+        obj.insert("item_discovery".into(), json!(state.player.item_discovery()));
+        obj.insert("weapon_transformed".into(), json!(state.player.weapon_transformed));
+        obj.insert("left_hand".into(), json!(state.player.left_hand.label()));
+        obj.insert("active_spell".into(), json!(state.player.active_spell().map(|s| s.stats().name)));
+        obj.insert("equipped_cape".into(), json!(state.player.armor_loadout.cape.stats().name));
+    }
 
     let world_json = json!({
-        "total_tombs": 2,
+        "total_tombs": state.discovered_tombs.len(),
         "discovered_tombs": state.discovered_tombs,
         "last_tomb": state.last_tomb,
         "tomb_warp_result": state.tomb_warp_result.as_str(),
         "unlocked_shortcuts": state.unlocked_shortcuts,
         "defeated_bosses": state.defeated_bosses,
+        "destroyed_walls": state.destroyed_walls,
+        "opened_chests": state.opened_chests,
+        "quest_stages": state.quest_stages,
+        "total_chests": crate::game::loot::CHEST_COUNT,
+        "total_npcs": crate::game::npcs::NPC_COUNT,
         "boss_active": active_boss.map(|b| b.archetype.code_name()),
         "boss_phase": zone_boss.map_or(0, |b| b.phase),
         "boss_armor_cracked": zone_boss.map_or(false, |b| b.armor_cracked),
@@ -1013,13 +1033,22 @@ fn execute_script_step(
                     }
                 }
                 other => {
-                    // Approach enemy by id or archetype code name
-                    if let Some(pos_zone) = state
+                    // Approach enemy by id or archetype code name (prefer current zone first!)
+                    let found = state
                         .enemies
                         .iter()
-                        .find(|e| e.alive && (e.id == other || e.archetype.code_name() == other))
-                        .map(|e| (e.pos, e.zone))
-                    {
+                        .find(|e| {
+                            e.alive
+                                && e.zone == state.player.zone
+                                && (e.id == other || e.archetype.code_name() == other)
+                        })
+                        .or_else(|| {
+                            state.enemies.iter().find(|e| {
+                                e.alive && (e.id == other || e.archetype.code_name() == other)
+                            })
+                        })
+                        .map(|e| (e.pos, e.zone));
+                    if let Some(pos_zone) = found {
                         state.player.zone = pos_zone.1;
                         state.player.pos = pos_zone.0 + Vec3::new(0.0, 0.0, -1.8);
                     }
@@ -1031,16 +1060,13 @@ fn execute_script_step(
             let dir = step.get("direction").and_then(|v| v.as_str()).unwrap_or("forward");
             let dist = step.get("distance").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
             if dir == "behind_target" {
-                *near_landmark = Some("behind_target".to_string());
-                if let Some(ti) = state.locked_target_idx.or_else(|| {
-                    state
-                        .enemies
-                        .iter()
-                        .position(|e| e.alive && e.zone == state.player.zone)
-                }) {
+                if let Some(ti) = select_headless_target(state, near_landmark) {
                     let e = &state.enemies[ti];
                     state.player.pos = e.pos - e.forward() * 1.3;
                     state.player.yaw = e.yaw;
+                    *near_landmark = Some(format!("behind:{}", e.id));
+                } else {
+                    *near_landmark = Some("behind:".to_string());
                 }
             } else {
                 let sign = if dir == "back" { -1.0 } else { 1.0 };
@@ -1273,7 +1299,7 @@ fn headless_button_press(
         }
         "DPadDown" => {
             if state.app_state == AppState::SpikeTombMenu {
-                state.tomb_menu_cursor = (state.tomb_menu_cursor + 1).min(3);
+                state.tomb_menu_cursor = (state.tomb_menu_cursor + 1).min(6);
             } else {
                 state.player.item_belt.next_slot();
             }
@@ -1434,7 +1460,9 @@ fn headless_button_press(
                 let bd = state.player.active_weapon_damage_breakdown();
                 let raw = bd.total * if heavy { stats.heavy_damage_mult } else { 1.0 };
                 let poise = stats.poise_damage * if heavy { 1.45 } else { 1.0 };
-                let backstab = near_landmark.as_deref() == Some("behind_target");
+                let backstab = near_landmark
+                    .as_deref()
+                    .map_or(false, |s| s.starts_with("behind:"));
                 apply_damage_to_enemy(
                     &mut state.enemies[ti],
                     &mut state.player,
@@ -1606,12 +1634,15 @@ fn select_headless_target(state: &GameState, near_landmark: &Option<String>) -> 
         }
     }
     if let Some(ref lm) = near_landmark {
-        if let Some(idx) = state.enemies.iter().position(|e| {
-            e.alive
-                && e.zone == state.player.zone
-                && (e.id == *lm || e.archetype.code_name() == lm.as_str())
-        }) {
-            return Some(idx);
+        let key = lm.strip_prefix("behind:").unwrap_or(lm.as_str());
+        if !key.is_empty() {
+            if let Some(idx) = state.enemies.iter().position(|e| {
+                e.alive
+                    && e.zone == state.player.zone
+                    && (e.id == key || e.archetype.code_name() == key)
+            }) {
+                return Some(idx);
+            }
         }
     }
     state
@@ -1660,7 +1691,7 @@ fn headless_menu_option(state: &mut GameState, label: &str, arg: Option<&Value>)
                 Err(err) => {
                     state.last_interaction_message = match err {
                         crate::game::weapons::TemperError::MaxLevelReached => {
-                            "Armament already at maximum +5 temper".to_string()
+                            "Armament already at maximum +10 temper".to_string()
                         }
                         crate::game::weapons::TemperError::InsufficientShards => {
                             "Insufficient Black Iron Shards".to_string()

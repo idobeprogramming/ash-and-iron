@@ -733,7 +733,7 @@ impl GameState {
     }
 
     pub fn begin_spike_tomb_ritual(&mut self, tomb_idx: usize) {
-        let idx = tomb_idx.min(1);
+        let idx = tomb_idx.min(TOMB_COUNT - 1);
         self.at_tomb_index = Some(idx);
         self.discovered_tombs[idx] = true;
         self.last_tomb = idx;
@@ -1017,7 +1017,7 @@ impl GameState {
     }
 
     pub fn emerge_from_tomb(&mut self) {
-        let tidx = self.at_tomb_index.unwrap_or(self.last_tomb).min(1);
+        let tidx = self.at_tomb_index.unwrap_or(self.last_tomb).min(TOMB_COUNT - 1);
         self.world.tomb_lid_close[tidx] = 0.0;
         let tomb = &self.world.tombs[tidx];
         self.player.pos = tomb.stand_pos;
@@ -1385,7 +1385,7 @@ impl GameState {
     }
 
     pub fn respawn_at_last_tomb(&mut self) {
-        let tidx = self.last_tomb.min(1);
+        let tidx = self.last_tomb.min(TOMB_COUNT - 1);
         let tomb = &self.world.tombs[tidx];
         self.player.pos = tomb.stand_pos;
         self.player.zone = tomb.zone;

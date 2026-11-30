@@ -355,12 +355,32 @@ pub fn apply_damage_to_enemy(
                     out.boss_defeated = Some((bidx, drop_w));
                     out.events.push(format!("Acquired {:?}", drop_w));
                 }
-                if bidx == 1 && player.unlock_armor(ArmorId::BlackIronJuggernaut) {
+                if bidx == 0 {
+                    player.large_iron_shards = player.large_iron_shards.saturating_add(3);
                     out.events
-                        .push("Acquired Black Iron Juggernaut armor".to_string());
-                } else if bidx == 2 && player.unlock_armor(ArmorId::SepulcherLordRegalia) {
+                        .push("Acquired 3 Large Iron Shards".to_string());
+                } else if bidx == 1 {
+                    player.black_iron_chunks = player.black_iron_chunks.saturating_add(6);
                     out.events
-                        .push("Acquired Sepulcher Lord Regalia armor".to_string());
+                        .push("Acquired 6 Black Iron Chunks".to_string());
+                    if player.unlock_armor(ArmorId::BlackIronJuggernaut) {
+                        out.events
+                            .push("Acquired Black Iron Juggernaut armor".to_string());
+                    }
+                } else if bidx == 2 {
+                    player.pale_ash_slabs = player.pale_ash_slabs.saturating_add(1);
+                    out.events.push("Acquired Pale Ash Slab".to_string());
+                    if player.unlock_armor(ArmorId::SepulcherLordRegalia) {
+                        out.events
+                            .push("Acquired Sepulcher Lord Regalia armor".to_string());
+                    }
+                } else if bidx == 3 {
+                    player.pale_ash_slabs = player.pale_ash_slabs.saturating_add(1);
+                    out.events.push("Acquired Pale Ash Slab".to_string());
+                    if player.unlock_armor(ArmorId::CalderaObsidianPlate) {
+                        out.events
+                            .push("Acquired Caldera Obsidian Plate armor".to_string());
+                    }
                 }
             }
         }

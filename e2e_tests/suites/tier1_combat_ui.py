@@ -203,7 +203,7 @@ class TestTier1F13StandardEnemies(AshAndIronTestCase):
             ],
             reset_save=True,
         )
-        knight = next(e for e in knight_cracked["world"]["enemies"] if e["kind"] == "BlackIronKnight")
+        knight = next(e for e in knight_cracked["world"]["enemies"] if e["id"] == "BlackIronKnight_01")
         self.assertLess(knight["hp"], knight["max_hp"])
         self.assertFalse(knight["guarding"])
         self.assertTrue(knight["staggered"])
@@ -312,7 +312,7 @@ class TestTier1F14BossesAndWeaponArts(AshAndIronTestCase):
             reset_save=False,
         )
         self.assertTrue(any("Earthshatter Slam" in ev for ev in state["events"]))
-        knight = next(e for e in state["world"]["enemies"] if e["kind"] == "BlackIronKnight")
+        knight = next(e for e in state["world"]["enemies"] if e["id"] == "BlackIronKnight_01")
         self.assertIn("Burn", knight["status"])
 
     def test_t1_f14_06_pale_flame_weapon_art_pale_ignition_wave_and_3d_light(self) -> None:
@@ -388,9 +388,9 @@ class TestTier1F15EnglishUiAndSave(AshAndIronTestCase):
         )
         _, p2 = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
         self.assertEqual(p2["player"]["ash"], p1["player"]["ash"])
-        self.assertEqual(p2["world"]["discovered_tombs"], [True, True])
+        self.assertEqual(p2["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
         self.assertEqual(p2["world"]["unlocked_shortcuts"], p1["world"]["unlocked_shortcuts"])
-        self.assertEqual(p2["world"]["defeated_bosses"], [True, False, False])
+        self.assertEqual(p2["world"]["defeated_bosses"], [True, False, False, False])
         w_p2 = next(w for w in p2["inventory"]["weapons"] if w["id"] == "ForgottenBlade")
         self.assertEqual(w_p2["temper"], 1)
 
