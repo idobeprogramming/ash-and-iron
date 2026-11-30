@@ -24,6 +24,7 @@ use crate::game::combat::{
     ProjectileKind,
 };
 use crate::game::enemy_ai;
+use crate::game::projectile_fx;
 use crate::game::enemies::{
     spawn_world_enemies, Enemy, EnemyArchetype, INVADER_TRIGGERS,
 };
@@ -179,6 +180,8 @@ pub struct GameState {
     pub inv_tab: usize,
     pub inv_cursor: usize,
     pub inv_preview_yaw: f32,
+    /// Character Creation live 3D preview: `(class index, starting-loadout Player)`.
+    pub creation_preview: Option<(usize, Box<Player>)>,
 
     // Runtime metrics & controls
     pub fps_smoothed: f32,
@@ -318,6 +321,7 @@ impl GameState {
             inv_tab: 0,
             inv_cursor: 0,
             inv_preview_yaw: std::f32::consts::PI,
+            creation_preview: None,
             fps_smoothed: 144.0,
             frame_ms_smoothed: 6.9,
             ticks_simulated: 0,
@@ -430,6 +434,43 @@ impl GameState {
         self.create_class_idx = 0;
         self.create_name = format!("AshKnight{}", self.create_slot + 1);
         self.app_state = AppState::CharacterCreation;
+        self.creation_preview = None;
+        self.ensure_creation_preview();
+        if let Some((_, p)) = &self.creation_preview {
+            // Start facing the camera (which looks back along -forward).
+            self.inv_preview_yaw = p.yaw;
+        }
+    }
+
+    /// Builds (or reuses) the exact starting character of the highlighted class.
+    pub fn ensure_creation_preview(&mut self) {
+        let idx = self.create_class_idx;
+        if self.creation_preview.as_ref().map(|(i, _)| *i) != Some(idx) {
+            let save = CharacterClass::from_index(idx).build_new_save(&self.create_name);
+            self.creation_preview = Some((idx, Box::new(Player::from_save(&save))));
+        }
+    }
+
+    /// Turntable + camera framing for the Character Creation preview (character on the left half).
+    fn update_creation_preview(&mut self, dt: f32, input: &FrameInput) {
+        self.ensure_creation_preview();
+        let spin = input.camera_vec.x;
+        if spin.abs() > 0.05 {
+            self.inv_preview_yaw += spin * dt * 2.6;
+        } else {
+            self.inv_preview_yaw += dt * 0.35;
+        }
+        let Some((_, p)) = &self.creation_preview else {
+            return;
+        };
+        // Shoot from the Torch Processional side so the Spike Tomb and the reflecting pool
+        // form the backdrop instead of standing between the camera and the character.
+        let cam_yaw = p.yaw + std::f32::consts::PI;
+        let cam_fwd = Vec3::new(cam_yaw.sin(), 0.0, cam_yaw.cos());
+        let screen_right = Vec3::new(-cam_yaw.cos(), 0.0, cam_yaw.sin());
+        let focus = p.pos + Vec3::new(0.0, 1.0, 0.0) + screen_right * 1.55;
+        self.camera.pos = focus - cam_fwd * 3.3 + Vec3::new(0.0, 0.35, 0.0);
+        self.camera.target = focus;
     }
 
     pub fn start_profile_with_class(&mut self, slot: usize, class: CharacterClass, name: &str) {
@@ -629,8 +670,10 @@ impl GameState {
                 self.handle_profile_select_input(input);
             }
             AppState::CharacterCreation => {
-                self.camera.update_title_orbit(self.time);
                 self.handle_character_creation_input(input);
+                if self.app_state == AppState::CharacterCreation {
+                    self.update_creation_preview(dt, input);
+                }
             }
             AppState::SpikeTombAnim => {
                 self.step_spike_tomb_ritual(dt);
@@ -1123,8 +1166,10 @@ impl GameState {
         // Frame the player cleanly on the LEFT half of the 3D ray-traced viewport!
         let cam_yaw = self.player.yaw;
         let cam_fwd = Vec3::new(cam_yaw.sin(), 0.0, cam_yaw.cos());
-        let cam_right = Vec3::new(cam_yaw.cos(), 0.0, -cam_yaw.sin());
-        let focus = self.player.pos + Vec3::new(0.0, 1.02, 0.0) + cam_right * 0.78;
+        // Screen-right when looking along `cam_fwd` (+X maps to screen-left in this renderer):
+        // aiming right of the character puts it on the open LEFT half, clear of the panel.
+        let screen_right = Vec3::new(-cam_yaw.cos(), 0.0, cam_yaw.sin());
+        let focus = self.player.pos + Vec3::new(0.0, 1.02, 0.0) + screen_right * 1.45;
         self.camera.pos = focus - cam_fwd * 2.85 + Vec3::new(0.0, 0.28, 0.0);
         self.camera.target = focus;
 
@@ -2056,6 +2101,9 @@ impl GameState {
 
         // Update enemies & AI FSM
         self.step_enemies(dt, dt_ms, &mut outcomes);
+
+        // Glowing particle trails behind every arrow, bolt and spell
+        projectile_fx::emit_trail_particles(&self.projectiles, &mut self.particles, self.time, dt);
 
         // Update flying 3D projectiles
         tick_projectiles(
@@ -3012,7 +3060,10 @@ impl GameState {
         let hide_player = (self.camera.mode == CameraMode::FirstPerson && self.app_state != AppState::Inventory)
             || (self.app_state == AppState::SpikeTombMenu)
             || (self.app_state == AppState::SpikeTombAnim && self.tomb_lid_slammed)
-            || self.app_state == AppState::Title;
+            || matches!(
+                self.app_state,
+                AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation
+            );
         let mut player_pose = self.player.build_pose();
         player_pose.anim_time = self.time;
         let render_yaw = if self.app_state == AppState::Inventory {
@@ -3035,6 +3086,21 @@ impl GameState {
                 0.0,
                 RT_MASK_PLAYER_BODY,
             );
+        }
+
+        // 3b. Character Creation: the exact starting character of the highlighted class
+        if self.app_state == AppState::CharacterCreation {
+            if let Some((_, preview)) = &self.creation_preview {
+                let mut pose = preview.build_pose();
+                pose.anim_time = self.time;
+                let mat = Mat4::from_translation(preview.pos) * Mat4::from_rotation_y(self.inv_preview_yaw);
+                let tris = build_player_mesh(&pose, preview.weapon_mesh_kind());
+                if submit_cpu_raster {
+                    self.renderer.submit_triangles_transformed(&tris, mat, None, 0.0);
+                }
+                self.rt_scene
+                    .push_dynamic_triangles_masked(&tris, mat, None, 0.0, RT_MASK_PLAYER_BODY);
+            }
         }
 
         if let Some((arc_pts, width, col)) = self.player.active_slash_arc() {
@@ -3096,6 +3162,27 @@ impl GameState {
                 }
                 self.rt_scene
                     .push_dynamic_triangles(&ribbon, Mat4::IDENTITY, None, 0.4);
+            }
+        }
+
+        // 4b. In-flight projectiles & spells: real 3D meshes + glowing motion ribbons
+        for p in &self.projectiles {
+            if !self.renderer.is_sphere_visible(p.pos, 2.0) {
+                continue;
+            }
+            let tris = projectile_fx::build_projectile_mesh(p, self.time);
+            let mat = projectile_fx::projectile_transform(p);
+            if submit_cpu_raster {
+                self.renderer.submit_triangles_transformed(&tris, mat, None, 0.0);
+            }
+            self.rt_scene.push_dynamic_triangles(&tris, mat, None, 0.0);
+            if let Some((pts, width, col)) = projectile_fx::projectile_trail(p) {
+                let ribbon = build_slash_ribbon(&pts, width, col);
+                if submit_cpu_raster {
+                    self.renderer.submit_triangles(&ribbon);
+                }
+                self.rt_scene
+                    .push_dynamic_triangles(&ribbon, Mat4::IDENTITY, None, 0.5);
             }
         }
 
@@ -3211,17 +3298,22 @@ impl GameState {
             );
         }
         // Studio key & rim lights during Inventory 3D Character Preview so shiny armor & capes gleam!
-        if self.app_state == AppState::Inventory {
-            let cam_dir = (self.camera.pos - self.player.pos).normalize_or_zero();
+        let studio_anchor = match self.app_state {
+            AppState::Inventory => Some(self.player.pos),
+            AppState::CharacterCreation => self.creation_preview.as_ref().map(|(_, p)| p.pos),
+            _ => None,
+        };
+        if let Some(anchor) = studio_anchor {
+            let cam_dir = (self.camera.pos - anchor).normalize_or_zero();
             let side = Vec3::new(cam_dir.z, 0.0, -cam_dir.x);
             self.lights_scratch.push(PointLight::new(
-                self.player.pos + cam_dir * 2.1 + side * 1.1 + Vec3::new(0.0, 2.2, 0.0),
+                anchor + cam_dir * 2.1 + side * 1.1 + Vec3::new(0.0, 2.2, 0.0),
                 Rgb::new(255, 238, 210),
                 12.0,
                 2.6,
             ));
             self.lights_scratch.push(PointLight::new(
-                self.player.pos - cam_dir * 1.6 - side * 1.2 + Vec3::new(0.0, 1.9, 0.0),
+                anchor - cam_dir * 1.6 - side * 1.2 + Vec3::new(0.0, 1.9, 0.0),
                 Rgb::PALE_FLAME,
                 10.0,
                 1.8,

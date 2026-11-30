@@ -12,6 +12,7 @@ pub mod loot;
 pub mod magic;
 pub mod npcs;
 pub mod player;
+pub mod projectile_fx;
 pub mod save;
 pub mod shields;
 pub mod state;

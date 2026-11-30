@@ -442,6 +442,29 @@ impl ParticleSystem3D {
         });
     }
 
+    /// Glowing puffs shed behind an in-flight projectile or spell.
+    pub fn spawn_projectile_trail(&mut self, pos: Vec3, vel: Vec3, color: Rgb, count: usize, ch_a: char, ch_b: char) {
+        let mut rng = rand::thread_rng();
+        let back = -vel.normalize_or_zero();
+        for _ in 0..count {
+            let jitter = Vec3::new(
+                rng.gen_range(-0.08..0.08),
+                rng.gen_range(-0.08..0.08),
+                rng.gen_range(-0.08..0.08),
+            );
+            self.push_particle(Particle3D {
+                pos: pos + back * rng.gen_range(0.1..0.5) + jitter,
+                vel: back * rng.gen_range(0.3..1.2) + jitter * 4.0,
+                gravity: 0.4,
+                color,
+                ch: if rng.gen_bool(0.5) { ch_a } else { ch_b },
+                life: rng.gen_range(0.18..0.4),
+                max_life: 0.4,
+                emissive: true,
+            });
+        }
+    }
+
     pub fn spawn_spell_burst(&mut self, origin: Vec3, color: Rgb, count: usize) {
         let mut rng = rand::thread_rng();
         for _ in 0..count {
