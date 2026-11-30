@@ -1938,6 +1938,532 @@ pub fn build_destroyable_wall(width: f32, height: f32, depth: f32, color: Rgb) -
     tris
 }
 
+/// Heavy iron-bound crushing ceiling monolith suspended on twin chains (`drop_t`: 0 = hoisted, 1 = slammed to floor).
+pub fn build_crushing_block(drop_t: f32, half_w: f32) -> Vec<Triangle3D> {
+    let t = sanitize_unit(drop_t);
+    let hw = sanitize_dim(half_w, 0.9, 4.0, 1.8);
+    let bottom_y = (1.0 - t) * 4.4 + 0.04;
+    let block_h = 2.2;
+    let top_y = bottom_y + block_h;
+    let ceil_y = 7.4;
+    let mut tris = Vec::with_capacity(64);
+    // Main obsidian-iron crusher body
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hw, bottom_y, -hw),
+        Vec3::new(hw, top_y, hw),
+        Rgb::new(56, 54, 62),
+        MAT_METAL,
+        0.0,
+    );
+    // Bottom spiked iron impact plate
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hw * 0.94, bottom_y - 0.14, -hw * 0.94),
+        Vec3::new(hw * 0.94, bottom_y, hw * 0.94),
+        Rgb::new(155, 162, 175),
+        MAT_POLISHED_METAL,
+        0.0,
+    );
+    // Twin iron winch chains up to ceiling anchor
+    if ceil_y > top_y + 0.1 {
+        for &cx in &[-hw * 0.55, hw * 0.55] {
+            push_box_bounds(
+                &mut tris,
+                Vec3::new(cx - 0.09, top_y, -0.09),
+                Vec3::new(cx + 0.09, ceil_y, 0.09),
+                Rgb::IRON,
+                MAT_METAL,
+                0.0,
+            );
+        }
+    }
+    // Floor impact warning border
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hw, 0.0, -hw),
+        Vec3::new(hw, 0.05, hw),
+        Rgb::RUST,
+        MAT_STONE,
+        0.0,
+    );
+    tris
+}
+
+/// Recessed floor iron rail with a spinning serrated buzzsaw racing along X (`slide_offset` in meters).
+pub fn build_sawblade_trap(slide_offset: f32, spin_angle: f32, track_len: f32) -> Vec<Triangle3D> {
+    let tl = sanitize_dim(track_len, 3.0, 18.0, 7.0);
+    let hl = tl * 0.5;
+    let off = if slide_offset.is_finite() {
+        slide_offset.clamp(-hl + 0.6, hl - 0.6)
+    } else {
+        0.0
+    };
+    let ang = if spin_angle.is_finite() { spin_angle } else { 0.0 };
+    let mut tris = Vec::with_capacity(64);
+    // Dark floor iron track slot
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hl, 0.0, -0.22),
+        Vec3::new(hl, 0.07, 0.22),
+        Rgb::new(34, 30, 34),
+        MAT_METAL,
+        0.0,
+    );
+    // Spinning octagonal steel buzzsaw disc rising out of the slot
+    let mut disc = Vec::with_capacity(40);
+    let r = 0.85;
+    for i in 0..4usize {
+        let a = ang + (i as f32) * (std::f32::consts::FRAC_PI_4);
+        let c = a.cos() * r;
+        let s = a.sin() * r;
+        push_oriented_box(
+            &mut disc,
+            Vec3::new(-c, -s, 0.0),
+            Vec3::new(c, s, 0.0),
+            0.18,
+            0.055,
+            Rgb::new(198, 206, 220),
+            MAT_POLISHED_METAL,
+            0.0,
+        );
+    }
+    push_box_bounds(
+        &mut disc,
+        Vec3::new(-0.22, -0.22, -0.10),
+        Vec3::new(0.22, 0.22, 0.10),
+        Rgb::RUST,
+        MAT_METAL,
+        0.0,
+    );
+    transform_mesh(&mut disc, Mat4::from_translation(Vec3::new(off, 0.52, 0.0)));
+    tris.extend(disc);
+    tris
+}
+
+/// Volcanic floor magma vent that telegraphs ember glow and erupts an incandescent lava column.
+pub fn build_lava_jet_trap(erupt_t: f32) -> Vec<Triangle3D> {
+    let t = sanitize_unit(erupt_t);
+    let mut tris = Vec::with_capacity(48);
+    // Basalt vent collar
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.24, 0.0),
+        1.15,
+        0.92,
+        8,
+        false,
+        true,
+        Rgb::new(42, 34, 38),
+        MAT_STONE,
+        0.0,
+    );
+    // Glowing molten magma grate inside collar
+    let em = 0.45 + t * 1.15;
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.68, 0.18, -0.68),
+        Vec3::new(0.68, 0.27, 0.68),
+        Rgb::EMBER,
+        MAT_EMISSIVE,
+        em,
+    );
+    if t > 0.08 {
+        let h = 0.45 + t * 3.35;
+        let r_bot = 0.42 + t * 0.36;
+        let r_top = 0.18 + t * 0.22;
+        push_frustum_prism(
+            &mut tris,
+            Vec3::new(0.0, 0.24, 0.0),
+            Vec3::new(0.0, h, 0.0),
+            r_bot,
+            r_top,
+            6,
+            false,
+            true,
+            Rgb::new(255, 118, 34),
+            MAT_EMISSIVE,
+            1.45,
+        );
+    }
+    tris
+}
+
+/// Glacial fissure vent that erupts a jagged icy frost spire (`erupt_t`: 0 = dormant, 1 = full geyser).
+pub fn build_frost_geyser_trap(erupt_t: f32) -> Vec<Triangle3D> {
+    let t = sanitize_unit(erupt_t);
+    let mut tris = Vec::with_capacity(48);
+    push_frustum_prism(
+        &mut tris,
+        Vec3::ZERO,
+        Vec3::new(0.0, 0.22, 0.0),
+        1.1,
+        0.85,
+        6,
+        false,
+        true,
+        Rgb::new(115, 160, 205),
+        MAT_ICE,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.55, 0.18, -0.55),
+        Vec3::new(0.55, 0.26, 0.55),
+        Rgb::new(145, 220, 255),
+        MAT_EMISSIVE,
+        0.35 + t * 1.0,
+    );
+    if t > 0.08 {
+        let h = 0.5 + t * 3.1;
+        push_frustum_prism(
+            &mut tris,
+            Vec3::new(0.0, 0.22, 0.0),
+            Vec3::new(0.0, h, 0.0),
+            0.52,
+            0.0,
+            6,
+            false,
+            false,
+            Rgb::new(175, 232, 255),
+            MAT_EMISSIVE,
+            1.2,
+        );
+    }
+    tris
+}
+
+/// Corroded sewer poison grate emitting toxic emerald gas columns.
+pub fn build_poison_vent_trap(erupt_t: f32) -> Vec<Triangle3D> {
+    let t = sanitize_unit(erupt_t);
+    let mut tris = Vec::with_capacity(40);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-1.15, 0.0, -1.15),
+        Vec3::new(1.15, 0.14, 1.15),
+        Rgb::new(52, 66, 48),
+        MAT_METAL,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.78, 0.12, -0.78),
+        Vec3::new(0.78, 0.18, 0.78),
+        Rgb::new(76, 185, 68),
+        MAT_EMISSIVE,
+        0.35 + t * 0.85,
+    );
+    if t > 0.08 {
+        let h = 0.4 + t * 2.2;
+        push_frustum_prism(
+            &mut tris,
+            Vec3::new(0.0, 0.16, 0.0),
+            Vec3::new(0.0, h, 0.0),
+            0.68,
+            0.95,
+            6,
+            false,
+            true,
+            Rgb::new(82, 210, 74),
+            MAT_EMISSIVE,
+            0.95,
+        );
+    }
+    tris
+}
+
+/// Visible floor pressure-plate slab wired to a wall dart-slit ambush.
+pub fn build_pressure_plate(depressed: bool) -> Vec<Triangle3D> {
+    let h = if depressed { 0.04 } else { 0.16 };
+    let mut tris = Vec::with_capacity(24);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-1.05, 0.0, -1.05),
+        Vec3::new(1.05, 0.04, 1.05),
+        Rgb::DARK_STONE,
+        MAT_STONE,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.82, 0.03, -0.82),
+        Vec3::new(0.82, h, 0.82),
+        if depressed { Rgb::BLOOD } else { Rgb::new(124, 118, 108) },
+        MAT_WET_STONE,
+        if depressed { 0.35 } else { 0.0 },
+    );
+    tris
+}
+
+/// Carved gothic stone sarcophagus for crypts, mausoleums, and catacomb chambers.
+pub fn build_sarcophagus(color: Rgb) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(48);
+    // Base plinth
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.78, 0.0, -1.35),
+        Vec3::new(0.78, 0.25, 1.35),
+        color.scale(0.82),
+        MAT_STONE,
+        0.0,
+    );
+    // Main coffin body
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.62, 0.25, -1.18),
+        Vec3::new(0.62, 0.96, 1.18),
+        color,
+        MAT_WET_STONE,
+        0.0,
+    );
+    // Beveled capstone lid
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.68, 0.96, -1.24),
+        Vec3::new(0.68, 1.18, 1.24),
+        color.scale(1.08),
+        MAT_STONE,
+        0.0,
+    );
+    // Cross iron clasp
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.14, 1.18, -0.95),
+        Vec3::new(0.14, 1.26, 0.95),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    tris
+}
+
+/// Iron hanging gibbet cage suspended from dungeon vaults and cavern ceilings.
+pub fn build_hanging_cage(chain_len: f32) -> Vec<Triangle3D> {
+    let cl = sanitize_dim(chain_len, 1.0, 14.0, 4.0);
+    let mut tris = Vec::with_capacity(96);
+    // Top chain from y = 0 down to y = -cl
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.07, -cl, -0.07),
+        Vec3::new(0.07, 0.0, 0.07),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    let top_y = -cl;
+    let bot_y = top_y - 2.1;
+    // Cage top & bottom iron frames
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.62, top_y - 0.10, -0.62),
+        Vec3::new(0.62, top_y, 0.62),
+        Rgb::RUST,
+        MAT_METAL,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.62, bot_y, -0.62),
+        Vec3::new(0.62, bot_y + 0.12, 0.62),
+        Rgb::RUST,
+        MAT_METAL,
+        0.0,
+    );
+    // 4 vertical corner bars
+    for &bx in &[-0.55, 0.55] {
+        for &bz in &[-0.55, 0.55] {
+            push_box_bounds(
+                &mut tris,
+                Vec3::new(bx - 0.06, bot_y, bz - 0.06),
+                Vec3::new(bx + 0.06, top_y, bz + 0.06),
+                Rgb::IRON,
+                MAT_METAL,
+                0.0,
+            );
+        }
+    }
+    tris
+}
+
+/// Hanging forged-iron gothic chandelier with 4 blazing emissive candles.
+pub fn build_chandelier(chain_len: f32, flame_col: Rgb) -> Vec<Triangle3D> {
+    let cl = sanitize_dim(chain_len, 1.0, 14.0, 4.5);
+    let mut tris = Vec::with_capacity(96);
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.08, -cl, -0.08),
+        Vec3::new(0.08, 0.0, 0.08),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    let ring_y = -cl;
+    // Cross iron spokes
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-1.55, ring_y - 0.12, -0.10),
+        Vec3::new(1.55, ring_y + 0.08, 0.10),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.10, ring_y - 0.12, -1.55),
+        Vec3::new(0.10, ring_y + 0.08, 1.55),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    for &(fx, fz) in &[(-1.45, 0.0), (1.45, 0.0), (0.0, -1.45), (0.0, 1.45)] {
+        push_octahedron(
+            &mut tris,
+            Vec3::new(fx, ring_y + 0.34, fz),
+            0.22,
+            0.34,
+            flame_col,
+            MAT_EMISSIVE,
+            1.35,
+        );
+    }
+    tris
+}
+
+/// Weathered dark-fantasy sentinel statue on a carved stone pedestal.
+pub fn build_broken_statue(scale: f32, color: Rgb) -> Vec<Triangle3D> {
+    let s = sanitize_dim(scale, 0.6, 3.0, 1.2);
+    let mut tris = Vec::with_capacity(72);
+    // Pedestal
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.85 * s, 0.0, -0.85 * s),
+        Vec3::new(0.85 * s, 0.85 * s, 0.85 * s),
+        color.scale(0.82),
+        MAT_STONE,
+        0.0,
+    );
+    // Robed lower column
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, 0.85 * s, 0.0),
+        Vec3::new(0.0, 2.35 * s, 0.0),
+        0.58 * s,
+        0.42 * s,
+        6,
+        false,
+        true,
+        color,
+        MAT_WET_STONE,
+        0.0,
+    );
+    // Armored shoulders & hooded helm
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.56 * s, 2.25 * s, -0.32 * s),
+        Vec3::new(0.56 * s, 2.85 * s, 0.32 * s),
+        color.scale(1.06),
+        MAT_STONE,
+        0.0,
+    );
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, 2.85 * s, 0.0),
+        Vec3::new(0.0, 3.45 * s, 0.0),
+        0.28 * s,
+        0.10 * s,
+        6,
+        false,
+        true,
+        color,
+        MAT_STONE,
+        0.0,
+    );
+    // Vertical stone greatsword planted in front
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.08 * s, 0.85 * s, 0.42 * s),
+        Vec3::new(0.08 * s, 2.65 * s, 0.56 * s),
+        Rgb::IRON,
+        MAT_METAL,
+        0.0,
+    );
+    tris
+}
+
+/// Asymmetric ruined stone archway framing scenic valleys, bridges, and broken chapels.
+pub fn build_ruined_archway(span: f32, height: f32, color: Rgb) -> Vec<Triangle3D> {
+    let sp = sanitize_dim(span, 3.0, 24.0, 8.0);
+    let h = sanitize_dim(height, 3.5, 18.0, 7.0);
+    let hs = sp * 0.5;
+    let mut tris = Vec::with_capacity(60);
+    // Full left pillar
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hs - 0.9, 0.0, -0.75),
+        Vec3::new(-hs, h, 0.75),
+        color,
+        MAT_STONE,
+        0.0,
+    );
+    // Crumbled shorter right pillar
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(hs, 0.0, -0.75),
+        Vec3::new(hs + 0.9, h * 0.74, 0.75),
+        color.scale(0.92),
+        MAT_STONE,
+        0.0,
+    );
+    // Partial overhanging broken lintel from left side
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-hs - 0.9, h - 0.95, -0.82),
+        Vec3::new(hs * 0.32, h + 0.15, 0.82),
+        color.scale(0.96),
+        MAT_STONE,
+        0.0,
+    );
+    tris
+}
+
+/// Heavy iron-framed siege ballista mounted on castle battlements and belfry ramparts.
+pub fn build_ballista(color: Rgb) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(60);
+    // Base tripod carriage
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.65, 0.0, -0.85),
+        Vec3::new(0.65, 0.95, 0.85),
+        color.scale(0.75),
+        MAT_STONE,
+        0.0,
+    );
+    // Sloped firing stock
+    push_oriented_box(
+        &mut tris,
+        Vec3::new(0.0, 1.05, -1.25),
+        Vec3::new(0.0, 1.38, 1.35),
+        0.22,
+        0.18,
+        color,
+        MAT_METAL,
+        0.0,
+    );
+    // Heavy iron bow arms
+    push_oriented_box(
+        &mut tris,
+        Vec3::new(-1.55, 1.25, 0.75),
+        Vec3::new(1.55, 1.25, 1.15),
+        0.16,
+        0.14,
+        Rgb::IRON,
+        MAT_POLISHED_METAL,
+        0.0,
+    );
+    tris
+}
+
 // ============================================================================
 // 2. Animated Iron Spike Tomb
 // ============================================================================
@@ -6181,6 +6707,22 @@ mod tests {
         assert_valid_mesh(&ped_orb, "loot_pedestal_orb");
         assert_valid_mesh(&ped_empty, "loot_pedestal_empty");
         assert!(ped_orb.len() > ped_empty.len());
+
+        // Expanded trap & gothic architectural prop meshes
+        assert_valid_mesh(&build_crushing_block(0.0, 1.8), "crushing_block_up");
+        assert_valid_mesh(&build_crushing_block(1.0, 1.8), "crushing_block_down");
+        assert_valid_mesh(&build_sawblade_trap(1.2, 0.7, 7.0), "sawblade_trap");
+        assert_valid_mesh(&build_lava_jet_trap(0.85), "lava_jet_trap");
+        assert_valid_mesh(&build_frost_geyser_trap(0.85), "frost_geyser_trap");
+        assert_valid_mesh(&build_poison_vent_trap(0.85), "poison_vent_trap");
+        assert_valid_mesh(&build_pressure_plate(false), "pressure_plate_up");
+        assert_valid_mesh(&build_pressure_plate(true), "pressure_plate_down");
+        assert_valid_mesh(&build_sarcophagus(Rgb::STONE), "sarcophagus");
+        assert_valid_mesh(&build_hanging_cage(4.0), "hanging_cage");
+        assert_valid_mesh(&build_chandelier(4.5, Rgb::EMBER), "chandelier");
+        assert_valid_mesh(&build_broken_statue(1.2, Rgb::STONE), "broken_statue");
+        assert_valid_mesh(&build_ruined_archway(8.0, 7.0, Rgb::STONE), "ruined_archway");
+        assert_valid_mesh(&build_ballista(Rgb::RUST), "ballista");
     }
 
     #[test]

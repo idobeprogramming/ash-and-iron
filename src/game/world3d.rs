@@ -10,17 +10,18 @@
 //!   and 9 physical DS1-style looping shortcuts.
 
 use crate::engine::mesh::{
-    build_arcane_bookshelf, build_brazier, build_cage_lift, build_castle_tower,
-    build_cavern_arch_segment, build_dead_tree, build_destroyable_wall, build_drawbridge,
-    build_fog_gate, build_gothic_arch, build_gravestone, build_ice_crystal_cluster,
-    build_iron_gate, build_loot_drop_orb, build_loot_pedestal, build_magma_disk, build_magma_sheet,
-    build_moving_platform, build_npc_mesh, build_obsidian_spire, build_pantheon_column,
-    build_pantheon_dome_rib,
-    build_pendulum_blade, build_pillar, build_prison_bars, build_snow_peak, build_snow_pine,
-    build_spike_tomb_base, build_spike_tomb_lid, build_spike_trap, build_staircase,
-    build_stone_parapet, build_treasure_chest, build_wall_block, build_water_disk_ring,
-    build_water_quad,
-    compute_bounding_radius, transform_mesh,
+    build_arcane_bookshelf, build_ballista, build_brazier, build_broken_statue, build_cage_lift,
+    build_castle_tower, build_cavern_arch_segment, build_chandelier, build_crushing_block,
+    build_dead_tree, build_destroyable_wall, build_drawbridge, build_fog_gate,
+    build_frost_geyser_trap, build_gothic_arch, build_gravestone, build_hanging_cage,
+    build_ice_crystal_cluster, build_iron_gate, build_lava_jet_trap, build_loot_drop_orb,
+    build_loot_pedestal, build_magma_disk, build_magma_sheet, build_moving_platform,
+    build_npc_mesh, build_obsidian_spire, build_pantheon_column, build_pantheon_dome_rib,
+    build_pendulum_blade, build_pillar, build_poison_vent_trap, build_pressure_plate,
+    build_prison_bars, build_ruined_archway, build_sarcophagus, build_sawblade_trap,
+    build_snow_peak, build_snow_pine, build_spike_tomb_base, build_spike_tomb_lid,
+    build_spike_trap, build_staircase, build_stone_parapet, build_treasure_chest, build_wall_block,
+    build_water_disk_ring, build_water_quad, compute_bounding_radius, transform_mesh,
 };
 use crate::engine::raytracer::{RtScene, RtSourceTri};
 use crate::engine::renderer3d::{
@@ -580,6 +581,10 @@ pub enum TrapKind {
     PendulumBlade,
     LavaJet,
     DartSlit,
+    CrushingBlock,
+    FrostGeyser,
+    SawbladeTrack,
+    PoisonVent,
 }
 
 #[derive(Debug, Clone)]
@@ -592,6 +597,8 @@ pub struct DungeonTrap {
     pub period: f32,
     pub phase_offset: f32,
     pub damage: f32,
+    /// When true, PendulumBlade / SawbladeTrack oscillates along world Z instead of X.
+    pub axis_z: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -1373,6 +1380,90 @@ impl WorldBuilder {
             None,
             None,
             false,
+        );
+    }
+
+    fn add_sarcophagus_collided(&mut self, pos: Vec3, yaw: f32, color: Rgb) {
+        self.push_mesh(
+            build_sarcophagus(color),
+            Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw),
+            MASK_STATIC,
+        );
+        let (hx, hz) = if yaw.sin().abs() > 0.7 {
+            (1.38, 0.80)
+        } else {
+            (0.80, 1.38)
+        };
+        self.push_wall_aabb(
+            Vec3::new(pos.x - hx, pos.y, pos.z - hz),
+            Vec3::new(pos.x + hx, pos.y + 1.25, pos.z + hz),
+            None,
+            None,
+            None,
+            false,
+        );
+    }
+
+    fn add_statue_collided(&mut self, pos: Vec3, yaw: f32, scale: f32, color: Rgb) {
+        self.push_mesh(
+            build_broken_statue(scale, color),
+            Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw),
+            MASK_STATIC,
+        );
+        let r = 0.85 * scale.clamp(0.6, 3.0);
+        self.push_wall_aabb(
+            Vec3::new(pos.x - r, pos.y, pos.z - r),
+            Vec3::new(pos.x + r, pos.y + 3.4 * scale, pos.z + r),
+            None,
+            None,
+            None,
+            false,
+        );
+    }
+
+    fn add_ballista_collided(&mut self, pos: Vec3, yaw: f32, color: Rgb) {
+        self.push_mesh(
+            build_ballista(color),
+            Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw),
+            MASK_STATIC,
+        );
+        self.push_wall_aabb(
+            Vec3::new(pos.x - 0.9, pos.y, pos.z - 0.9),
+            Vec3::new(pos.x + 0.9, pos.y + 1.5, pos.z + 0.9),
+            None,
+            None,
+            None,
+            false,
+        );
+    }
+
+    fn add_hanging_cage(&mut self, ceiling_pos: Vec3, chain_len: f32) {
+        self.push_mesh(
+            build_hanging_cage(chain_len),
+            Mat4::from_translation(ceiling_pos),
+            MASK_STATIC,
+        );
+    }
+
+    fn add_chandelier(&mut self, ceiling_pos: Vec3, chain_len: f32, flame_col: Rgb, radius: f32) {
+        self.push_mesh(
+            build_chandelier(chain_len, flame_col),
+            Mat4::from_translation(ceiling_pos),
+            MASK_STATIC,
+        );
+        self.static_lights.push(PointLight::new(
+            ceiling_pos - Vec3::new(0.0, chain_len - 0.25, 0.0),
+            flame_col,
+            radius,
+            1.75,
+        ));
+    }
+
+    fn add_ruined_archway(&mut self, pos: Vec3, yaw: f32, span: f32, height: f32, color: Rgb) {
+        self.push_mesh(
+            build_ruined_archway(span, height, color),
+            Mat4::from_translation(pos) * Mat4::from_rotation_y(yaw),
+            MASK_STATIC,
         );
     }
 }
@@ -2410,14 +2501,14 @@ impl World3D {
         ];
 
         let traps = vec![
-            DungeonTrap { id: 0, kind: TrapKind::FloorSpikes, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(66.0, 12.0, 178.0), radius: 1.5, period: 3.4, phase_offset: 0.0, damage: 28.0 },
-            DungeonTrap { id: 1, kind: TrapKind::FloorSpikes, zone: ZoneId::BlightedHollow, pos: Vec3::new(34.0, 4.0, 240.0), radius: 1.6, period: 3.0, phase_offset: 0.8, damage: 34.0 },
-            DungeonTrap { id: 2, kind: TrapKind::PendulumBlade, zone: ZoneId::RustCloister, pos: Vec3::new(-98.0, 12.0, 250.0), radius: 2.2, period: 2.8, phase_offset: 0.0, damage: 46.0 },
-            DungeonTrap { id: 3, kind: TrapKind::LavaJet, zone: ZoneId::CinderTrench, pos: Vec3::new(-116.0, -12.0, 92.0), radius: 2.4, period: 3.6, phase_offset: 1.2, damage: 64.0 },
-            DungeonTrap { id: 4, kind: TrapKind::PendulumBlade, zone: ZoneId::CalderaCastle, pos: Vec3::new(-140.0, 0.0, -26.0), radius: 2.4, period: 2.5, phase_offset: 0.4, damage: 74.0 },
-            DungeonTrap { id: 5, kind: TrapKind::LavaJet, zone: ZoneId::CalderaCastle, pos: Vec3::new(-136.0, -8.0, 10.0), radius: 2.4, period: 3.2, phase_offset: 1.8, damage: 70.0 },
-            DungeonTrap { id: 6, kind: TrapKind::PendulumBlade, zone: ZoneId::AbyssalGaol, pos: Vec3::new(-158.0, -4.0, 300.0), radius: 2.4, period: 2.4, phase_offset: 0.9, damage: 84.0 },
-            DungeonTrap { id: 7, kind: TrapKind::DartSlit, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(72.0, 2.0, 218.0), radius: 1.8, period: 3.8, phase_offset: 1.4, damage: 30.0 },
+            DungeonTrap { id: 0, kind: TrapKind::FloorSpikes, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(66.0, 12.0, 178.0), radius: 1.5, period: 3.4, phase_offset: 0.0, damage: 28.0, axis_z: false },
+            DungeonTrap { id: 1, kind: TrapKind::FloorSpikes, zone: ZoneId::BlightedHollow, pos: Vec3::new(34.0, 4.0, 240.0), radius: 1.6, period: 3.0, phase_offset: 0.8, damage: 34.0, axis_z: false },
+            DungeonTrap { id: 2, kind: TrapKind::PendulumBlade, zone: ZoneId::RustCloister, pos: Vec3::new(-98.0, 12.0, 250.0), radius: 2.2, period: 2.8, phase_offset: 0.0, damage: 46.0, axis_z: false },
+            DungeonTrap { id: 3, kind: TrapKind::LavaJet, zone: ZoneId::CinderTrench, pos: Vec3::new(-116.0, -12.0, 92.0), radius: 2.4, period: 3.6, phase_offset: 1.2, damage: 64.0, axis_z: false },
+            DungeonTrap { id: 4, kind: TrapKind::PendulumBlade, zone: ZoneId::CalderaCastle, pos: Vec3::new(-140.0, 0.0, -26.0), radius: 2.4, period: 2.5, phase_offset: 0.4, damage: 74.0, axis_z: false },
+            DungeonTrap { id: 5, kind: TrapKind::LavaJet, zone: ZoneId::CalderaCastle, pos: Vec3::new(-136.0, -8.0, 10.0), radius: 2.4, period: 3.2, phase_offset: 1.8, damage: 70.0, axis_z: false },
+            DungeonTrap { id: 6, kind: TrapKind::PendulumBlade, zone: ZoneId::AbyssalGaol, pos: Vec3::new(-158.0, -4.0, 300.0), radius: 2.4, period: 2.4, phase_offset: 0.9, damage: 84.0, axis_z: false },
+            DungeonTrap { id: 7, kind: TrapKind::DartSlit, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(72.0, 2.0, 218.0), radius: 1.8, period: 3.8, phase_offset: 1.4, damage: 30.0, axis_z: false },
         ];
 
         // =====================================================================
@@ -2484,6 +2575,43 @@ impl World3D {
             let flick = 0.94 + 0.06 * ((qt * 6.5 + i as f32 * 1.7).sin());
             pl.intensity *= flick;
             out.push(pl);
+        }
+    }
+
+    /// Emits dynamic ray-traced colored lights for erupting Lava Jets, Frost Geysers, and Poison Vents.
+    pub fn collect_trap_lights(&self, time: f32, cam_pos: Vec3, out: &mut Vec<PointLight>) {
+        for tr in &self.traps {
+            if (tr.pos - cam_pos).length_squared() > 64.0 * 64.0 {
+                continue;
+            }
+            let cycle = ((time + tr.phase_offset) / tr.period).fract();
+            match tr.kind {
+                TrapKind::LavaJet if cycle < 0.34 => {
+                    out.push(PointLight::new(
+                        tr.pos + Vec3::new(0.0, 1.8, 0.0),
+                        Rgb::new(255, 110, 32),
+                        16.0,
+                        2.1,
+                    ));
+                }
+                TrapKind::FrostGeyser if cycle < 0.36 => {
+                    out.push(PointLight::new(
+                        tr.pos + Vec3::new(0.0, 1.8, 0.0),
+                        Rgb::new(135, 215, 255),
+                        14.0,
+                        1.85,
+                    ));
+                }
+                TrapKind::PoisonVent if cycle < 0.52 => {
+                    out.push(PointLight::new(
+                        tr.pos + Vec3::new(0.0, 1.2, 0.0),
+                        Rgb::new(82, 210, 74),
+                        10.0,
+                        1.35,
+                    ));
+                }
+                _ => {}
+            }
         }
     }
 
@@ -2559,39 +2687,103 @@ impl World3D {
             rt_scene.push_dynamic_triangles(&mesh, mat, None, 0.0);
         }
 
-        // 4. Animated dungeon traps (spikes & swinging iron pendulum blades!)
+        // 4. Animated dungeon traps (all 8 trap types with telegraphs & real-time RT shadows!)
         for tr in &self.traps {
-            if (tr.pos - cam_pos).length_squared() > 68.0 * 68.0 {
+            if (tr.pos - cam_pos).length_squared() > 74.0 * 74.0 {
                 continue;
             }
             let cycle = ((time + tr.phase_offset) / tr.period).fract();
-            match tr.kind {
+            let rot = if tr.axis_z {
+                Mat4::from_rotation_y(std::f32::consts::FRAC_PI_2)
+            } else {
+                Mat4::IDENTITY
+            };
+            let (mesh, mat) = match tr.kind {
                 TrapKind::FloorSpikes => {
-                    let ext = if cycle < 0.25 {
-                        (cycle / 0.25).clamp(0.0, 1.0)
-                    } else if cycle < 0.55 {
+                    let ext = if cycle >= 0.06 && cycle < 0.14 {
+                        // Telegraph warning: razor tips glint just above grate
+                        0.18
+                    } else if cycle >= 0.14 && cycle <= 0.54 {
                         1.0
+                    } else if cycle > 0.54 && cycle < 0.68 {
+                        1.0 - ((cycle - 0.54) / 0.14)
                     } else {
                         0.0
                     };
-                    let mesh = build_spike_trap(ext);
-                    let mat = Mat4::from_translation(tr.pos);
-                    if submit_cpu_raster {
-                        renderer.submit_triangles_transformed(&mesh, mat, None, 0.0);
-                    }
-                    rt_scene.push_dynamic_triangles(&mesh, mat, None, 0.0);
+                    (build_spike_trap(ext), Mat4::from_translation(tr.pos))
                 }
                 TrapKind::PendulumBlade => {
                     let swing = (cycle * std::f32::consts::TAU).sin() * 0.92;
-                    let mesh = build_pendulum_blade(6.8, swing);
-                    let mat = Mat4::from_translation(tr.pos + Vec3::new(0.0, 0.9, 0.0));
-                    if submit_cpu_raster {
-                        renderer.submit_triangles_transformed(&mesh, mat, None, 0.0);
-                    }
-                    rt_scene.push_dynamic_triangles(&mesh, mat, None, 0.0);
+                    (
+                        build_pendulum_blade(6.8, swing),
+                        Mat4::from_translation(tr.pos + Vec3::new(0.0, 0.9, 0.0)) * rot,
+                    )
                 }
-                _ => {}
+                TrapKind::CrushingBlock => {
+                    let drop_t = if cycle < 0.18 {
+                        // Shudder telegraph at top
+                        (cycle * 40.0).sin().abs() * 0.08
+                    } else if cycle < 0.25 {
+                        // Fast slam down
+                        ((cycle - 0.18) / 0.07).clamp(0.0, 1.0)
+                    } else if cycle < 0.48 {
+                        1.0
+                    } else {
+                        // Slow winch raise back up
+                        (1.0 - (cycle - 0.48) / 0.52).clamp(0.0, 1.0)
+                    };
+                    (
+                        build_crushing_block(drop_t, tr.radius.clamp(1.2, 2.8)),
+                        Mat4::from_translation(tr.pos),
+                    )
+                }
+                TrapKind::SawbladeTrack => {
+                    let half_span = (tr.radius * 2.2).clamp(2.6, 7.5);
+                    let slide = (cycle * std::f32::consts::TAU).sin() * half_span;
+                    let spin = time * 14.0;
+                    (
+                        build_sawblade_trap(slide, spin, half_span * 2.1),
+                        Mat4::from_translation(tr.pos) * rot,
+                    )
+                }
+                TrapKind::LavaJet => {
+                    let erupt = if cycle < 0.34 {
+                        (1.0 - (cycle / 0.34 - 0.45).abs() * 0.6).clamp(0.55, 1.0)
+                    } else if cycle > 0.84 {
+                        // Pre-eruption glow telegraph
+                        0.15
+                    } else {
+                        0.0
+                    };
+                    (build_lava_jet_trap(erupt), Mat4::from_translation(tr.pos))
+                }
+                TrapKind::FrostGeyser => {
+                    let erupt = if cycle < 0.36 {
+                        0.95
+                    } else if cycle > 0.85 {
+                        0.16
+                    } else {
+                        0.0
+                    };
+                    (build_frost_geyser_trap(erupt), Mat4::from_translation(tr.pos))
+                }
+                TrapKind::PoisonVent => {
+                    let erupt = if cycle < 0.52 {
+                        0.7 + 0.3 * (time * 5.0).sin().abs()
+                    } else {
+                        0.12
+                    };
+                    (build_poison_vent_trap(erupt), Mat4::from_translation(tr.pos))
+                }
+                TrapKind::DartSlit => {
+                    let depressed = cycle < 0.16;
+                    (build_pressure_plate(depressed), Mat4::from_translation(tr.pos))
+                }
+            };
+            if submit_cpu_raster {
+                renderer.submit_triangles_transformed(&mesh, mat, None, 0.0);
             }
+            rt_scene.push_dynamic_triangles(&mesh, mat, None, 0.0);
         }
         // 5. Physical 3D Treasure Chests (22 across all 19 zones with animated opening lids!)
         for ch in &self.chests {

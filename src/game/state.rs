@@ -2177,6 +2177,7 @@ impl GameState {
         }
         let invuln = self.player.iframe_timer > 0.0 || self.trap_hit_cooldown > 0.0;
         let traps = self.world.traps.clone();
+        let mut trap_enemy_hits: Vec<(Vec3, f32, f32, f32)> = Vec::new();
         for tr in &traps {
             if tr.zone != self.player.zone {
                 continue;
@@ -2190,42 +2191,153 @@ impl GameState {
                         if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 0.85 {
                             self.apply_trap_hit(tr.damage, 30.0, "Impaled by Floor Spike Trap!", out);
                         }
+                        trap_enemy_hits.push((tr.pos, tr.radius, tr.damage * 0.9, 1.0));
                     }
                 }
                 TrapKind::PendulumBlade => {
-                    let swing_x = (cycle * std::f32::consts::TAU).sin() * 4.6;
-                    let bob_pos = tr.pos + Vec3::new(swing_x, 1.0, 0.0);
+                    let swing = (cycle * std::f32::consts::TAU).sin() * 4.6;
+                    let bob_pos = if tr.axis_z {
+                        tr.pos + Vec3::new(0.0, 1.0, swing)
+                    } else {
+                        tr.pos + Vec3::new(swing, 1.0, 0.0)
+                    };
                     let dist = (self.player.pos + Vec3::Y - bob_pos).length();
-                    if !invuln && dist <= 1.35 {
-                        self.apply_trap_hit(tr.damage, 0.0, "Struck by Iron Pendulum Blade!", out);
+                    if !invuln && dist <= 1.38 {
+                        self.apply_trap_hit(tr.damage, 22.0, "Struck by Iron Pendulum Blade!", out);
                     }
+                    trap_enemy_hits.push((bob_pos, 1.45, tr.damage * 1.15, 2.5));
+                }
+                TrapKind::CrushingBlock => {
+                    if cycle >= 0.22 && cycle <= 0.48 {
+                        if cycle < 0.22 + dt / tr.period && self.player.pos.distance(tr.pos) < 18.0 {
+                            self.camera.add_shake(0.18, 0.22);
+                            self.particles.spawn_sparks(tr.pos + Vec3::new(0.0, 0.2, 0.0), Rgb::ASH, 14);
+                        }
+                        let hw = tr.radius.clamp(1.2, 2.8);
+                        let dx = (self.player.pos.x - tr.pos.x).abs();
+                        let dz = (self.player.pos.z - tr.pos.z).abs();
+                        if !invuln
+                            && dx <= hw
+                            && dz <= hw
+                            && self.player.pos.y < tr.pos.y + 2.4
+                        {
+                            self.apply_trap_hit(tr.damage, 0.0, "Crushed by Falling Iron Monolith!", out);
+                        }
+                        trap_enemy_hits.push((tr.pos, hw + 0.2, tr.damage * 1.3, 2.5));
+                    }
+                }
+                TrapKind::SawbladeTrack => {
+                    let half_span = (tr.radius * 2.2).clamp(2.6, 7.5);
+                    let slide = (cycle * std::f32::consts::TAU).sin() * half_span;
+                    let saw_pos = if tr.axis_z {
+                        tr.pos + Vec3::new(0.0, 0.55, slide)
+                    } else {
+                        tr.pos + Vec3::new(slide, 0.55, 0.0)
+                    };
+                    if (self.time * 24.0).fract() < 0.25 && self.player.pos.distance(saw_pos) < 22.0 {
+                        self.particles.spawn_sparks(saw_pos, Rgb::EMBER, 3);
+                    }
+                    let d_xz = Vec3::new(self.player.pos.x - saw_pos.x, 0.0, self.player.pos.z - saw_pos.z).length();
+                    // Players can jump cleanly OVER the racing floor buzzsaw!
+                    if !invuln && d_xz <= 1.15 && self.player.pos.y < tr.pos.y + 1.15 {
+                        self.apply_trap_hit(tr.damage, 38.0, "Sliced by Spinning Sawblade Track!", out);
+                    }
+                    trap_enemy_hits.push((saw_pos, 1.25, tr.damage, 1.5));
                 }
                 TrapKind::LavaJet => {
                     if cycle < 0.34 {
-                        self.particles.spawn_ember(tr.pos + Vec3::new(0.0, 0.5, 0.0), Rgb::EMBER);
+                        self.particles.spawn_ember(tr.pos + Vec3::new(0.0, 0.6, 0.0), Rgb::EMBER);
                         let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
-                        if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 2.6 {
+                        if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 3.2 {
                             self.apply_trap_hit(tr.damage, 0.0, "Scorched by Volcanic Lava Jet!", out);
                         }
+                        trap_enemy_hits.push((tr.pos, tr.radius, tr.damage * 1.1, 3.2));
+                    } else if cycle > 0.84 && (self.time * 12.0).fract() < 0.3 {
+                        self.particles.spawn_ember(tr.pos + Vec3::new(0.0, 0.3, 0.0), Rgb::EMBER);
+                    }
+                }
+                TrapKind::FrostGeyser => {
+                    if cycle < 0.36 {
+                        self.particles.spawn_sparks(tr.pos + Vec3::new(0.0, 1.2, 0.0), Rgb::new(150, 225, 255), 5);
+                        let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
+                        if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 3.0 {
+                            self.player.stamina = (self.player.stamina - 24.0).max(0.0);
+                            self.apply_trap_hit(tr.damage, 0.0, "Frozen by Glacial Frost Geyser!", out);
+                        }
+                        trap_enemy_hits.push((tr.pos, tr.radius, tr.damage, 3.0));
+                    }
+                }
+                TrapKind::PoisonVent => {
+                    if cycle < 0.52 {
+                        if (self.time * 10.0).fract() < 0.35 {
+                            self.particles.spawn_sparks(tr.pos + Vec3::new(0.0, 0.7, 0.0), Rgb::new(82, 210, 74), 4);
+                        }
+                        let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
+                        if !invuln && d_xz <= tr.radius && self.player.pos.y < tr.pos.y + 2.2 {
+                            self.player.stamina = (self.player.stamina - 16.0).max(0.0);
+                            self.apply_trap_hit(tr.damage, 0.0, "Choked by Toxic Poison Vent!", out);
+                        }
+                        trap_enemy_hits.push((tr.pos, tr.radius, tr.damage * 0.7, 2.2));
                     }
                 }
                 TrapKind::DartSlit => {
-                    if cycle < dt / tr.period && self.player.pos.distance(tr.pos) < 15.0 {
-                        let dir = (self.player.pos - tr.pos).normalize_or_zero();
-                        self.projectiles.push(Projectile3D {
-                            kind: ProjectileKind::CrossbowBolt,
-                            pos: tr.pos + Vec3::new(0.0, 1.15, 0.0),
-                            vel: dir * 18.0,
-                            gravity: 0.0,
-                            damage: tr.damage,
-                            poise_damage: 14.0,
-                            damage_type: DamageType::Thrust,
-                            element: ElementKind::Physical,
-                            color: Rgb::IRON,
-                            life: 1.4,
-                            from_player: false,
-                            zone: tr.zone,
-                        });
+                    let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
+                    let stepped_plate = d_xz <= tr.radius.max(1.25)
+                        && (self.player.pos.y - tr.pos.y).abs() < 0.55
+                        && self.player.is_grounded;
+                    let periodic_fire = cycle < dt / tr.period && self.player.pos.distance(tr.pos) < 15.0;
+                    if stepped_plate && self.trap_hit_cooldown <= 0.0 || periodic_fire {
+                        if stepped_plate {
+                            self.trap_hit_cooldown = 1.1;
+                            self.last_interaction_message = "Pressure Plate triggered Dart Volley!".to_string();
+                        }
+                        let origin = if tr.axis_z {
+                            tr.pos + Vec3::new(0.0, 1.15, -5.5)
+                        } else {
+                            tr.pos + Vec3::new(-5.5, 1.15, 0.0)
+                        };
+                        let base_dir = (self.player.pos + Vec3::new(0.0, 1.0, 0.0) - origin).normalize_or_zero();
+                        let side = Vec3::new(-base_dir.z, 0.0, base_dir.x);
+                        for &spread in &[-0.08f32, 0.0, 0.08] {
+                            let dir = (base_dir + side * spread).normalize_or_zero();
+                            self.projectiles.push(Projectile3D {
+                                kind: ProjectileKind::CrossbowBolt,
+                                pos: origin,
+                                vel: dir * 19.0,
+                                gravity: 0.0,
+                                damage: tr.damage,
+                                poise_damage: 14.0,
+                                damage_type: DamageType::Thrust,
+                                element: ElementKind::Physical,
+                                color: Rgb::IRON,
+                                life: 1.5,
+                                from_player: false,
+                                zone: tr.zone,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        // Emergent Souls-like combat: luring standard enemies into active dungeon traps damages & staggers them!
+        if !trap_enemy_hits.is_empty() && (self.time * 4.0).fract() < dt * 4.0 {
+            for e in &mut self.enemies {
+                if !e.alive || e.archetype.is_boss() || e.zone != self.player.zone {
+                    continue;
+                }
+                for &(tpos, trad, tdmg, th) in &trap_enemy_hits {
+                    let d_xz = Vec3::new(e.pos.x - tpos.x, 0.0, e.pos.z - tpos.z).length();
+                    if d_xz <= trad + 0.55 && (e.pos.y - tpos.y).abs() <= th {
+                        e.hp = (e.hp - tdmg).max(0.0);
+                        e.hit_flash_timer = 0.2;
+                        self.particles.spawn_blood_burst(e.pos + Vec3::Y, e.pos.y, 10, false);
+                        if e.hp <= 0.0 {
+                            e.alive = false;
+                            self.player.ash = self.player.ash.saturating_add(e.ash_reward);
+                            out.events.push(format!("{} slain by Dungeon Trap (+{} Ash)", e.archetype.code_name(), e.ash_reward));
+                        }
+                        break;
                     }
                 }
             }
@@ -3117,8 +3229,10 @@ impl GameState {
                 ));
             }
         }
-        // World braziers & Spike Tomb glows
+        // World braziers, chandeliers, Spike Tomb glows & active elemental trap lights
         self.world.collect_lights(self.time, &mut self.lights_scratch);
+        self.world
+            .collect_trap_lights(self.time, self.camera.pos, &mut self.lights_scratch);
         // Active Flashbangs, Fire patches, Projectiles
         let (fb_amb_boost, fb_intensity) = collect_combat_lights(
             &self.flashbangs,
