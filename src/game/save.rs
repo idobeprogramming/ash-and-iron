@@ -5,6 +5,7 @@ use crate::engine::raytracer::{RtMode, RtQuality};
 use crate::game::armors::ArmorId;
 use crate::game::classes::CharacterClass;
 use crate::game::items::ItemBelt;
+use crate::game::magic::SpellId;
 use crate::game::shields::{CatalystId, HandEquipment, ShieldId, SHIELD_COUNT};
 use crate::game::weapons::{WeaponId, MAX_TEMPER_LEVEL, WEAPON_COUNT};
 use glam::Vec3;
@@ -245,6 +246,13 @@ pub struct SaveData {
     pub shield_temper_levels: [u8; SHIELD_COUNT],
     #[serde(default)]
     pub unlocked_catalysts: Vec<CatalystId>,
+    // Magic spells & attunement
+    #[serde(default)]
+    pub unlocked_spells: Vec<SpellId>,
+    #[serde(default)]
+    pub attuned_spells: Vec<SpellId>,
+    #[serde(default)]
+    pub active_spell_slot: usize,
     #[serde(default)]
     pub equipped_armor: ArmorId,
     #[serde(default = "default_unlocked_armors")]
@@ -311,6 +319,9 @@ impl Default for SaveData {
             unlocked_shields: default_unlocked_shields(),
             shield_temper_levels: [0; SHIELD_COUNT],
             unlocked_catalysts: Vec::new(),
+            unlocked_spells: Vec::new(),
+            attuned_spells: Vec::new(),
+            active_spell_slot: 0,
             equipped_armor: ArmorId::TatteredShroud,
             unlocked_armors: default_unlocked_armors(),
             item_belt: ItemBelt::default(),

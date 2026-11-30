@@ -1025,6 +1025,9 @@ impl GameState {
         if self.player.guard_counter_window > 0.0 {
             self.player.guard_counter_window = (self.player.guard_counter_window - dt).max(0.0);
         }
+        if self.player.iron_vow_timer > 0.0 {
+            self.player.iron_vow_timer = (self.player.iron_vow_timer - dt).max(0.0);
+        }
         if self.player.bleed_buildup > 0.0 {
             self.player.bleed_buildup = (self.player.bleed_buildup - dt * 5.0).max(0.0);
         }
@@ -1081,6 +1084,7 @@ impl GameState {
         let active_w_stats = self.player.active_weapon().stats();
         let mut fat_roll_landed = false;
         let mut release_heavy_charge = false;
+        let mut release_magic_charge = false;
         let mut charge_spark_ready = false;
 
         match &mut self.player.action {
@@ -1096,10 +1100,12 @@ impl GameState {
                 if !prev_full && *elapsed_ms >= *max_charge_ms {
                     charge_spark_ready = true;
                 }
-                if !*is_magic {
-                    if !input.heavy_held || *elapsed_ms >= *max_charge_ms + 240 {
-                        release_heavy_charge = true;
+                if *is_magic {
+                    if !input.cast_held || *elapsed_ms >= *max_charge_ms + 240 {
+                        release_magic_charge = true;
                     }
+                } else if !input.heavy_held || *elapsed_ms >= *max_charge_ms + 240 {
+                    release_heavy_charge = true;
                 }
             }
             PlayerAction::Rolling {
@@ -1227,6 +1233,19 @@ impl GameState {
                 }
             }
         }
+        if release_magic_charge {
+            if let Some((spell, pct)) = self.player.release_spell_cast() {
+                self.orient_player_toward_lock_target();
+                if pct >= 35 {
+                    self.push_event(format!("Released {}% Charged {}", pct, spell.stats().name));
+                }
+            }
+        }
+        if input.cycle_spell {
+            if let Some(sp) = self.player.cycle_spell() {
+                self.last_interaction_message = format!("Active Spell: {}", sp.stats().name);
+            }
+        }
 
         // Trick Weapon Transform (`T` / Y) works both Idle AND mid-combo (Transform Attack!)
         if input.trick_transform {
@@ -1301,6 +1320,14 @@ impl GameState {
                     }
                 } else {
                     self.orient_player_toward_lock_target();
+                }
+            } else if input.cast_spell {
+                match self.player.try_start_charge_spell() {
+                    Ok(_) => self.orient_player_toward_lock_target(),
+                    Err(msg) if msg != "Busy" => {
+                        self.last_interaction_message = msg.to_string();
+                    }
+                    _ => {}
                 }
             } else if input.left_attack {
                 match self.player.try_start_left_hand_attack() {
@@ -1838,6 +1865,13 @@ impl GameState {
                     .spawn_sparks(self.player.pos + Vec3::Y, Rgb::GOLD, 16);
                 out.events
                     .push(format!("Consumed Cinder Shard (+{} Ash)", CINDER_SHARD_ASH_VALUE));
+            }
+            ItemId::AshenManaPhial => {
+                let restore = (self.player.max_fp * 0.65).max(45.0);
+                self.player.fp = (self.player.fp + restore).min(self.player.max_fp);
+                self.particles
+                    .spawn_spell_burst(self.player.pos + Vec3::Y, Rgb::PALE_FLAME, 18);
+                out.events.push("Drank Ashen Mana Phial (+FP)".to_string());
             }
         }
     }
@@ -2411,6 +2445,28 @@ impl GameState {
                 )
                 .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
             );
+        }
+        // Spell-charging glowing RT orb light in player's hands!
+        if let PlayerAction::Charging {
+            elapsed_ms,
+            max_charge_ms,
+            is_magic: true,
+            ..
+        } = self.player.action
+        {
+            if let Some(sp) = self.player.active_spell() {
+                let st = sp.stats();
+                let frac = (elapsed_ms as f32 / max_charge_ms.max(1) as f32).clamp(0.15, 1.0);
+                self.lights_scratch.push(
+                    PointLight::new(
+                        self.player.pos + Vec3::new(0.0, 1.35, 0.0) + self.player.forward() * 0.55,
+                        st.light_color,
+                        st.light_radius * (0.65 + 0.65 * frac),
+                        1.4 + 1.8 * frac,
+                    )
+                    .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
+                );
+            }
         }
         // Luminous Shield RT Light (Obsidian Caldera Greatshield!)
         if let Some(sid) = self.player.equipped_shield() {

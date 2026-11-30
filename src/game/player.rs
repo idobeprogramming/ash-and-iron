@@ -8,6 +8,7 @@ use crate::game::armors::{
     calc_max_equip_load, compute_roll_tier, ArmorId, RollTier, BASE_PLAYER_POISE,
 };
 use crate::game::items::{ItemBelt, ItemId, ResinBuff};
+use crate::game::magic::SpellId;
 use crate::game::save::{BloodstainData, SaveData};
 use crate::game::shields::{CatalystId, HandEquipment, ShieldId, SHIELD_COUNT};
 use crate::game::weapons::{
@@ -29,6 +30,7 @@ pub enum AttackKind {
     LeftWeaponLight,
     DualPowerstance,
     ShieldBash(ShieldId),
+    CastSpell { spell: SpellId, charge_ratio_pct: u8 },
     WeaponArt(WeaponArtKind),
 }
 
@@ -106,6 +108,10 @@ pub struct Player {
     pub unlocked_shields: Vec<ShieldId>,
     pub shield_temper_levels: [u8; SHIELD_COUNT],
     pub unlocked_catalysts: Vec<CatalystId>,
+    pub unlocked_spells: Vec<SpellId>,
+    pub attuned_spells: Vec<SpellId>,
+    pub active_spell_slot: usize,
+    pub iron_vow_timer: f32,
     pub equipped_armor: ArmorId,
     pub unlocked_armors: Vec<ArmorId>,
     pub item_belt: ItemBelt,
@@ -217,6 +223,10 @@ impl Player {
             unlocked_shields: save.unlocked_shields.clone(),
             shield_temper_levels: save.shield_temper_levels,
             unlocked_catalysts: save.unlocked_catalysts.clone(),
+            unlocked_spells: save.unlocked_spells.clone(),
+            attuned_spells: save.attuned_spells.clone(),
+            active_spell_slot: save.active_spell_slot,
+            iron_vow_timer: 0.0,
             equipped_armor: save.equipped_armor,
             unlocked_armors,
             item_belt: save.item_belt.clone(),
@@ -267,6 +277,9 @@ impl Player {
         save.unlocked_shields = self.unlocked_shields.clone();
         save.shield_temper_levels = self.shield_temper_levels;
         save.unlocked_catalysts = self.unlocked_catalysts.clone();
+        save.unlocked_spells = self.unlocked_spells.clone();
+        save.attuned_spells = self.attuned_spells.clone();
+        save.active_spell_slot = self.active_spell_slot;
         save.equipped_armor = self.equipped_armor;
         save.unlocked_armors = self.unlocked_armors.clone();
         save.item_belt = self.item_belt.clone();
@@ -556,6 +569,130 @@ impl Player {
 
     pub fn swap_left_hand_slot(&mut self) {
         self.active_left_slot = 1 - self.active_left_slot;
+    }
+
+    #[inline]
+    pub fn active_spell(&self) -> Option<SpellId> {
+        if self.attuned_spells.is_empty() {
+            return None;
+        }
+        Some(self.attuned_spells[self.active_spell_slot % self.attuned_spells.len()])
+    }
+
+    pub fn cycle_spell(&mut self) -> Option<SpellId> {
+        if self.attuned_spells.is_empty() {
+            return None;
+        }
+        self.active_spell_slot = (self.active_spell_slot + 1) % self.attuned_spells.len();
+        self.active_spell()
+    }
+
+    pub fn unlock_spell(&mut self, spell: SpellId) -> bool {
+        if self.unlocked_spells.contains(&spell) {
+            return false;
+        }
+        self.unlocked_spells.push(spell);
+        // Auto-attune if a Mind slot is free!
+        let max_slots = Self::calc_attunement_slots(self.mnd);
+        if self.attuned_spells.len() < max_slots && !self.attuned_spells.contains(&spell) {
+            self.attuned_spells.push(spell);
+        }
+        true
+    }
+
+    pub fn toggle_attune_spell(&mut self, spell: SpellId) -> Result<bool, &'static str> {
+        if !self.unlocked_spells.contains(&spell) {
+            return Err("Spell not unlocked");
+        }
+        if let Some(pos) = self.attuned_spells.iter().position(|&s| s == spell) {
+            self.attuned_spells.remove(pos);
+            if self.active_spell_slot >= self.attuned_spells.len() && !self.attuned_spells.is_empty() {
+                self.active_spell_slot = 0;
+            }
+            return Ok(false);
+        }
+        let cap = Self::calc_attunement_slots(self.mnd);
+        if self.attuned_spells.len() >= cap {
+            return Err("Attunement slots full (raise MND)");
+        }
+        self.attuned_spells.push(spell);
+        Ok(true)
+    }
+
+    /// Begins Hold-to-Charge Magic Spell casting (`G` key / Catalyst cast).
+    pub fn try_start_charge_spell(&mut self) -> Result<SpellId, &'static str> {
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        let Some(spell) = self.active_spell() else {
+            return Err("No spell attuned");
+        };
+        let st = spell.stats();
+        if self.int < st.req_int || self.fth < st.req_fth {
+            return Err("Insufficient INT/FTH for spell");
+        }
+        if self.fp < st.fp_cost {
+            return Err("Insufficient FP (drink Ashen Mana Phial)");
+        }
+        if self.stamina < st.stamina_cost * 0.6 {
+            return Err("Insufficient stamina");
+        }
+        self.is_guarding = false;
+        let speed = self.cast_speed_mult();
+        let max_charge_ms = (st.max_charge_ms as f32 / speed).round().max(350.0) as u32;
+        self.action = PlayerAction::Charging {
+            elapsed_ms: 0,
+            max_charge_ms,
+            is_left: true,
+            is_magic: true,
+        };
+        Ok(spell)
+    }
+
+    /// Releases a held Magic Spell cast, consuming FP + stamina and firing `AttackKind::CastSpell`!
+    pub fn release_spell_cast(&mut self) -> Option<(SpellId, u8)> {
+        let PlayerAction::Charging {
+            elapsed_ms,
+            max_charge_ms,
+            is_magic,
+            ..
+        } = self.action
+        else {
+            return None;
+        };
+        if !is_magic {
+            return None;
+        }
+        let Some(spell) = self.active_spell() else {
+            self.action = PlayerAction::Idle;
+            return None;
+        };
+        let st = spell.stats();
+        let ratio = (elapsed_ms as f32 / max_charge_ms.max(1) as f32).clamp(0.0, 1.0);
+        let pct = if elapsed_ms < 180 {
+            0
+        } else {
+            (ratio * 100.0).round() as u8
+        };
+        self.fp = (self.fp - st.fp_cost).max(0.0);
+        self.stamina = (self.stamina - st.stamina_cost).max(0.0);
+        self.stamina_regen_delay = 0.50;
+        let speed = self.cast_speed_mult();
+        let windup = ((st.cast_ms as f32 * if pct > 0 { 0.45 } else { 1.0 }) / speed)
+            .round()
+            .max(70.0) as u32;
+        self.action = PlayerAction::Attacking {
+            kind: AttackKind::CastSpell {
+                spell,
+                charge_ratio_pct: pct,
+            },
+            elapsed_ms: 0,
+            windup_ms: windup,
+            active_ms: 130,
+            recovery_ms: 210,
+            hit_emitted: false,
+        };
+        Some((spell, pct))
     }
 
     /// True during Shield Bash active frames (acts as both attack and block!).
@@ -1098,9 +1235,12 @@ impl Player {
         if item == ItemId::AshenVial && self.hp >= self.max_hp - 0.5 {
             return Err("HP already full");
         }
+        if item == ItemId::AshenManaPhial && self.fp >= self.max_fp - 0.5 {
+            return Err("FP already full");
+        }
         self.is_guarding = false;
         let (trigger_ms, total_ms) = match item {
-            ItemId::AshenVial => (260, 620),
+            ItemId::AshenVial | ItemId::AshenManaPhial => (260, 600),
             ItemId::LumenFlashbang | ItemId::PitchFirebomb | ItemId::ThrowingDagger => (110, 320),
             ItemId::BloodResin | ItemId::CinderResin | ItemId::RimeResin => (220, 480),
             ItemId::CinderShard => (140, 300),
@@ -1213,7 +1353,7 @@ impl Player {
                     AttackKind::LeftWeaponLight | AttackKind::ShieldBash(_) => {
                         pose.left_attack_t = progress;
                     }
-                    AttackKind::DualPowerstance => {
+                    AttackKind::DualPowerstance | AttackKind::CastSpell { .. } => {
                         pose.attack_t = progress;
                         pose.left_attack_t = progress;
                         pose.attack_combo = 1;

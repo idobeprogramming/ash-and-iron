@@ -5,7 +5,7 @@ use crate::engine::terminal::Rgb;
 use crate::game::weapons::{ElementKind, StatusKind};
 use serde::{Deserialize, Serialize};
 
-pub const ITEM_COUNT: usize = 8;
+pub const ITEM_COUNT: usize = 9;
 
 pub const RESIN_DURATION_SEC: f32 = 25.0;
 pub const RESIN_BLOOD_DAMAGE_BONUS: f32 = 8.0;
@@ -49,6 +49,7 @@ pub enum ItemId {
     CinderResin = 5,
     RimeResin = 6,
     CinderShard = 7,
+    AshenManaPhial = 8,
 }
 
 impl ItemId {
@@ -63,6 +64,7 @@ impl ItemId {
         ItemId::CinderResin,
         ItemId::RimeResin,
         ItemId::CinderShard,
+        ItemId::AshenManaPhial,
     ];
 
     #[inline]
@@ -81,6 +83,7 @@ impl ItemId {
             5 => Some(ItemId::CinderResin),
             6 => Some(ItemId::RimeResin),
             7 => Some(ItemId::CinderShard),
+            8 => Some(ItemId::AshenManaPhial),
             _ => None,
         }
     }
@@ -208,6 +211,17 @@ const ITEM_SPECS: [ItemSpec; ITEM_COUNT] = [
         refills_from_reserve_on_tomb_rest: false,
         tint: Rgb::GOLD,
     },
+    ItemSpec {
+        id: ItemId::AshenManaPhial,
+        name: "Ashen Mana Phial",
+        short_label: "MANA",
+        description: "Cerulean distilled starlight flask. Restores 65% Focus Points (FP) and refills completely at any Iron Spike Tomb.",
+        carry_cap: 2,
+        reserve_cap: 0,
+        refills_base_on_tomb_rest: true,
+        refills_from_reserve_on_tomb_rest: false,
+        tint: Rgb::PALE_FLAME,
+    },
 ];
 
 /// Returns normalized `[0.0, 1.0]` Lumen Flashbang intensity at `elapsed_sec` after detonation.
@@ -264,6 +278,7 @@ impl ItemBelt {
                 InventoryItem::new(ItemId::CinderResin, 1, 1),
                 InventoryItem::new(ItemId::RimeResin, 1, 1),
                 InventoryItem::new(ItemId::CinderShard, 1, 1),
+                InventoryItem::new(ItemId::AshenManaPhial, 2, 0),
             ],
             active_slot: 0,
         }

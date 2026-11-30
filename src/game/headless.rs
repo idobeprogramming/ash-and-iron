@@ -349,6 +349,7 @@ fn item_code_name(id: ItemId) -> &'static str {
         ItemId::CinderResin => "CinderResin",
         ItemId::RimeResin => "RimeResin",
         ItemId::CinderShard => "CinderShard",
+        ItemId::AshenManaPhial => "AshenManaPhial",
     }
 }
 
@@ -1372,6 +1373,11 @@ fn headless_button_press(
                 ItemId::CinderShard => {
                     state.player.ash = state.player.ash.saturating_add(CINDER_SHARD_ASH_VALUE);
                     out.events.push(format!("Consumed Cinder Shard (+{} Ash)", CINDER_SHARD_ASH_VALUE));
+                }
+                ItemId::AshenManaPhial => {
+                    let restore = (state.player.max_fp * 0.65).max(45.0);
+                    state.player.fp = (state.player.fp + restore).min(state.player.max_fp);
+                    out.events.push("Drank Ashen Mana Phial (+FP)".to_string());
                 }
             }
             state.apply_outcomes(out);

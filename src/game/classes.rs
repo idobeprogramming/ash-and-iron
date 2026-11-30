@@ -4,6 +4,7 @@
 //! starting weapon(s), and class flavor while keeping higher-tier world armors discoverable in the world.
 
 use crate::game::armors::ArmorId;
+use crate::game::magic::SpellId;
 use crate::game::player::Player;
 use crate::game::save::SaveData;
 use crate::game::shields::{CatalystId, HandEquipment, ShieldId};
@@ -127,18 +128,24 @@ impl CharacterClass {
                 save.left_hand_alt = HandEquipment::Shield(ShieldId::AshwoodRoundShield);
                 save.unlocked_shields = vec![ShieldId::AshwoodRoundShield];
                 save.unlocked_catalysts = vec![CatalystId::EmberAshTalisman];
+                save.unlocked_spells = vec![SpellId::VolcanicFireball, SpellId::FlameCombustion];
+                save.attuned_spells = vec![SpellId::VolcanicFireball, SpellId::FlameCombustion];
             }
             Self::PaleScholar => {
                 save.left_hand = HandEquipment::Catalyst(CatalystId::PaleGlintStaff);
                 save.left_hand_alt = HandEquipment::Shield(ShieldId::TatteredBuckler);
                 save.unlocked_shields = vec![ShieldId::TatteredBuckler];
                 save.unlocked_catalysts = vec![CatalystId::PaleGlintStaff];
+                save.unlocked_spells = vec![SpellId::PaleSoulBolt, SpellId::HomingCrystalOrbs];
+                save.attuned_spells = vec![SpellId::PaleSoulBolt, SpellId::HomingCrystalOrbs];
             }
             Self::IronTemplar => {
                 save.left_hand = HandEquipment::Shield(ShieldId::TowerGreatshield);
                 save.left_hand_alt = HandEquipment::Catalyst(CatalystId::EmberAshTalisman);
                 save.unlocked_shields = vec![ShieldId::TowerGreatshield, ShieldId::IronKiteShield];
                 save.unlocked_catalysts = vec![CatalystId::EmberAshTalisman];
+                save.unlocked_spells = vec![SpellId::SacredHeal, SpellId::LightningSpear];
+                save.attuned_spells = vec![SpellId::SacredHeal, SpellId::LightningSpear];
             }
             Self::BloodBandit => {
                 save.left_hand = HandEquipment::Shield(ShieldId::SpikedBoneShield);

@@ -14,6 +14,7 @@ use crate::game::items::{
     FLASHBANG_STAGGER_DURATION_SEC, PITCH_FIREBOMB_BURN_BUILDUP, PITCH_FIREBOMB_DAMAGE,
     PITCH_FIREBOMB_RADIUS, THROWING_DAGGER_DAMAGE, THROWING_DAGGER_POISE_DAMAGE,
 };
+use crate::game::magic::{compute_spell_power, SpellDelivery};
 use crate::game::player::{AttackKind, Player, PlayerAction};
 use crate::game::shields::{compute_shield_bash, HandEquipment};
 use crate::game::weapons::{compute_weapon_damage, DamageType, ElementKind, StatusKind, WeaponArtKind, WeaponId};
@@ -386,6 +387,177 @@ pub fn resolve_player_attack_release(
     let w_id = player.active_weapon();
     let stats = w_id.stats();
     let breakdown = player.active_weapon_damage_breakdown();
+
+    // Handle Ray-Traced Magic Spell Release (12 Chargeable Spells across Sorcery / Pyromancy / Miracle!)
+    if let AttackKind::CastSpell { spell, charge_ratio_pct } = kind {
+        let st = spell.stats();
+        let has_cat = matches!(player.active_left_hand(), HandEquipment::Catalyst(_));
+        let power = compute_spell_power(spell, player.int, player.fth, has_cat, charge_ratio_pct);
+        let dir = if let Some(ti) = locked_target_idx.filter(|&i| i < enemies.len() && enemies[i].alive) {
+            ((enemies[ti].pos + Vec3::new(0.0, 1.1, 0.0)) - (player.pos + Vec3::new(0.0, 1.25, 0.0)))
+                .normalize_or_zero()
+        } else {
+            player.forward()
+        };
+        particles.spawn_spell_burst(player.pos + Vec3::new(0.0, 1.25, 0.0) + dir * 0.5, st.light_color, 20);
+        out.events.push(if charge_ratio_pct >= 50 {
+            format!("Cast Charged {} ({}%)", st.name, charge_ratio_pct)
+        } else {
+            format!("Cast {}", st.name)
+        });
+        match st.delivery {
+            SpellDelivery::SelfHeal => {
+                let heal = power.max(player.max_hp * 0.38);
+                player.hp = (player.hp + heal).min(player.max_hp);
+                player.bleed_buildup = 0.0;
+                flashbangs.push(ActiveFlashbang {
+                    pos: player.pos + Vec3::Y,
+                    zone: player.zone,
+                    elapsed_sec: 0.0,
+                    duration_sec: 1.6,
+                    base_intensity: 0.45,
+                });
+                out.flash_tint = Some((Rgb::GOLD, 0.25));
+            }
+            SpellDelivery::SelfBuff => {
+                player.iron_vow_timer = st.base_power * (1.0 + 0.35 * (charge_ratio_pct as f32 / 100.0));
+                player.poise = player.max_poise + 35.0;
+                particles.spawn_shockwave_ring(player.pos, 2.4, Rgb::GOLD, 18);
+                out.flash_tint = Some((Rgb::GOLD, 0.22));
+            }
+            SpellDelivery::Projectile => {
+                projectiles.push(Projectile3D {
+                    kind: ProjectileKind::ArcaneBolt,
+                    pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + dir * 0.65,
+                    vel: dir * st.projectile_speed.max(20.0),
+                    gravity: 0.0,
+                    damage: power,
+                    poise_damage: st.poise_damage * (1.0 + 0.5 * (charge_ratio_pct as f32 / 100.0)),
+                    damage_type: st.damage_type,
+                    element: st.element,
+                    color: st.light_color,
+                    life: 2.2,
+                    from_player: true,
+                    zone: player.zone,
+                });
+            }
+            SpellDelivery::BurstFan3 => {
+                for bi in -1..=1 {
+                    let rot_dir = glam::Mat3::from_rotation_y(bi as f32 * 0.14) * dir;
+                    projectiles.push(Projectile3D {
+                        kind: ProjectileKind::ArcaneBolt,
+                        pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + rot_dir * 0.65,
+                        vel: rot_dir * st.projectile_speed.max(18.0),
+                        gravity: 0.0,
+                        damage: power,
+                        poise_damage: st.poise_damage,
+                        damage_type: st.damage_type,
+                        element: st.element,
+                        color: st.light_color,
+                        life: 2.0,
+                        from_player: true,
+                        zone: player.zone,
+                    });
+                }
+            }
+            SpellDelivery::ExplosiveOrb => {
+                projectiles.push(Projectile3D {
+                    kind: ProjectileKind::ExplosiveBolt,
+                    pos: player.pos + Vec3::new(0.0, 1.28, 0.0) + dir * 0.65,
+                    vel: dir * st.projectile_speed.max(16.0),
+                    gravity: -4.2,
+                    damage: power,
+                    poise_damage: st.poise_damage,
+                    damage_type: st.damage_type,
+                    element: st.element,
+                    color: st.light_color,
+                    life: 2.4,
+                    from_player: true,
+                    zone: player.zone,
+                });
+            }
+            SpellDelivery::GroundWave => {
+                particles.spawn_shockwave_ring(player.pos + dir * 1.6, 3.2, st.light_color, 26);
+                for step in [2.6f32, 5.4f32] {
+                    fire_patches.push(ActiveFirePatch {
+                        pos: player.pos + dir * step,
+                        zone: player.zone,
+                        radius: 2.8,
+                        remaining_sec: 4.5,
+                        tick_acc: 0.0,
+                        color: st.light_color,
+                        from_player: true,
+                    });
+                }
+                projectiles.push(Projectile3D {
+                    kind: ProjectileKind::PaleFlameWave,
+                    pos: player.pos + Vec3::new(0.0, 0.55, 0.0) + dir * 0.9,
+                    vel: dir * st.projectile_speed.max(14.0),
+                    gravity: 0.0,
+                    damage: power,
+                    poise_damage: st.poise_damage,
+                    damage_type: st.damage_type,
+                    element: st.element,
+                    color: st.light_color,
+                    life: 1.0,
+                    from_player: true,
+                    zone: player.zone,
+                });
+            }
+            SpellDelivery::MeleeSweep | SpellDelivery::RadialBlast => {
+                let is_radial = st.delivery == SpellDelivery::RadialBlast;
+                particles.spawn_shockwave_ring(
+                    player.pos + if is_radial { Vec3::ZERO } else { dir * 1.4 },
+                    st.range.max(2.6),
+                    st.light_color,
+                    28,
+                );
+                if is_radial {
+                    flashbangs.push(ActiveFlashbang {
+                        pos: player.pos + Vec3::Y,
+                        zone: player.zone,
+                        elapsed_sec: 0.0,
+                        duration_sec: 3.5,
+                        base_intensity: 0.72,
+                    });
+                    out.shake_intensity = out.shake_intensity.max(0.32);
+                    out.shake_duration = out.shake_duration.max(0.30);
+                }
+                for e in enemies.iter_mut() {
+                    if !e.alive || e.zone != player.zone {
+                        continue;
+                    }
+                    let to_e = Vec3::new(e.pos.x - player.pos.x, 0.0, e.pos.z - player.pos.z);
+                    let dist = to_e.length();
+                    if dist <= st.range + e.collision_radius + 0.4
+                        && (is_radial || dist < 1.2 || to_e.normalize_or_zero().dot(dir) >= 0.15)
+                    {
+                        if is_radial {
+                            e.illuminated = true;
+                            e.illuminated_timer = 10.0;
+                            e.targetable = true;
+                        }
+                        apply_damage_to_enemy(
+                            e,
+                            player,
+                            power,
+                            st.poise_damage,
+                            st.damage_type,
+                            st.element,
+                            st.status,
+                            true,
+                            false,
+                            1.5,
+                            defeated_bosses,
+                            particles,
+                            out,
+                        );
+                    }
+                }
+            }
+        }
+        return;
+    }
 
     // Handle Shield Bash / Greatshield Slam (Left-Hand Attack with any of 7 Shields!)
     if let AttackKind::ShieldBash(sid) = kind {
@@ -885,7 +1057,8 @@ pub fn resolve_enemy_hit_on_player(
     } else {
         armor.phys_def
     };
-    let mitigated_dmg = (raw_dmg * (1.0 - def_ratio)).max(1.0);
+    let vow_mult = if player.iron_vow_timer > 0.0 { 0.75 } else { 1.0 };
+    let mitigated_dmg = (raw_dmg * (1.0 - def_ratio) * vow_mult).max(1.0);
 
     if player.is_guarding || player.is_shield_bash_guarding() {
         let shield_st = player.equipped_shield().map(|s| s.stats());
