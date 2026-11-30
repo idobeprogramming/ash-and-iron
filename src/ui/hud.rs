@@ -234,55 +234,100 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
         term.draw_bar(bx, by, bw, ratio, Rgb::BLOOD, Rgb::DARK_STONE, HUD_BG);
     }
 
-    // 7. Bottom-Left: Equipped Weapon (+Resin) & Quick Item Belt
+    // 5b. Live Hold-to-Charge Progress Bar (Weapon / Bow / Magic Spell charging!)
+    if let crate::game::player::PlayerAction::Charging {
+        elapsed_ms,
+        max_charge_ms,
+        is_magic,
+        ..
+    } = state.player.action
+    {
+        let ratio = (elapsed_ms as f32 / max_charge_ms.max(1) as f32).clamp(0.0, 1.0);
+        let cw = 26usize.min(w.saturating_sub(14));
+        let cx = w.saturating_sub(cw) / 2;
+        let cy = h.saturating_sub(8);
+        let lbl = if is_magic {
+            format!("CAST CHARGE {:>3.0}%", ratio * 100.0)
+        } else {
+            format!("CHARGE {:>3.0}%", ratio * 100.0)
+        };
+        term.draw_centered_text(cy.saturating_sub(1), &lbl, Rgb::GOLD, HUD_BG, true);
+        let bar_col = if ratio >= 0.99 {
+            Rgb::FLASH_WHITE
+        } else if is_magic {
+            Rgb::PALE_FLAME
+        } else {
+            Rgb::GOLD
+        };
+        term.draw_bar(cx, cy, cw, ratio, bar_col, Rgb::DARK_STONE, HUD_BG);
+    }
+
+    // 7. Bottom-Left: Symmetrical Right/Left Hand, Trick Form, Active Spell, & Quick Item Belt
     let active_w = state.player.active_weapon();
     let temper = state.player.active_weapon_temper();
+    let base_w_name = active_w.stats().active_name(state.player.weapon_transformed);
     let w_name = if temper > 0 {
-        format!("{} +{}", active_w.stats().name, temper)
+        format!("{} +{}", base_w_name, temper)
     } else {
-        active_w.stats().name.to_string()
+        base_w_name.to_string()
+    };
+    let trick_tag = if active_w.is_trick_weapon() {
+        if state.player.weapon_transformed { " [TRICK*]" } else { " [T:TRICK]" }
+    } else {
+        ""
     };
     let resin_str = match &state.player.active_resin {
         Some(r) => format!(" [RESIN {:.0}s]", r.remaining_sec),
         None => String::new(),
     };
+    let vow_str = if state.player.iron_vow_timer > 0.1 {
+        format!(" [VOW {:.0}s]", state.player.iron_vow_timer)
+    } else {
+        String::new()
+    };
+    let lh_label = state.player.active_left_hand().label();
     let w_line = format!(
-        "WPN: {} ({}){}",
-        w_name,
-        active_w.stats().category.label(),
-        resin_str
+        "R: {}{}{} | L: {}{}",
+        w_name, trick_tag, resin_str, lh_label, vow_str
     );
-    term.draw_text(1, h - 2, &w_line, Rgb::IRON, HUD_BG, true);
+    let w_clip = truncate(&w_line, w.saturating_sub(2));
+    term.draw_text(1, h - 2, &w_clip, Rgb::IRON, HUD_BG, true);
 
+    let spell_seg = if let Some(sp) = state.player.active_spell() {
+        format!(" | [G] {} ({:.0}FP)", sp.stats().name, sp.stats().fp_cost)
+    } else {
+        String::new()
+    };
     let item_line = if let Some(inv) = state.player.item_belt.active_item() {
         format!(
-            "ITEM: [{}] {} x{} (Res:{})",
+            "ITEM: [{}] {} x{}{}",
             inv.id.short_label(),
             inv.id.name(),
             inv.carried,
-            inv.reserve
+            spell_seg
         )
     } else {
-        "ITEM: [NONE]".to_string()
+        format!("ITEM: [NONE]{}", spell_seg)
     };
-    term.draw_text(1, h - 1, &item_line, Rgb::FLASH_WHITE, HUD_BG, false);
+    let i_clip = truncate(&item_line, w.saturating_sub(2));
+    term.draw_text(1, h - 1, &i_clip, Rgb::FLASH_WHITE, HUD_BG, false);
 
     // 8. Bottom-Right: Dynamic Controls Legend
     let controls = if state.using_gamepad {
-        "[RB] Atk [RT] Hvy [B] Roll [X] Item [LT] Parry/Art [R3] Lock [Start] Inv"
+        "[RB]R-Atk [RT]HoldChg [LB+RB]L-Atk [Y]Trick [B]Roll [X]Item [Start]Wardrobe"
     } else {
-        "[J] Atk [K] Hvy [Space] Roll [R] Item [U] Parry/Art [Tab] Lock [Esc] Inv"
+        "[J]R-Atk [K]HoldChg [H]L-Atk [F]Jump [T]Trick [G]Spell [I]Wardrobe"
     };
     let cx = w.saturating_sub(controls.len() + 1);
-    if cx > item_line.len() + 2 {
+    if cx > i_clip.len() + 2 {
         term.draw_text(cx, h - 1, controls, Rgb::STONE, HUD_BG, false);
     }
 
     // Latest combat event line at bottom-right above controls
     if let Some(last_ev) = state.event_log.last() {
-        let ev_str = truncate(last_ev, 46);
+        let ev_str = truncate(last_ev, 42);
         let ex = w.saturating_sub(ev_str.len() + 1);
-        if ex > w_line.len() + 2 {
+        if ex > w_clip.len() + 2 {
             term.draw_text(ex, h - 2, &ev_str, Rgb::ASH, HUD_BG, false);
         }
     }

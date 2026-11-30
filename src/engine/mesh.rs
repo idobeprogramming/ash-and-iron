@@ -5239,6 +5239,91 @@ pub fn build_shield_mesh(style: u8) -> Vec<Triangle3D> {
     tris
 }
 
+/// Builds a physical 3D friendly NPC mesh (`role_style`: 0=Keeper, 1=Forgemaster,
+/// 2=Scholar, 3=CalderaKnight, 4=Hunter) with subtle idle breathing sway.
+pub fn build_npc_mesh(cloak_color: Rgb, role_style: u8, time: f32) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(96);
+    let sway = if time.is_finite() { (time * 1.7).sin() * 0.02 } else { 0.0 };
+
+    // Robed lower pedestal / legs
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, 0.0, 0.0),
+        Vec3::new(0.0, 0.92, 0.0),
+        0.30,
+        0.21,
+        6,
+        true,
+        true,
+        Rgb::DARK_STONE.lerp(cloak_color, 0.25),
+        MAT_STONE,
+        0.0,
+    );
+    // Upper torso & cloak mantle
+    let torso_mat = if matches!(role_style, 1 | 3) {
+        MAT_POLISHED_METAL
+    } else {
+        MAT_STONE
+    };
+    push_box_bounds(
+        &mut tris,
+        Vec3::new(-0.23, 0.88, -0.15),
+        Vec3::new(0.23, 1.48 + sway, 0.15),
+        cloak_color.lerp(Rgb::DARK_STONE, 0.45),
+        torso_mat,
+        0.0,
+    );
+    // Flowing cloak back panel
+    push_quad(
+        &mut tris,
+        Vec3::new(-0.26, 1.44 + sway, -0.16),
+        Vec3::new(0.26, 1.44 + sway, -0.16),
+        Vec3::new(0.36, 0.14, -0.28),
+        Vec3::new(-0.36, 0.14, -0.28),
+        cloak_color,
+        MAT_STONE,
+        0.0,
+        true,
+    );
+    // Arms + role-distinct prop (Lantern / Forge Hammer / Starlight Staff / Shield / Hunter Blade)
+    push_oriented_box(&mut tris, Vec3::new(-0.28, 1.40, 0.0), Vec3::new(-0.32, 0.98, 0.18), 0.065, 0.065, Rgb::DARK_STONE, MAT_STONE, 0.0);
+    push_oriented_box(&mut tris, Vec3::new(0.28, 1.40, 0.0), Vec3::new(0.32, 0.98, 0.18), 0.065, 0.065, Rgb::DARK_STONE, MAT_STONE, 0.0);
+
+    match role_style {
+        0 => {
+            // Veyra: hooded pale cowl + glowing starlight lantern
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 1.48, 0.0), Vec3::new(0.0, 1.88 + sway, -0.02), 0.15, 0.04, 6, true, true, cloak_color, MAT_STONE, 0.0);
+            push_octahedron(&mut tris, Vec3::new(-0.34, 1.05, 0.30), 0.08, 0.11, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.4);
+        }
+        1 => {
+            // Doran: broad iron helm + glowing ember smithing hammer
+            push_box_bounds(&mut tris, Vec3::new(-0.14, 1.48, -0.14), Vec3::new(0.14, 1.80 + sway, 0.14), Rgb::IRON, MAT_POLISHED_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(-0.32, 0.85, 0.22), Vec3::new(-0.32, 1.55, 0.28), 0.03, 0.03, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.48, 1.44, 0.18), Vec3::new(-0.16, 1.66, 0.38), Rgb::EMBER, MAT_EMISSIVE, 0.95);
+        }
+        2 => {
+            // Selen: wide scholar hat + Pale Glint Staff
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 1.48, 0.0), Vec3::new(0.0, 1.76 + sway, 0.0), 0.13, 0.11, 6, true, true, Rgb::ASH, MAT_ICE, 0.1);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 1.74 + sway, 0.0), Vec3::new(0.0, 1.78 + sway, 0.0), 0.36, 0.32, 8, true, true, cloak_color, MAT_STONE, 0.0);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 1.78 + sway, 0.0), Vec3::new(0.0, 2.02 + sway, -0.04), 0.13, 0.02, 6, true, true, cloak_color, MAT_STONE, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.34, 0.10, 0.22), Vec3::new(0.34, 1.92, 0.24), 0.025, 0.025, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            push_octahedron(&mut tris, Vec3::new(0.34, 2.02, 0.24), 0.11, 0.15, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.5);
+        }
+        3 => {
+            // Kael: horned Caldera helm + volcanic greatsword planted in front
+            push_box_bounds(&mut tris, Vec3::new(-0.15, 1.48, -0.15), Vec3::new(0.15, 1.82 + sway, 0.15), Rgb::new(46, 36, 40), MAT_METAL, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.09, 1.62, 0.12), Vec3::new(0.09, 1.68, 0.17), Rgb::EMBER, MAT_EMISSIVE, 1.3);
+            push_box_bounds(&mut tris, Vec3::new(-0.04, 0.02, 0.32), Vec3::new(0.04, 1.32, 0.38), Rgb::IRON, MAT_POLISHED_METAL, 0.0);
+        }
+        _ => {
+            // Marrow: peaked hunter tricorne cowl + umbral charm
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 1.48, 0.0), Vec3::new(0.0, 1.90 + sway, -0.04), 0.15, 0.03, 5, true, true, Rgb::ABYSS.lerp(Rgb::UMBRAL, 0.4), MAT_STONE, 0.0);
+            push_octahedron(&mut tris, Vec3::new(0.34, 1.05, 0.28), 0.08, 0.11, Rgb::UMBRAL, MAT_EMISSIVE, 1.45);
+        }
+    }
+    tris
+}
+
 pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triangle3D> {
     let a = compute_pose_angles(pose);
     let rig = compute_player_rig(pose);

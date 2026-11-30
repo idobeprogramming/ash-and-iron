@@ -9,6 +9,7 @@ pub mod headless;
 pub mod items;
 pub mod loot;
 pub mod magic;
+pub mod npcs;
 pub mod player;
 pub mod save;
 pub mod shields;

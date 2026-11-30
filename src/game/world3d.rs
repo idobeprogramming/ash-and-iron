@@ -14,7 +14,8 @@ use crate::engine::mesh::{
     build_cavern_arch_segment, build_dead_tree, build_destroyable_wall, build_drawbridge,
     build_fog_gate, build_gothic_arch, build_gravestone, build_ice_crystal_cluster,
     build_iron_gate, build_loot_drop_orb, build_loot_pedestal, build_magma_disk, build_magma_sheet,
-    build_moving_platform, build_obsidian_spire, build_pantheon_column, build_pantheon_dome_rib,
+    build_moving_platform, build_npc_mesh, build_obsidian_spire, build_pantheon_column,
+    build_pantheon_dome_rib,
     build_pendulum_blade, build_pillar, build_prison_bars, build_snow_peak, build_snow_pine,
     build_spike_tomb_base, build_spike_tomb_lid, build_spike_trap, build_staircase,
     build_stone_parapet, build_treasure_chest, build_wall_block, build_water_disk_ring,
@@ -607,6 +608,7 @@ pub enum InteractableKind {
     Pickup(u32),
     Chest(usize),
     LootDrop(usize),
+    Npc(usize),
     Bloodstain,
 }
 
@@ -628,6 +630,7 @@ pub struct World3D {
     pub pickups: Vec<WorldPickup>,
     pub chests: Vec<crate::game::loot::WorldChest>,
     pub chest_open_t: Vec<f32>,
+    pub npcs: Vec<crate::game::npcs::NpcDef>,
     pub destroyable_walls: Vec<DestroyableWallPoint>,
     pub moving_platforms: Vec<MovingPlatform>,
     pub traps: Vec<DungeonTrap>,
@@ -2455,6 +2458,7 @@ impl World3D {
             pickups,
             chests: crate::game::loot::build_world_chests(),
             chest_open_t: vec![0.0; crate::game::loot::CHEST_COUNT],
+            npcs: crate::game::npcs::build_world_npcs(),
             destroyable_walls,
             moving_platforms,
             traps,
@@ -2597,6 +2601,19 @@ impl World3D {
             );
             let mesh = build_treasure_chest(open_t, rare_gold);
             let mat = Mat4::from_translation(ch.pos) * Mat4::from_rotation_y(ch.yaw);
+            if submit_cpu_raster {
+                renderer.submit_triangles_transformed(&mesh, mat, None, 0.0);
+            }
+            rt_scene.push_dynamic_triangles(&mesh, mat, None, 0.0);
+        }
+
+        // 6. Physical 3D Friendly NPCs (Veyra, Doran, Selen, Kael, Marrow!)
+        for npc in &self.npcs {
+            if (npc.pos - cam_pos).length_squared() > 78.0 * 78.0 {
+                continue;
+            }
+            let mesh = build_npc_mesh(npc.cloak_color, npc.role_style, time + npc.id as f32);
+            let mat = Mat4::from_translation(npc.pos) * Mat4::from_rotation_y(npc.yaw);
             if submit_cpu_raster {
                 renderer.submit_triangles_transformed(&mesh, mat, None, 0.0);
             }
@@ -3418,6 +3435,23 @@ mod tests {
                 !world.point_intersects_solid_wall(ch.pos, 0.45, &locked, &alive_bosses, &intact_walls),
                 "Chest #{} ({}) at {:?} clips inside a solid wall!",
                 ch.id, ch.name, ch.pos
+            );
+        }
+
+        // 7. All 5 Physical 3D NPCs stand cleanly on walkable ground and never clip inside walls!
+        assert_eq!(world.npcs.len(), crate::game::npcs::NPC_COUNT);
+        for npc in &world.npcs {
+            let g = world.sample_ground_full(npc.pos.x, npc.pos.y, npc.pos.z, &locked, &intact_walls);
+            assert!(g.is_some(), "NPC {} at {:?} has no walkable floor!", npc.name, npc.pos);
+            assert!(
+                (g.unwrap().0 - npc.pos.y).abs() <= 0.35,
+                "NPC {} Y mismatch: npc={} floor={}",
+                npc.name, npc.pos.y, g.unwrap().0
+            );
+            assert!(
+                !world.point_intersects_solid_wall(npc.pos, 0.45, &locked, &alive_bosses, &intact_walls),
+                "NPC {} at {:?} clips inside a solid wall!",
+                npc.name, npc.pos
             );
         }
     }

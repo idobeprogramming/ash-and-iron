@@ -18,6 +18,7 @@ pub fn draw_overlays(state: &GameState, term: &mut TerminalBuffer) {
         AppState::SpikeTombAnim => draw_tomb_ritual_overlay(state, term),
         AppState::SpikeTombMenu => draw_spike_tomb_menu(state, term),
         AppState::Inventory => draw_inventory_menu(state, term),
+        AppState::NpcDialogue => draw_npc_dialogue_menu(state, term),
         AppState::Dead => draw_death_overlay(state, term),
         AppState::Victory => draw_victory_overlay(state, term),
         AppState::Playing => {}
@@ -644,6 +645,92 @@ fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
     term.draw_text(bx + 2, by + box_h - 3, &det_c, Rgb::EMBER, PANEL_BG, false);
 
     let hint = "Left/Right: Tab | Up/Down: Pick | Enter: Equip | R: Alt/Full Set | Esc: Close";
+    let hint_c: String = hint.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + box_h - 2, &hint_c, Rgb::STONE, PANEL_BG, false);
+}
+
+fn draw_npc_dialogue_menu(state: &GameState, term: &mut TerminalBuffer) {
+    let Some(nid) = state.active_npc_idx else {
+        return;
+    };
+    let Some(npc) = state.world.npcs.get(nid) else {
+        return;
+    };
+    let w = term.width;
+    let h = term.height;
+    let box_w = 82usize.min(w.saturating_sub(4));
+    let box_h = 24usize.min(h.saturating_sub(2));
+    let bx = w.saturating_sub(box_w) / 2;
+    let by = h.saturating_sub(box_h) / 2;
+
+    term.dim_rect(0, 0, w, h, 0.45);
+    let title = format!("{} - {}", npc.name.to_uppercase(), npc.title);
+    term.draw_box(bx, by, box_w, box_h, npc.cloak_color, PANEL_BG, Some(&title));
+
+    let stage = state.quest_stages.get(nid).copied().unwrap_or(0);
+    let speech = match stage {
+        0 | 1 => npc.dialogue_intro,
+        2 => npc.dialogue_mid,
+        _ => npc.dialogue_done,
+    };
+    let max_chars = box_w.saturating_sub(6);
+    let line1: String = format!("\"{}\"", speech).chars().take(max_chars).collect();
+    let line2: String = format!("\"{}\"", speech).chars().skip(max_chars).take(max_chars).collect();
+    term.draw_text(bx + 3, by + 2, &line1, Rgb::FLASH_WHITE, PANEL_BG, false);
+    if !line2.is_empty() {
+        term.draw_text(bx + 3, by + 3, &line2, Rgb::FLASH_WHITE, PANEL_BG, false);
+    }
+
+    let header = format!(
+        "QUEST: {} [Stage {}/3]  |  YOUR ASH: {}",
+        npc.quest_name, stage, state.player.ash
+    );
+    let hclip: String = header.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + 5, &hclip, Rgb::GOLD, PANEL_BG, true);
+
+    let total_rows = npc.offers.len() + 2;
+    let cursor = state.npc_cursor.min(total_rows.saturating_sub(1));
+    let list_top = by + 7;
+    let max_vis = box_h.saturating_sub(11).max(4);
+    let scroll = if cursor >= max_vis { cursor + 1 - max_vis } else { 0 };
+
+    for row in 0..max_vis {
+        let idx = scroll + row;
+        if idx >= total_rows {
+            break;
+        }
+        let y = list_top + row;
+        let sel = idx == cursor;
+        let fg = if sel { Rgb::GOLD } else { Rgb::ASH };
+        let bg = if sel { SELECT_BG } else { PANEL_BG };
+        let prefix = if sel { ">> " } else { "   " };
+        let txt = if idx == 0 {
+            let act = match stage {
+                0 => "Accept Quest & Claim Starter Aid",
+                1 | 2 => "Check Quest Progress / Claim Milestone Reward",
+                _ => "Quest Completed (Stage 3/3)",
+            };
+            format!("{}[QUEST] {}", prefix, act)
+        } else if idx <= npc.offers.len() {
+            let o = npc.offers[idx - 1];
+            let afford = if state.player.ash >= o.cost_ash { "BUY" } else { "LOW ASH" };
+            format!("{}[SHOP]  {:<34} {:>5} Ash [{}]", prefix, o.label, o.cost_ash, afford)
+        } else {
+            format!("{}Leave {}", prefix, npc.name)
+        };
+        let clip: String = txt.chars().take(box_w.saturating_sub(4)).collect();
+        term.draw_text(bx + 2, y, &clip, fg, bg, sel);
+    }
+
+    let msg = if !state.last_interaction_message.is_empty() {
+        state.last_interaction_message.as_str()
+    } else {
+        npc.quest_hint
+    };
+    let mclip: String = msg.chars().take(box_w.saturating_sub(4)).collect();
+    term.draw_text(bx + 2, by + box_h - 3, &mclip, Rgb::EMBER, PANEL_BG, false);
+
+    let hint = "Up/Down: Select | [A]/Enter: Quest or Purchase | [B]/Esc: Leave";
     let hint_c: String = hint.chars().take(box_w.saturating_sub(4)).collect();
     term.draw_text(bx + 2, by + box_h - 2, &hint_c, Rgb::STONE, PANEL_BG, false);
 }

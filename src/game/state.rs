@@ -37,7 +37,7 @@ use crate::game::save::{
     default_save_path, delete_profile_at, list_profile_summaries, load_or_default_at_path,
     profile_save_path, profiles_dir, save_to_path, BloodstainData, ProfileSummary, SaveData,
     SaveLoadStatus, BOSS_COUNT, CHEST_COUNT, DESTROYABLE_WALL_COUNT, INVADER_COUNT, MAX_PROFILES,
-    SHORTCUT_COUNT, TOMB_COUNT,
+    NPC_COUNT, SHORTCUT_COUNT, TOMB_COUNT,
 };
 use crate::game::weapons::{DamageType, ElementKind, SmithingMaterial};
 use crate::game::world3d::{
@@ -55,6 +55,7 @@ pub enum AppState {
     SpikeTombAnim,
     SpikeTombMenu,
     Inventory,
+    NpcDialogue,
     Dead,
     Victory,
 }
@@ -69,6 +70,7 @@ impl AppState {
             Self::SpikeTombAnim => "SpikeTombAnim",
             Self::SpikeTombMenu => "SpikeTombMenu",
             Self::Inventory => "Inventory",
+            Self::NpcDialogue => "NpcDialogue",
             Self::Dead => "Dead",
             Self::Victory => "Victory",
         }
@@ -134,6 +136,9 @@ pub struct GameState {
     pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
     pub defeated_invaders: [bool; INVADER_COUNT],
     pub opened_chests: [bool; CHEST_COUNT],
+    pub quest_stages: [u8; NPC_COUNT],
+    pub active_npc_idx: Option<usize>,
+    pub npc_cursor: usize,
     pub world_drops: Vec<WorldDrop>,
     pub loot_roll_counter: u64,
     pub pending_invader: Option<PendingInvader>,
@@ -237,6 +242,7 @@ impl GameState {
         let destroyed_walls = save_data.destroyed_walls;
         let defeated_invaders = save_data.defeated_invaders;
         let opened_chests = save_data.opened_chests;
+        let quest_stages = save_data.quest_stages;
         let mut world = world;
         for (i, &opened) in opened_chests.iter().enumerate() {
             if opened && i < world.chest_open_t.len() {
@@ -271,6 +277,9 @@ impl GameState {
             destroyed_walls,
             defeated_invaders,
             opened_chests,
+            quest_stages,
+            active_npc_idx: None,
+            npc_cursor: 0,
             world_drops: Vec::new(),
             loot_roll_counter: 1,
             pending_invader: None,
@@ -350,6 +359,7 @@ impl GameState {
         self.save_data.destroyed_walls = self.destroyed_walls;
         self.save_data.defeated_invaders = self.defeated_invaders;
         self.save_data.opened_chests = self.opened_chests;
+        self.save_data.quest_stages = self.quest_stages;
         self.save_data.collected_pickups = self.collected_pickups.clone();
         self.save_data.rt_mode = self.rt_config.mode;
         self.save_data.rt_quality = self.rt_config.quality;
@@ -416,6 +426,9 @@ impl GameState {
         self.destroyed_walls = self.save_data.destroyed_walls;
         self.defeated_invaders = self.save_data.defeated_invaders;
         self.opened_chests = self.save_data.opened_chests;
+        self.quest_stages = self.save_data.quest_stages;
+        self.active_npc_idx = None;
+        self.npc_cursor = 0;
         for (i, &opened) in self.opened_chests.iter().enumerate() {
             if i < self.world.chest_open_t.len() {
                 self.world.chest_open_t[i] = if opened { 1.0 } else { 0.0 };
@@ -450,6 +463,9 @@ impl GameState {
         self.destroyed_walls = [false; DESTROYABLE_WALL_COUNT];
         self.defeated_invaders = [false; INVADER_COUNT];
         self.opened_chests = [false; CHEST_COUNT];
+        self.quest_stages = [0; NPC_COUNT];
+        self.active_npc_idx = None;
+        self.npc_cursor = 0;
         for t in &mut self.world.chest_open_t {
             *t = 0.0;
         }
@@ -573,6 +589,9 @@ impl GameState {
             }
             AppState::Inventory => {
                 self.handle_inventory_input(dt, input);
+            }
+            AppState::NpcDialogue => {
+                self.handle_npc_dialogue_input(input);
             }
             AppState::Dead => {
                 if input.confirm || input.interact {
@@ -1204,6 +1223,164 @@ impl GameState {
         if input.cancel || input.menu_toggle {
             self.app_state = AppState::Playing;
             self.auto_save();
+        }
+    }
+
+    fn handle_npc_dialogue_input(&mut self, input: &FrameInput) {
+        let Some(nid) = self.active_npc_idx else {
+            self.app_state = AppState::Playing;
+            return;
+        };
+        let offer_count = self.world.npcs.get(nid).map_or(0, |n| n.offers.len());
+        let total_rows = offer_count + 2; // Row 0 = Quest Advance/Claim, 1..=offer_count = Shop, Last = Leave
+        if self.npc_cursor >= total_rows {
+            self.npc_cursor = 0;
+        }
+        if input.nav_up {
+            self.npc_cursor = (self.npc_cursor + total_rows - 1) % total_rows;
+        }
+        if input.nav_down {
+            self.npc_cursor = (self.npc_cursor + 1) % total_rows;
+        }
+        if input.confirm {
+            if self.npc_cursor == 0 {
+                self.advance_npc_quest(nid);
+            } else if self.npc_cursor <= offer_count {
+                let offer = self.world.npcs[nid].offers[self.npc_cursor - 1];
+                if self.player.ash < offer.cost_ash {
+                    self.last_interaction_message = format!("Need {} Ash to buy {}", offer.cost_ash, offer.label);
+                } else {
+                    self.player.ash -= offer.cost_ash;
+                    let desc = self.grant_loot_reward(offer.reward);
+                    let msg = format!("Purchased {} (-{} Ash)", desc, offer.cost_ash);
+                    self.last_interaction_message = msg.clone();
+                    self.push_event(msg);
+                    self.auto_save();
+                }
+            } else {
+                self.app_state = AppState::Playing;
+                self.active_npc_idx = None;
+                self.auto_save();
+            }
+        }
+        if input.cancel || input.menu_toggle {
+            self.app_state = AppState::Playing;
+            self.active_npc_idx = None;
+            self.auto_save();
+        }
+    }
+
+    /// Evaluates & advances one of the 5 NPC multi-stage quests, awarding milestone items + auto-saving!
+    pub fn advance_npc_quest(&mut self, nid: usize) {
+        use crate::game::armors::CapeId;
+        use crate::game::magic::SpellId;
+        use crate::game::shields::{CatalystId, ShieldId};
+        use crate::game::weapons::WeaponId;
+
+        if nid >= NPC_COUNT {
+            return;
+        }
+        let stage = self.quest_stages[nid];
+        let bosses_killed = self.defeated_bosses.iter().filter(|&&b| b).count();
+        let invaders_killed = self.defeated_invaders.iter().filter(|&&b| b).count();
+        let max_temper = self.player.temper_levels.iter().copied().max().unwrap_or(0);
+
+        let reward_msg: Option<&str> = match (nid, stage) {
+            // 0: Veyra - Echoes of the Four Crowns
+            (0, 0) => {
+                self.quest_stages[0] = 1;
+                self.grant_loot_reward(LootReward::AshBundle(350));
+                Some("Quest Accepted: Echoes of the Four Crowns (+350 Ash)")
+            }
+            (0, 1) if bosses_killed >= 2 => {
+                self.quest_stages[0] = 2;
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3));
+                self.grant_loot_reward(LootReward::AshBundle(1500));
+                Some("Quest Stage II: +3 Large Iron Shards & 1500 Ash!")
+            }
+            (0, 1 | 2) if bosses_killed >= 4 => {
+                self.quest_stages[0] = 3;
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1));
+                self.grant_loot_reward(LootReward::AshBundle(4000));
+                Some("Quest Completed! Received Pale Ash Slab & 4000 Ash!")
+            }
+            // 1: Doran - Temper of the Kiln
+            (1, 0) => {
+                self.quest_stages[1] = 1;
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::IronShard, 2));
+                Some("Quest Accepted: Temper of the Kiln (+2 Iron Shards)")
+            }
+            (1, 1) if max_temper >= 3 || self.defeated_bosses[1] => {
+                self.quest_stages[1] = 2;
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3));
+                self.grant_loot_reward(LootReward::Weapon(WeaponId::AshCleaver));
+                Some("Quest Stage II: Received Ash Cleaver & 3 Large Shards!")
+            }
+            (1, 2) if self.defeated_bosses[1] => {
+                self.quest_stages[1] = 3;
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2));
+                self.grant_loot_reward(LootReward::Shield(ShieldId::TowerGreatshield));
+                Some("Quest Completed! Received Tower Greatshield & 2 Iron Chunks!")
+            }
+            // 2: Selen - Starlight Beneath the Flood
+            (2, 0) => {
+                self.quest_stages[2] = 1;
+                self.grant_loot_reward(LootReward::Spell(SpellId::PaleSoulBolt));
+                Some("Quest Accepted: Received Spell Pale Soul Bolt!")
+            }
+            (2, 1) if self.defeated_bosses[0] => {
+                self.quest_stages[2] = 2;
+                self.grant_loot_reward(LootReward::Catalyst(CatalystId::PaleGlintStaff));
+                self.grant_loot_reward(LootReward::Spell(SpellId::HomingCrystalOrbs));
+                Some("Quest Stage II: Received Pale Glint Staff & Homing Crystal Orbs!")
+            }
+            (2, 2) if self.defeated_bosses[2] || self.player.int >= 18 || self.player.fth >= 18 => {
+                self.quest_stages[2] = 3;
+                self.grant_loot_reward(LootReward::Spell(SpellId::CometSpear));
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1));
+                Some("Quest Completed! Received Comet Spear & Pale Ash Slab!")
+            }
+            // 3: Kael - Crown of the Volcano
+            (3, 0) => {
+                self.quest_stages[3] = 1;
+                self.grant_loot_reward(LootReward::Item(ItemId::CinderResin, 2));
+                Some("Quest Accepted: Crown of the Volcano (+2 Cinder Resins)")
+            }
+            (3, 1 | 2) if self.defeated_bosses[3] => {
+                self.quest_stages[3] = 3;
+                self.grant_loot_reward(LootReward::Spell(SpellId::ChaosLavaSurge));
+                self.grant_loot_reward(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1));
+                self.grant_loot_reward(LootReward::AshBundle(3500));
+                Some("Quest Completed! Received Chaos Lava Surge, Slab & 3500 Ash!")
+            }
+            // 4: Marrow - Hunt of the Smoke Phantoms
+            (4, 0) => {
+                self.quest_stages[4] = 1;
+                self.grant_loot_reward(LootReward::Item(ItemId::ThrowingDagger, 5));
+                Some("Quest Accepted: Hunt of the Smoke Phantoms (+5 Daggers)")
+            }
+            (4, 1) if invaders_killed >= 1 => {
+                self.quest_stages[4] = 2;
+                self.grant_loot_reward(LootReward::Weapon(WeaponId::BloodlettingDirk));
+                self.grant_loot_reward(LootReward::AshBundle(500));
+                Some("Quest Stage II: Received Bloodletting Dirk & 500 Ash!")
+            }
+            (4, 2) if invaders_killed >= 3 => {
+                self.quest_stages[4] = 3;
+                self.grant_loot_reward(LootReward::Weapon(WeaponId::PaleAbyssalLash));
+                self.grant_loot_reward(LootReward::Cape(CapeId::OblivionVoid));
+                Some("Quest Completed! Received Pale Abyssal Lash & Oblivion Cape!")
+            }
+            _ if stage >= 3 => Some("Quest already completed."),
+            _ => None,
+        };
+
+        if let Some(msg) = reward_msg {
+            self.last_interaction_message = msg.to_string();
+            self.push_event(msg);
+            self.auto_save();
+        } else {
+            self.last_interaction_message = self.world.npcs[nid].quest_hint.to_string();
         }
     }
 
@@ -2216,6 +2393,17 @@ impl GameState {
                 });
             }
         }
+        for npc in &self.world.npcs {
+            let d = self.player.pos.distance(npc.pos);
+            if d <= max_range && best.as_ref().map_or(true, |b| d < b.distance) {
+                best = Some(InteractablePrompt {
+                    kind: InteractableKind::Npc(npc.id),
+                    label: format!("Speak to {} ({})", npc.name, npc.title),
+                    world_pos: npc.pos,
+                    distance: d,
+                });
+            }
+        }
         self.nearest_prompt = best;
     }
 
@@ -2411,6 +2599,15 @@ impl GameState {
                         .spawn_sparks(drop.pos + Vec3::Y * 0.6, drop.rarity.orb_color(), 18);
                     out.events.push(msg);
                     self.auto_save();
+                }
+            }
+            InteractableKind::Npc(nid) => {
+                if nid < self.world.npcs.len() {
+                    self.active_npc_idx = Some(nid);
+                    self.npc_cursor = 0;
+                    self.app_state = AppState::NpcDialogue;
+                    self.last_interaction_message =
+                        format!("Speaking with {}, {}", self.world.npcs[nid].name, self.world.npcs[nid].title);
                 }
             }
         }

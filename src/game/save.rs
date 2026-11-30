@@ -26,6 +26,7 @@ pub const ZONE_COUNT: usize = 19;
 pub const DESTROYABLE_WALL_COUNT: usize = 6;
 pub const INVADER_COUNT: usize = 5;
 pub const CHEST_COUNT: usize = 22;
+pub const NPC_COUNT: usize = 5;
 pub const MAX_PROFILES: usize = 6;
 
 fn default_profile_name() -> String {
@@ -140,6 +141,10 @@ where
 
 fn default_shield_temper_levels() -> [u8; SHIELD_COUNT] {
     [0; SHIELD_COUNT]
+}
+
+fn default_quest_stages() -> [u8; NPC_COUNT] {
+    [0; NPC_COUNT]
 }
 
 fn default_left_hand() -> HandEquipment {
@@ -314,6 +319,8 @@ pub struct SaveData {
     pub defeated_invaders: [bool; INVADER_COUNT],
     #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
     pub opened_chests: [bool; CHEST_COUNT],
+    #[serde(default = "default_quest_stages", deserialize_with = "deserialize_u8_array_compat")]
+    pub quest_stages: [u8; NPC_COUNT],
     pub collected_pickups: Vec<u32>,
     pub bloodstain: Option<BloodstainData>,
 
@@ -377,6 +384,7 @@ impl Default for SaveData {
             destroyed_walls: [false; DESTROYABLE_WALL_COUNT],
             defeated_invaders: [false; INVADER_COUNT],
             opened_chests: [false; CHEST_COUNT],
+            quest_stages: [0; NPC_COUNT],
             collected_pickups: Vec::new(),
             bloodstain: None,
             rt_mode: RtMode::default(),

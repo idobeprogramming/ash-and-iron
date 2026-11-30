@@ -166,7 +166,7 @@ impl GpuWindowApp {
 
         let menu_dim = match self.state.app_state {
             AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation => Some(0.55),
-            AppState::SpikeTombMenu | AppState::Victory => Some(0.45),
+            AppState::SpikeTombMenu | AppState::NpcDialogue | AppState::Victory => Some(0.45),
             AppState::Dead => Some(0.30),
             AppState::Playing | AppState::SpikeTombAnim | AppState::Inventory => None,
         };
