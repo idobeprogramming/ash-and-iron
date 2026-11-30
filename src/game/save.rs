@@ -113,6 +113,24 @@ where
     Ok(out)
 }
 
+fn default_temper_levels() -> [u8; WEAPON_COUNT] {
+    [0; WEAPON_COUNT]
+}
+
+fn deserialize_u8_array_compat<'de, D, const N: usize>(
+    deserializer: D,
+) -> Result<[u8; N], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Vec::<u8>::deserialize(deserializer)?;
+    let mut out = [0u8; N];
+    for (i, b) in v.into_iter().take(N).enumerate() {
+        out[i] = b;
+    }
+    Ok(out)
+}
+
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn default_save_version() -> u32 {
@@ -195,6 +213,7 @@ pub struct SaveData {
     /// 0 = primary_weapon active, 1 = secondary_weapon active.
     pub active_weapon_slot: u8,
     pub unlocked_weapons: Vec<WeaponId>,
+    #[serde(default = "default_temper_levels", deserialize_with = "deserialize_u8_array_compat")]
     pub temper_levels: [u8; WEAPON_COUNT],
     #[serde(default)]
     pub equipped_armor: ArmorId,

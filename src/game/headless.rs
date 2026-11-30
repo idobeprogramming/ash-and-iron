@@ -300,6 +300,22 @@ fn weapon_code_name(id: WeaponId) -> &'static str {
         WeaponId::UmbralStiletto => "UmbralStiletto",
         WeaponId::OssuaryGreathammer => "OssuaryGreathammer",
         WeaponId::GreatswordOfThePaleFlame => "GreatswordOfThePaleFlame",
+        WeaponId::ParryingMisericorde => "ParryingMisericorde",
+        WeaponId::GlacialIcepick => "GlacialIcepick",
+        WeaponId::ObsidianKris => "ObsidianKris",
+        WeaponId::ThornedBloodWhip => "ThornedBloodWhip",
+        WeaponId::CinderFlameWhip => "CinderFlameWhip",
+        WeaponId::PaleAbyssalLash => "PaleAbyssalLash",
+        WeaponId::HuntersShortbow => "HuntersShortbow",
+        WeaponId::RepeatingCrossbow => "RepeatingCrossbow",
+        WeaponId::FrostpeakLongbow => "FrostpeakLongbow",
+        WeaponId::BlackIronGreatbow => "BlackIronGreatbow",
+        WeaponId::VolcanicSiegeArbalest => "VolcanicSiegeArbalest",
+        WeaponId::SawCleaver => "SawCleaver",
+        WeaponId::TombstoneHammer => "TombstoneHammer",
+        WeaponId::BurialScythe => "BurialScythe",
+        WeaponId::CalderaTwinEdge => "CalderaTwinEdge",
+        WeaponId::ThreadedIronCane => "ThreadedIronCane",
     }
 }
 
@@ -318,6 +334,8 @@ fn weapon_cat_code(cat: crate::game::weapons::WeaponCategory) -> &'static str {
         WeaponCategory::Polearm => "Polearm",
         WeaponCategory::GreatHammer => "GreatHammer",
         WeaponCategory::ArcaneCrossbow => "ArcaneCrossbow",
+        WeaponCategory::Whip => "Whip",
+        WeaponCategory::RangedBow => "RangedBow",
     }
 }
 
@@ -1429,15 +1447,18 @@ fn headless_button_press(
             }
             state.apply_outcomes(out);
         }
-        "LT" => {
+        "LT" | "WeaponArt" => {
             let stats = state.player.active_weapon().stats();
             let mut out = CombatOutcomes::default();
-            if let Some(art) = stats.weapon_art {
+            let use_art = btn == "WeaponArt" || state.player.active_weapon().is_boss_weapon();
+            if use_art {
+              if let Some(art) = stats.weapon_art {
                 if state.player.stamina < art.stamina_cost * 0.65 {
                     state.last_interaction_message = "Insufficient stamina for Weapon Art".to_string();
                     return;
                 }
                 state.player.stamina = (state.player.stamina - art.stamina_cost).max(0.0);
+                state.player.fp = (state.player.fp - art.fp_cost).max(0.0);
                 if art.iframe_duration_sec > 0.0 {
                     state.player.iframe_timer = art.iframe_duration_sec;
                 }
@@ -1518,7 +1539,28 @@ fn headless_button_press(
                             );
                         }
                     }
+                    _ => {
+                        out.events.push(art.name.to_string());
+                        if let Some(ti) = select_headless_target(state, near_landmark) {
+                            apply_damage_to_enemy(
+                                &mut state.enemies[ti],
+                                &mut state.player,
+                                bd.total * art.damage_multiplier,
+                                art.poise_damage,
+                                stats.damage_type,
+                                art.element,
+                                art.status_effect,
+                                true,
+                                false,
+                                stats.armor_crack_mult,
+                                &mut state.defeated_bosses,
+                                &mut state.particles,
+                                &mut out,
+                            );
+                        }
+                    }
                 }
+              }
             } else {
                 if state.player.stamina < 10.0 {
                     return;

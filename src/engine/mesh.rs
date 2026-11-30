@@ -2133,10 +2133,26 @@ pub enum WeaponMeshKind {
     UmbralStiletto = 12,
     OssuaryGreathammer = 13,
     GreatswordOfThePaleFlame = 14,
+    ParryingMisericorde = 15,
+    GlacialIcepick = 16,
+    ObsidianKris = 17,
+    ThornedBloodWhip = 18,
+    CinderFlameWhip = 19,
+    PaleAbyssalLash = 20,
+    HuntersShortbow = 21,
+    RepeatingCrossbow = 22,
+    FrostpeakLongbow = 23,
+    BlackIronGreatbow = 24,
+    VolcanicSiegeArbalest = 25,
+    SawCleaver = 26,
+    TombstoneHammer = 27,
+    BurialScythe = 28,
+    CalderaTwinEdge = 29,
+    ThreadedIronCane = 30,
 }
 
 impl WeaponMeshKind {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 31] = [
         Self::ForgottenBlade,
         Self::WatchersSword,
         Self::RustedClaymore,
@@ -2152,6 +2168,22 @@ impl WeaponMeshKind {
         Self::UmbralStiletto,
         Self::OssuaryGreathammer,
         Self::GreatswordOfThePaleFlame,
+        Self::ParryingMisericorde,
+        Self::GlacialIcepick,
+        Self::ObsidianKris,
+        Self::ThornedBloodWhip,
+        Self::CinderFlameWhip,
+        Self::PaleAbyssalLash,
+        Self::HuntersShortbow,
+        Self::RepeatingCrossbow,
+        Self::FrostpeakLongbow,
+        Self::BlackIronGreatbow,
+        Self::VolcanicSiegeArbalest,
+        Self::SawCleaver,
+        Self::TombstoneHammer,
+        Self::BurialScythe,
+        Self::CalderaTwinEdge,
+        Self::ThreadedIronCane,
     ];
 
     #[inline]
@@ -2163,6 +2195,14 @@ impl WeaponMeshKind {
     pub const fn to_index(self) -> usize {
         self as usize
     }
+
+    #[inline]
+    pub const fn is_forward_crossbow(self) -> bool {
+        matches!(
+            self,
+            Self::BoneCrossbow | Self::RepeatingCrossbow | Self::VolcanicSiegeArbalest
+        )
+    }
 }
 
 pub fn build_weapon_mesh_by_index(idx: usize) -> Vec<Triangle3D> {
@@ -2170,7 +2210,11 @@ pub fn build_weapon_mesh_by_index(idx: usize) -> Vec<Triangle3D> {
 }
 
 pub fn build_weapon_mesh(kind: WeaponMeshKind) -> Vec<Triangle3D> {
-    let mut tris = Vec::with_capacity(48);
+    build_weapon_mesh_transformed(kind, false)
+}
+
+pub fn build_weapon_mesh_transformed(kind: WeaponMeshKind, transformed: bool) -> Vec<Triangle3D> {
+    let mut tris = Vec::with_capacity(64);
 
     match kind {
         WeaponMeshKind::ForgottenBlade => {
@@ -2290,18 +2334,197 @@ pub fn build_weapon_mesh(kind: WeaponMeshKind) -> Vec<Triangle3D> {
             push_frustum_prism(&mut tris, Vec3::new(0.22, 1.48, 0.0), Vec3::new(0.34, 1.78, 0.0), 0.075, 0.0, 4, true, false, Rgb::RUST, MAT_METAL, 0.0);
         }
         WeaponMeshKind::GreatswordOfThePaleFlame => {
-            // Boss #3 (Vaelor): charred greatsword wreathed in crystalline MAT_ICE & PALE_FLAME fins
+            // Boss #3 (Vaelor) & Trick Weapon #1: charred greatsword <-> blazing radiant pale broadblade
             push_frustum_prism(&mut tris, Vec3::new(0.0, -0.28, 0.0), Vec3::new(0.0, 0.12, 0.0), 0.032, 0.036, 6, true, true, Rgb::DARK_STONE, MAT_METAL, 0.0);
             push_oriented_box(&mut tris, Vec3::new(0.0, 0.12, 0.0), Vec3::new(0.28, 0.24, 0.0), 0.030, 0.030, Rgb::IRON, MAT_METAL, 0.0);
             push_oriented_box(&mut tris, Vec3::new(0.0, 0.12, 0.0), Vec3::new(-0.28, 0.24, 0.0), 0.030, 0.030, Rgb::IRON, MAT_METAL, 0.0);
-            push_box_bounds(&mut tris, Vec3::new(-0.072, 0.13, -0.024), Vec3::new(0.072, 1.34, 0.024), Rgb::DARK_STONE, MAT_METAL, 0.0);
-            // Crystalline ice core & pale flame jagged fins
-            push_box_bounds(&mut tris, Vec3::new(-0.032, 0.20, -0.032), Vec3::new(0.032, 1.32, 0.032), Rgb::PALE_FLAME, MAT_ICE, 0.25);
+            let bw = if transformed { 0.11 } else { 0.072 };
+            let blen = if transformed { 1.54 } else { 1.34 };
+            let core_mat = if transformed { MAT_EMISSIVE } else { MAT_METAL };
+            let core_em = if transformed { 1.45 } else { 0.0 };
+            push_box_bounds(&mut tris, Vec3::new(-bw, 0.13, -0.024), Vec3::new(bw, blen, 0.024), if transformed { Rgb::PALE_FLAME } else { Rgb::DARK_STONE }, core_mat, core_em);
+            push_box_bounds(&mut tris, Vec3::new(-0.036, 0.20, -0.034), Vec3::new(0.036, blen - 0.02, 0.034), Rgb::PALE_FLAME, MAT_ICE, if transformed { 1.25 } else { 0.25 });
             for fy in [0.42f32, 0.78, 1.12] {
-                push_frustum_prism(&mut tris, Vec3::new(0.07, fy, 0.0), Vec3::new(0.17, fy + 0.22, 0.0), 0.045, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.5);
-                push_frustum_prism(&mut tris, Vec3::new(-0.07, fy + 0.08, 0.0), Vec3::new(-0.17, fy + 0.30, 0.0), 0.045, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.5);
+                let fin_w = if transformed { 0.24 } else { 0.17 };
+                push_frustum_prism(&mut tris, Vec3::new(bw, fy, 0.0), Vec3::new(fin_w, fy + 0.24, 0.0), 0.048, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.65);
+                push_frustum_prism(&mut tris, Vec3::new(-bw, fy + 0.08, 0.0), Vec3::new(-fin_w, fy + 0.32, 0.0), 0.048, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.65);
             }
-            push_frustum_prism(&mut tris, Vec3::new(0.0, 1.34, 0.0), Vec3::new(0.0, 1.62, 0.0), 0.078, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.6);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, blen, 0.0), Vec3::new(0.0, blen + 0.30, 0.0), bw * 1.1, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.75);
+        }
+        WeaponMeshKind::ParryingMisericorde => {
+            // Needle-thin polished steel mercy dagger with ring-guard
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.10, 0.0), Vec3::new(0.0, 0.06, 0.0), 0.018, 0.020, 6, true, true, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.12, 0.05, -0.018), Vec3::new(0.12, 0.08, 0.018), Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.08, 0.0), Vec3::new(0.0, 0.62, 0.0), 0.024, 0.0, 4, true, false, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+        }
+        WeaponMeshKind::GlacialIcepick => {
+            // Crystalline Frostpeak ice dagger
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.10, 0.0), Vec3::new(0.0, 0.05, 0.0), 0.020, 0.022, 6, true, true, Rgb::IRON, MAT_METAL, 0.0);
+            push_octahedron(&mut tris, Vec3::new(0.0, 0.07, 0.0), 0.075, 0.04, Rgb::PALE_FLAME, MAT_ICE, 0.4);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.08, 0.0), Vec3::new(0.0, 0.60, 0.0), 0.036, 0.0, 5, true, false, Rgb::PALE_FLAME, MAT_ICE, 0.65);
+        }
+        WeaponMeshKind::ObsidianKris => {
+            // Wavy volcanic glass ember kris dagger
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.11, 0.0), Vec3::new(0.0, 0.05, 0.0), 0.022, 0.024, 6, true, true, Rgb::ABYSS, MAT_STONE, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.09, 0.05, -0.02), Vec3::new(0.09, 0.08, 0.02), Rgb::EMBER, MAT_EMISSIVE, 0.9);
+            push_oriented_box_basis(&mut tris, Vec3::new(0.0, 0.08, 0.0), Vec3::new(0.05, 0.28, 0.0), Vec3::Z, 0.028, 0.014, Rgb::ABYSS, MAT_METAL, 0.0);
+            push_oriented_box_basis(&mut tris, Vec3::new(0.05, 0.28, 0.0), Vec3::new(-0.04, 0.48, 0.0), Vec3::Z, 0.024, 0.014, Rgb::EMBER, MAT_EMISSIVE, 1.15);
+            push_frustum_prism(&mut tris, Vec3::new(-0.04, 0.48, 0.0), Vec3::new(0.02, 0.64, 0.0), 0.024, 0.0, 4, true, false, Rgb::EMBER, MAT_EMISSIVE, 1.35);
+        }
+        WeaponMeshKind::ThornedBloodWhip | WeaponMeshKind::CinderFlameWhip | WeaponMeshKind::PaleAbyssalLash => {
+            // Segmented articulated curved iron/flame/frost whip extending dramatically forward/up
+            let (cord_col, cord_mat, cord_em, barb_col, len_scale, curl_x) = match kind {
+                WeaponMeshKind::CinderFlameWhip => (Rgb::EMBER, MAT_EMISSIVE, 1.35, Rgb::GOLD, 1.08f32, 0.08f32),
+                WeaponMeshKind::PaleAbyssalLash => (Rgb::PALE_FLAME, MAT_ICE, 0.95, Rgb::WHITE, 1.16f32, -0.09f32),
+                _ => (Rgb::DARK_BLOOD, MAT_METAL, 0.0, Rgb::BLOOD, 0.96f32, 0.04f32),
+            };
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.14, 0.0), Vec3::new(0.0, 0.14, 0.0), 0.026, 0.030, 6, true, true, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            let pts = [
+                Vec3::new(0.0, 0.14, 0.0),
+                Vec3::new(curl_x, 0.48 * len_scale, 0.10),
+                Vec3::new(-curl_x * 1.4, 0.84 * len_scale, 0.22),
+                Vec3::new(curl_x * 1.8, 1.22 * len_scale, 0.30),
+                Vec3::new(-curl_x, 1.62 * len_scale, 0.24),
+                Vec3::new(0.02, 2.02 * len_scale, 0.08),
+            ];
+            for i in 0..(pts.len() - 1) {
+                let rad = 0.022 - (i as f32) * 0.0028;
+                push_oriented_box(&mut tris, pts[i], pts[i + 1], rad, rad, cord_col, cord_mat, cord_em);
+                push_octahedron(&mut tris, pts[i + 1], rad * 1.9, rad * 1.4, barb_col, cord_mat, cord_em);
+            }
+        }
+        WeaponMeshKind::HuntersShortbow | WeaponMeshKind::FrostpeakLongbow | WeaponMeshKind::BlackIronGreatbow => {
+            // Curved vertical bow staves + taut bowstring + nocked arrow
+            let (scale, stave_col, stave_mat, arrow_col, arrow_em) = match kind {
+                WeaponMeshKind::HuntersShortbow => (0.72f32, Rgb::RUST, MAT_STONE, Rgb::ASH, 0.0f32),
+                WeaponMeshKind::FrostpeakLongbow => (1.05f32, Rgb::WHITE, MAT_ICE, Rgb::PALE_FLAME, 0.85f32),
+                _ => (1.42f32, Rgb::IRON, MAT_METAL, Rgb::IRON, 0.2f32),
+            };
+            let t = 0.028 * scale.sqrt();
+            let top = Vec3::new(0.0, 0.78 * scale, -0.22 * scale);
+            let up_mid = Vec3::new(0.0, 0.42 * scale, 0.08 * scale);
+            let grip = Vec3::new(0.0, 0.0, 0.12 * scale);
+            let lo_mid = Vec3::new(0.0, -0.42 * scale, 0.08 * scale);
+            let bot = Vec3::new(0.0, -0.78 * scale, -0.22 * scale);
+            push_oriented_box(&mut tris, bot, lo_mid, t, t, stave_col, stave_mat, 0.0);
+            push_oriented_box(&mut tris, lo_mid, grip, t * 1.15, t * 1.15, stave_col, stave_mat, 0.0);
+            push_oriented_box(&mut tris, grip, up_mid, t * 1.15, t * 1.15, stave_col, stave_mat, 0.0);
+            push_oriented_box(&mut tris, up_mid, top, t, t, stave_col, stave_mat, 0.0);
+            // Taut string
+            push_oriented_box(&mut tris, top, bot, 0.008, 0.008, Rgb::ASH, MAT_STONE, 0.0);
+            // Nocked arrow pointing +Z
+            push_frustum_prism(
+                &mut tris,
+                Vec3::new(0.0, 0.02, -0.20 * scale),
+                Vec3::new(0.0, 0.02, 0.62 * scale),
+                0.018 * scale.sqrt(),
+                0.0,
+                4,
+                true,
+                false,
+                arrow_col,
+                if arrow_em > 0.1 { MAT_EMISSIVE } else { MAT_METAL },
+                arrow_em,
+            );
+        }
+        WeaponMeshKind::RepeatingCrossbow => {
+            // Compact drum-magazine clockwork repeating crossbow (+Z)
+            push_box_bounds(&mut tris, Vec3::new(-0.05, -0.06, -0.14), Vec3::new(0.05, 0.08, 0.64), Rgb::IRON, MAT_METAL, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.075, 0.08, 0.08), Vec3::new(0.075, 0.22, 0.34), Rgb::GOLD, MAT_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.0, 0.05, 0.56), Vec3::new(-0.36, 0.05, 0.42), 0.026, 0.026, Rgb::IRON, MAT_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.0, 0.05, 0.56), Vec3::new(0.36, 0.05, 0.42), 0.026, 0.026, Rgb::IRON, MAT_METAL, 0.0);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.09, 0.16), Vec3::new(0.0, 0.09, 0.78), 0.020, 0.0, 4, true, false, Rgb::GOLD, MAT_METAL, 0.25);
+        }
+        WeaponMeshKind::VolcanicSiegeArbalest => {
+            // Massive twin-prod volcanic magma ballista (+Z)
+            push_box_bounds(&mut tris, Vec3::new(-0.08, -0.10, -0.24), Vec3::new(0.08, 0.12, 0.96), Rgb::ABYSS, MAT_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.0, 0.06, 0.84), Vec3::new(-0.62, 0.06, 0.56), 0.046, 0.046, Rgb::IRON, MAT_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.0, 0.06, 0.84), Vec3::new(0.62, 0.06, 0.56), 0.046, 0.046, Rgb::IRON, MAT_METAL, 0.0);
+            // Glowing magma payload bolt
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.12, 0.10), Vec3::new(0.0, 0.12, 1.15), 0.048, 0.015, 6, true, true, Rgb::EMBER, MAT_EMISSIVE, 1.6);
+        }
+        WeaponMeshKind::SawCleaver => {
+            // Trick Weapon #2: Folded serrated cleaver <-> Extended long-reach hinged pole-saw!
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.22, 0.0), Vec3::new(0.0, 0.52, 0.0), 0.030, 0.032, 6, true, true, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            push_octahedron(&mut tris, Vec3::new(0.0, 0.52, 0.0), 0.06, 0.06, Rgb::RUST, MAT_METAL, 0.0);
+            if transformed {
+                // Extended 1.55m pole-saw blade snapped straight up with serrated blood-stained teeth
+                push_box_bounds(&mut tris, Vec3::new(-0.05, 0.52, -0.02), Vec3::new(0.14, 1.56, 0.02), Rgb::IRON, MAT_METAL, 0.0);
+                for ty in [0.68f32, 0.92, 1.16, 1.40] {
+                    push_frustum_prism(&mut tris, Vec3::new(0.14, ty, 0.0), Vec3::new(0.24, ty + 0.07, 0.0), 0.032, 0.0, 4, true, false, Rgb::BLOOD, MAT_METAL, 0.0);
+                }
+            } else {
+                // Folded beast-cleaver curved forward at 90 degrees with serrated underside
+                push_box_bounds(&mut tris, Vec3::new(-0.03, 0.44, -0.022), Vec3::new(0.16, 0.92, 0.022), Rgb::IRON, MAT_METAL, 0.0);
+                for ty in [0.54f32, 0.68, 0.82] {
+                    push_frustum_prism(&mut tris, Vec3::new(0.16, ty, 0.0), Vec3::new(0.26, ty - 0.04, 0.0), 0.028, 0.0, 4, true, false, Rgb::BLOOD, MAT_METAL, 0.0);
+                }
+            }
+        }
+        WeaponMeshKind::TombstoneHammer => {
+            // Trick Weapon #3: Polished silver straight sword <-> Massive carved stone Kirkhammer monolith!
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.24, 0.0), Vec3::new(0.0, 0.12, 0.0), 0.030, 0.034, 6, true, true, Rgb::DARK_STONE, MAT_STONE, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.16, 0.10, -0.025), Vec3::new(0.16, 0.15, 0.025), Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+            if transformed {
+                // Extended haft jammed into colossal carved granite headstone block!
+                push_frustum_prism(&mut tris, Vec3::new(0.0, 0.15, 0.0), Vec3::new(0.0, 1.05, 0.0), 0.040, 0.044, 6, true, true, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+                push_box_bounds(&mut tris, Vec3::new(-0.34, 0.82, -0.24), Vec3::new(0.34, 1.56, 0.24), Rgb::STONE, MAT_STONE, 0.0);
+                push_box_bounds(&mut tris, Vec3::new(-0.36, 1.12, -0.25), Vec3::new(0.36, 1.24, 0.25), Rgb::IRON, MAT_METAL, 0.0);
+            } else {
+                // Sleek gleaming silver broadsword
+                push_box_bounds(&mut tris, Vec3::new(-0.048, 0.15, -0.016), Vec3::new(0.048, 0.90, 0.016), Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+                push_frustum_prism(&mut tris, Vec3::new(0.0, 0.90, 0.0), Vec3::new(0.0, 1.08, 0.0), 0.050, 0.0, 4, true, false, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+            }
+        }
+        WeaponMeshKind::BurialScythe => {
+            // Trick Weapon #4: Curved hunter saber <-> Extended frost-edged siderite reaping scythe!
+            if transformed {
+                push_frustum_prism(&mut tris, Vec3::new(0.0, -0.58, 0.0), Vec3::new(0.0, 1.56, 0.0), 0.028, 0.026, 6, true, true, Rgb::ABYSS, MAT_METAL, 0.0);
+                push_oriented_box_basis(&mut tris, Vec3::new(-0.06, 1.52, 0.0), Vec3::new(0.42, 1.64, 0.0), Vec3::Z, 0.050, 0.018, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+                push_oriented_box_basis(&mut tris, Vec3::new(0.42, 1.64, 0.0), Vec3::new(0.80, 1.40, 0.0), Vec3::Z, 0.042, 0.016, Rgb::PALE_FLAME, MAT_ICE, 0.85);
+                push_frustum_prism(&mut tris, Vec3::new(0.80, 1.40, 0.0), Vec3::new(0.96, 1.12, 0.0), 0.038, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.25);
+            } else {
+                push_frustum_prism(&mut tris, Vec3::new(0.0, -0.14, 0.0), Vec3::new(0.0, 0.10, 0.0), 0.024, 0.026, 6, true, true, Rgb::ABYSS, MAT_STONE, 0.0);
+                push_oriented_box_basis(&mut tris, Vec3::new(0.0, 0.10, 0.0), Vec3::new(0.08, 0.56, 0.0), Vec3::Z, 0.042, 0.016, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+                push_frustum_prism(&mut tris, Vec3::new(0.08, 0.56, 0.0), Vec3::new(0.0, 1.02, 0.0), 0.044, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_ICE, 0.45);
+            }
+        }
+        WeaponMeshKind::CalderaTwinEdge => {
+            // Boss #3 (Ignis) & Trick Weapon #5: Volcanic Greatsword-Katana <-> Blazing Dual Opposing Twinblades!
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.32, 0.0), Vec3::new(0.0, 0.18, 0.0), 0.030, 0.032, 6, true, true, Rgb::ABYSS, MAT_METAL, 0.0);
+            push_box_bounds(&mut tris, Vec3::new(-0.16, 0.15, -0.025), Vec3::new(0.16, 0.20, 0.025), Rgb::GOLD, MAT_METAL, 0.2);
+            if transformed {
+                // Double-ended twinblade blazing at BOTH ends!
+                push_box_bounds(&mut tris, Vec3::new(-0.048, 0.20, -0.018), Vec3::new(0.048, 1.18, 0.018), Rgb::EMBER, MAT_EMISSIVE, 1.55);
+                push_frustum_prism(&mut tris, Vec3::new(0.0, 1.18, 0.0), Vec3::new(0.0, 1.42, 0.0), 0.052, 0.0, 4, true, false, Rgb::GOLD, MAT_EMISSIVE, 1.8);
+                push_box_bounds(&mut tris, Vec3::new(-0.048, -1.12, -0.018), Vec3::new(0.048, -0.32, 0.018), Rgb::EMBER, MAT_EMISSIVE, 1.55);
+                push_frustum_prism(&mut tris, Vec3::new(0.0, -1.12, 0.0), Vec3::new(0.0, -1.36, 0.0), 0.052, 0.0, 4, true, false, Rgb::GOLD, MAT_EMISSIVE, 1.8);
+            } else {
+                // Single long molten obsidian odachi/greatsword
+                push_box_bounds(&mut tris, Vec3::new(-0.058, 0.20, -0.020), Vec3::new(0.058, 1.32, 0.020), Rgb::ABYSS, MAT_METAL, 0.0);
+                push_box_bounds(&mut tris, Vec3::new(0.035, 0.22, -0.022), Vec3::new(0.072, 1.30, 0.022), Rgb::EMBER, MAT_EMISSIVE, 1.4);
+                push_frustum_prism(&mut tris, Vec3::new(0.0, 1.32, 0.0), Vec3::new(0.0, 1.58, 0.0), 0.062, 0.0, 4, true, false, Rgb::EMBER, MAT_EMISSIVE, 1.55);
+            }
+        }
+        WeaponMeshKind::ThreadedIronCane => {
+            // Trick Weapon #6: Sleek scholar cane-sword <-> Uncoiled serrated 6-link iron chain-whip!
+            push_frustum_prism(&mut tris, Vec3::new(0.0, -0.14, 0.0), Vec3::new(0.0, 0.10, 0.0), 0.024, 0.026, 6, true, true, Rgb::GOLD, MAT_POLISHED_METAL, 0.0);
+            if transformed {
+                let pts = [
+                    Vec3::new(0.0, 0.10, 0.0),
+                    Vec3::new(0.06, 0.48, 0.08),
+                    Vec3::new(-0.07, 0.88, 0.18),
+                    Vec3::new(0.09, 1.30, 0.24),
+                    Vec3::new(-0.06, 1.72, 0.18),
+                    Vec3::new(0.02, 2.15, 0.06),
+                ];
+                for i in 0..(pts.len() - 1) {
+                    push_oriented_box(&mut tris, pts[i], pts[i + 1], 0.026, 0.014, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+                    push_octahedron(&mut tris, pts[i + 1], 0.042, 0.032, Rgb::BLOOD, MAT_METAL, 0.0);
+                }
+            } else {
+                push_frustum_prism(&mut tris, Vec3::new(0.0, 0.10, 0.0), Vec3::new(0.0, 1.04, 0.0), 0.026, 0.016, 6, true, true, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
+            }
         }
     }
 
@@ -2451,10 +2674,13 @@ pub enum WeaponAnimKind {
     GreatHammerSlam = 5,
     ArcaneCenser = 6,
     CrossbowAim = 7,
+    WhipLash = 8,
+    BowDraw = 9,
+    TwinbladeFlurry = 10,
 }
 
 impl WeaponAnimKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 11] = [
         Self::StraightSword,
         Self::GreatswordSweep,
         Self::DaggerFlurry,
@@ -2463,6 +2689,9 @@ impl WeaponAnimKind {
         Self::GreatHammerSlam,
         Self::ArcaneCenser,
         Self::CrossbowAim,
+        Self::WhipLash,
+        Self::BowDraw,
+        Self::TwinbladeFlurry,
     ];
 }
 
@@ -2490,6 +2719,8 @@ pub struct ActorPose {
     pub weapon_weight: f32,
     /// 0 = Fast roll, 1 = Mid roll, 2 = Fat roll.
     pub roll_tier: u8,
+    /// Whether a Bloodborne-style Trick Weapon is in its transformed state.
+    pub weapon_transformed: bool,
 }
 
 impl Default for ActorPose {
@@ -2512,6 +2743,7 @@ impl Default for ActorPose {
             active_end_frac: 0.65,
             weapon_weight: 4.5,
             roll_tier: 0,
+            weapon_transformed: false,
         }
     }
 }
@@ -2614,10 +2846,21 @@ fn append_weapon_in_socket(
     scale: f32,
     resin_color: Option<Rgb>,
 ) {
-    let mut w_tris = build_weapon_mesh(weapon);
+    append_weapon_in_socket_ex(out, weapon, false, socket, scale, resin_color);
+}
+
+fn append_weapon_in_socket_ex(
+    out: &mut Vec<Triangle3D>,
+    weapon: WeaponMeshKind,
+    transformed: bool,
+    socket: Mat4,
+    scale: f32,
+    resin_color: Option<Rgb>,
+) {
+    let mut w_tris = build_weapon_mesh_transformed(weapon, transformed);
     if let Some(rc) = resin_color {
         for tri in &mut w_tris {
-            if tri.material == MAT_METAL || tri.material == MAT_ICE {
+            if tri.material == MAT_METAL || tri.material == MAT_POLISHED_METAL || tri.material == MAT_ICE {
                 tri.color = tri.color.lerp(rc, 0.55);
                 tri.emissive = (tri.emissive + 0.45).min(2.5);
             }
@@ -2893,6 +3136,63 @@ fn weapon_idle_keyframe(style: WeaponAnimKind, weight_norm: f32) -> (SwingKeyfra
             },
             true,
             Vec3::new(0.0, 0.0, 0.24),
+        ),
+        WeaponAnimKind::WhipLash => (
+            // Coiled whip-fighter stance: hip low, whip angled behind shoulder
+            SwingKeyframe {
+                hip_drop: -0.05,
+                step_z: 0.03,
+                torso_pitch: 0.10,
+                torso_yaw: -0.22,
+                torso_roll: -0.06,
+                r_pitch: -0.35,
+                r_yaw: -0.28,
+                r_roll: -0.30,
+                r_elbow: 0.85,
+                w_pitch: 0.20,
+                w_yaw: -0.40,
+                w_roll: -0.25,
+            },
+            false,
+            Vec3::new(0.0, 0.10, 0.0),
+        ),
+        WeaponAnimKind::BowDraw => (
+            // Sideways archer stance with bow upright and offhand ready on bowstring
+            SwingKeyframe {
+                hip_drop: -0.04 - weight_norm * 0.04,
+                step_z: 0.04,
+                torso_pitch: 0.06,
+                torso_yaw: -0.45,
+                torso_roll: 0.0,
+                r_pitch: -1.18,
+                r_yaw: 0.18,
+                r_roll: -0.08,
+                r_elbow: 0.25,
+                w_pitch: 0.08,
+                w_yaw: 0.35,
+                w_roll: 0.0,
+            },
+            true,
+            Vec3::new(0.0, 0.02, -0.18),
+        ),
+        WeaponAnimKind::TwinbladeFlurry => (
+            // Low martial twirling twinblade stance
+            SwingKeyframe {
+                hip_drop: -0.06,
+                step_z: 0.04,
+                torso_pitch: 0.14,
+                torso_yaw: -0.24,
+                torso_roll: -0.06,
+                r_pitch: -0.55,
+                r_yaw: -0.20,
+                r_roll: -0.35,
+                r_elbow: 0.80,
+                w_pitch: 0.85,
+                w_yaw: -0.42,
+                w_roll: -0.55,
+            },
+            true,
+            Vec3::new(0.0, -0.10, 0.0),
         ),
     }
 }
@@ -3915,6 +4215,141 @@ fn weapon_attack_keyframes(
                 w_roll: 0.0,
             },
         ),
+        WeaponAnimKind::WhipLash => (
+            // Deep back-coil -> sweeping 180-degree whip crack across front -> follow snap
+            SwingKeyframe {
+                hip_drop: -0.06,
+                step_z: -0.08,
+                torso_pitch: -0.12,
+                torso_yaw: -0.92,
+                torso_roll: -0.14,
+                r_pitch: -1.45,
+                r_yaw: -0.88,
+                r_roll: -0.78,
+                r_elbow: 0.58,
+                w_pitch: -0.40,
+                w_yaw: -0.80,
+                w_roll: -0.50,
+            },
+            SwingKeyframe {
+                hip_drop: -0.10,
+                step_z: 0.18,
+                torso_pitch: 0.16,
+                torso_yaw: 0.24,
+                torso_roll: 0.06,
+                r_pitch: -1.35,
+                r_yaw: 0.30,
+                r_roll: 0.25,
+                r_elbow: 0.10,
+                w_pitch: 1.62,
+                w_yaw: 0.35,
+                w_roll: 0.50,
+            },
+            SwingKeyframe {
+                hip_drop: -0.08,
+                step_z: 0.14,
+                torso_pitch: 0.18,
+                torso_yaw: 0.78,
+                torso_roll: 0.12,
+                r_pitch: -0.70,
+                r_yaw: 0.82,
+                r_roll: 0.65,
+                r_elbow: 0.32,
+                w_pitch: 1.95,
+                w_yaw: 0.88,
+                w_roll: 0.75,
+            },
+        ),
+        WeaponAnimKind::BowDraw => (
+            // Full deep bowstring draw (heavier bows brace lower!) -> release snap -> settle
+            SwingKeyframe {
+                hip_drop: -0.08 - w_lean * 0.4,
+                step_z: -0.04,
+                torso_pitch: 0.04,
+                torso_yaw: -0.68,
+                torso_roll: -0.04,
+                r_pitch: -1.38,
+                r_yaw: 0.24,
+                r_roll: -0.06,
+                r_elbow: 0.16,
+                w_pitch: 0.05,
+                w_yaw: 0.52,
+                w_roll: 0.0,
+            },
+            SwingKeyframe {
+                hip_drop: -0.06,
+                step_z: -0.10,
+                torso_pitch: -0.08 - w_lean * 0.6,
+                torso_yaw: -0.52,
+                torso_roll: 0.0,
+                r_pitch: -1.62,
+                r_yaw: 0.20,
+                r_roll: -0.04,
+                r_elbow: 0.10,
+                w_pitch: -0.20,
+                w_yaw: 0.42,
+                w_roll: 0.0,
+            },
+            SwingKeyframe {
+                hip_drop: -0.04,
+                step_z: 0.0,
+                torso_pitch: 0.08,
+                torso_yaw: -0.35,
+                torso_roll: 0.0,
+                r_pitch: -1.02,
+                r_yaw: 0.16,
+                r_roll: -0.06,
+                r_elbow: 0.38,
+                w_pitch: 0.18,
+                w_yaw: 0.30,
+                w_roll: 0.0,
+            },
+        ),
+        WeaponAnimKind::TwinbladeFlurry => (
+            // High-velocity spinning twinblade cross-whirl
+            SwingKeyframe {
+                hip_drop: -0.08,
+                step_z: 0.0,
+                torso_pitch: 0.06,
+                torso_yaw: -0.82,
+                torso_roll: -0.14,
+                r_pitch: -1.25,
+                r_yaw: -0.78,
+                r_roll: -0.68,
+                r_elbow: 0.55,
+                w_pitch: 0.45,
+                w_yaw: -0.95,
+                w_roll: -1.10,
+            },
+            SwingKeyframe {
+                hip_drop: -0.10,
+                step_z: 0.22,
+                torso_pitch: 0.18,
+                torso_yaw: 0.30,
+                torso_roll: 0.10,
+                r_pitch: -1.32,
+                r_yaw: 0.40,
+                r_roll: 0.45,
+                r_elbow: 0.22,
+                w_pitch: 1.48,
+                w_yaw: 0.55,
+                w_roll: 1.05,
+            },
+            SwingKeyframe {
+                hip_drop: -0.08,
+                step_z: 0.26,
+                torso_pitch: 0.14,
+                torso_yaw: 0.94,
+                torso_roll: 0.16,
+                r_pitch: -0.82,
+                r_yaw: 0.92,
+                r_roll: 0.78,
+                r_elbow: 0.44,
+                w_pitch: 1.85,
+                w_yaw: 1.15,
+                w_roll: 1.65,
+            },
+        ),
     }
 }
 
@@ -4076,7 +4511,7 @@ fn compute_player_weapon_transform(
         * Mat4::from_rotation_z(rig.r_roll);
     let r_hand = r_elbow + r_fore_rot.transform_vector3(Vec3::new(0.0, -0.27, 0.03));
 
-    let blade_rot = if weapon == WeaponMeshKind::BoneCrossbow {
+    let blade_rot = if weapon.is_forward_crossbow() {
         Mat4::from_rotation_y(rig.w_yaw)
             * Mat4::from_rotation_x(rig.w_pitch - std::f32::consts::FRAC_PI_2)
             * Mat4::from_rotation_z(rig.w_roll)
@@ -4090,18 +4525,26 @@ fn compute_player_weapon_transform(
 }
 
 #[inline]
-fn weapon_blade_tip_local(weapon: WeaponMeshKind) -> (Vec3, Vec3) {
+fn weapon_blade_tip_local(weapon: WeaponMeshKind, transformed: bool) -> (Vec3, Vec3) {
     match weapon {
         WeaponMeshKind::BloodlettingDirk
         | WeaponMeshKind::ExecutionersFangs
-        | WeaponMeshKind::UmbralStiletto => (Vec3::new(0.0, 0.14, 0.0), Vec3::new(0.0, 0.62, 0.0)),
+        | WeaponMeshKind::UmbralStiletto
+        | WeaponMeshKind::ParryingMisericorde
+        | WeaponMeshKind::GlacialIcepick
+        | WeaponMeshKind::ObsidianKris => (Vec3::new(0.0, 0.14, 0.0), Vec3::new(0.0, 0.64, 0.0)),
         WeaponMeshKind::ForgottenBlade | WeaponMeshKind::WatchersSword => {
             (Vec3::new(0.0, 0.22, 0.0), Vec3::new(0.0, 1.12, 0.0))
         }
-        WeaponMeshKind::RustedClaymore
-        | WeaponMeshKind::AshCleaver
-        | WeaponMeshKind::GreatswordOfThePaleFlame => {
+        WeaponMeshKind::RustedClaymore | WeaponMeshKind::AshCleaver => {
             (Vec3::new(0.0, 0.34, 0.0), Vec3::new(0.0, 1.56, 0.0))
+        }
+        WeaponMeshKind::GreatswordOfThePaleFlame => {
+            if transformed {
+                (Vec3::new(0.0, 0.34, 0.0), Vec3::new(0.0, 1.84, 0.0))
+            } else {
+                (Vec3::new(0.0, 0.34, 0.0), Vec3::new(0.0, 1.62, 0.0))
+            }
         }
         WeaponMeshKind::CryptSpear | WeaponMeshKind::PenitentsScythe => {
             (Vec3::new(0.0, 0.95, 0.0), Vec3::new(0.0, 1.98, 0.0))
@@ -4112,7 +4555,56 @@ fn weapon_blade_tip_local(weapon: WeaponMeshKind) -> (Vec3, Vec3) {
             (Vec3::new(0.0, 0.72, 0.0), Vec3::new(0.0, 1.48, 0.0))
         }
         WeaponMeshKind::CursedCenser => (Vec3::new(0.0, 0.10, 0.0), Vec3::new(0.0, 0.65, 0.0)),
-        WeaponMeshKind::BoneCrossbow => (Vec3::new(0.0, 0.0, 0.10), Vec3::new(0.0, 0.0, 0.75)),
+        WeaponMeshKind::BoneCrossbow
+        | WeaponMeshKind::RepeatingCrossbow
+        | WeaponMeshKind::VolcanicSiegeArbalest => {
+            (Vec3::new(0.0, 0.0, 0.10), Vec3::new(0.0, 0.0, 0.85))
+        }
+        WeaponMeshKind::HuntersShortbow
+        | WeaponMeshKind::FrostpeakLongbow
+        | WeaponMeshKind::BlackIronGreatbow => {
+            (Vec3::new(0.0, -0.5, 0.0), Vec3::new(0.0, 0.65, 0.0))
+        }
+        WeaponMeshKind::ThornedBloodWhip
+        | WeaponMeshKind::CinderFlameWhip
+        | WeaponMeshKind::PaleAbyssalLash => {
+            (Vec3::new(0.0, 0.45, 0.08), Vec3::new(0.0, 2.05, 0.08))
+        }
+        WeaponMeshKind::SawCleaver => {
+            if transformed {
+                (Vec3::new(0.0, 0.55, 0.0), Vec3::new(0.0, 1.65, 0.0))
+            } else {
+                (Vec3::new(0.0, 0.35, 0.0), Vec3::new(0.0, 0.98, 0.0))
+            }
+        }
+        WeaponMeshKind::TombstoneHammer => {
+            if transformed {
+                (Vec3::new(0.0, 0.82, 0.0), Vec3::new(0.0, 1.56, 0.0))
+            } else {
+                (Vec3::new(0.0, 0.22, 0.0), Vec3::new(0.0, 1.08, 0.0))
+            }
+        }
+        WeaponMeshKind::BurialScythe => {
+            if transformed {
+                (Vec3::new(0.0, 0.95, 0.0), Vec3::new(0.65, 1.62, 0.0))
+            } else {
+                (Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 1.02, 0.0))
+            }
+        }
+        WeaponMeshKind::CalderaTwinEdge => {
+            if transformed {
+                (Vec3::new(0.0, -1.25, 0.0), Vec3::new(0.0, 1.42, 0.0))
+            } else {
+                (Vec3::new(0.0, 0.25, 0.0), Vec3::new(0.0, 1.58, 0.0))
+            }
+        }
+        WeaponMeshKind::ThreadedIronCane => {
+            if transformed {
+                (Vec3::new(0.0, 0.45, 0.08), Vec3::new(0.0, 2.15, 0.06))
+            } else {
+                (Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 1.05, 0.0))
+            }
+        }
     }
 }
 
@@ -4124,7 +4616,7 @@ pub fn compute_player_weapon_segment_local(
 ) -> (Vec3, Vec3) {
     let rig = compute_player_rig(pose);
     let (torso_mat, _, _, weapon_socket) = compute_player_weapon_transform(pose, weapon, &rig);
-    let (base_l, tip_l) = weapon_blade_tip_local(weapon);
+    let (base_l, tip_l) = weapon_blade_tip_local(weapon, pose.weapon_transformed);
     let full = torso_mat * weapon_socket * Mat4::from_scale(Vec3::splat(0.92));
     let mut base = full.transform_point3(base_l);
     let mut tip = full.transform_point3(tip_l);
@@ -4719,7 +5211,14 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         0.0,
     );
 
-    append_weapon_in_socket(&mut upper, weapon, weapon_socket, 0.92, pose.resin_color);
+    append_weapon_in_socket_ex(
+        &mut upper,
+        weapon,
+        pose.weapon_transformed,
+        weapon_socket,
+        0.92,
+        pose.resin_color,
+    );
 
     // Articulated 2-segment Left Arm (2-bone IK gripping weapon hilt for heavy/2H weapons,
     // or standard free / raised-shield guard posture)
@@ -5409,7 +5908,7 @@ mod tests {
                 t.emissive
             );
             assert!(
-                t.material != MAT_SKY && t.material <= MAT_ICE,
+                t.material != MAT_SKY && t.material <= crate::engine::renderer3d::MAT_VOID,
                 "{label} tri {i} has invalid material {}",
                 t.material
             );
@@ -5609,6 +6108,23 @@ mod tests {
                 "weapon {kind:?} collides with prior silhouette signature {sig:?}"
             );
             signatures.push(sig);
+        }
+        for &tw in &[
+            WeaponMeshKind::GreatswordOfThePaleFlame,
+            WeaponMeshKind::SawCleaver,
+            WeaponMeshKind::TombstoneHammer,
+            WeaponMeshKind::BurialScythe,
+            WeaponMeshKind::CalderaTwinEdge,
+            WeaponMeshKind::ThreadedIronCane,
+        ] {
+            let base = build_weapon_mesh_transformed(tw, false);
+            let morph = build_weapon_mesh_transformed(tw, true);
+            assert_valid_mesh(&morph, &format!("trick_{tw:?}"));
+            assert_ne!(
+                mesh_aabb(&base),
+                mesh_aabb(&morph),
+                "Trick weapon {tw:?} must visibly change 3D geometry when transformed"
+            );
         }
         assert_eq!(WeaponMeshKind::from_index(999), WeaponMeshKind::ForgottenBlade);
     }
@@ -6158,6 +6674,9 @@ mod tests {
                 WeaponAnimKind::GreatHammerSlam => WeaponMeshKind::OssuaryMaul,
                 WeaponAnimKind::ArcaneCenser => WeaponMeshKind::CursedCenser,
                 WeaponAnimKind::CrossbowAim => WeaponMeshKind::BoneCrossbow,
+                WeaponAnimKind::WhipLash => WeaponMeshKind::ThornedBloodWhip,
+                WeaponAnimKind::BowDraw => WeaponMeshKind::FrostpeakLongbow,
+                WeaponAnimKind::TwinbladeFlurry => WeaponMeshKind::CalderaTwinEdge,
             };
             for tag in 0..=4u8 {
                 for &t in &[0.0f32, 0.22, 0.48, 0.65, 0.90] {

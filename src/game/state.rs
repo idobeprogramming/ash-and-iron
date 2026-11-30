@@ -1189,6 +1189,31 @@ impl GameState {
             self.activate_item_effect(item, &mut outcomes);
         }
 
+        // Trick Weapon Transform (`T` / Y) works both Idle AND mid-combo (Transform Attack!)
+        if input.trick_transform {
+            match self.player.try_trick_transform() {
+                Ok((form_name, is_attack)) => {
+                    self.particles.spawn_sparks(
+                        self.player.pos + Vec3::new(0.0, 1.15, 0.0) + self.player.forward() * 0.5,
+                        Rgb::GOLD,
+                        14,
+                    );
+                    if is_attack {
+                        self.orient_player_toward_lock_target();
+                        self.last_interaction_message = format!("Transform Attack -> {}!", form_name);
+                        self.push_event(format!("Trick Transform Attack: {}", form_name));
+                    } else {
+                        self.last_interaction_message = format!("Transformed: {}", form_name);
+                        self.push_event(format!("Trick Transformed: {}", form_name));
+                    }
+                }
+                Err(msg) if msg != "Busy" => {
+                    self.last_interaction_message = msg.to_string();
+                }
+                _ => {}
+            }
+        }
+
         // Consume Souls-like input actions (or buffered actions when Idle)
         if self.player.can_act() {
             let want_interact = input.interact
@@ -1231,7 +1256,7 @@ impl GameState {
                     self.push_event("Player performed dodge roll");
                 }
             } else if want_parry {
-                if let Err(msg) = self.player.try_start_parry_or_art() {
+                if let Err(msg) = self.player.try_start_parry_or_art(input.guard_held) {
                     if msg != "Busy" {
                         self.last_interaction_message = msg.to_string();
                     }
@@ -2324,15 +2349,15 @@ impl GameState {
             PointLight::new(lantern_world, Rgb::new(255, 198, 132), 12.5, 1.65)
                 .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
         );
-        // Unique boss weapon light (Greatsword of the Pale Flame!)
+        // Luminous / Flame / Frost / Transformed Trick Weapon RT Light
         let active_stats = self.player.active_weapon().stats();
-        if active_stats.emits_light {
+        if let Some((lcol, lrad)) = active_stats.active_emits_light(self.player.weapon_transformed) {
             self.lights_scratch.push(
                 PointLight::new(
                     self.player.pos + Vec3::new(0.0, 1.35, 0.0) + self.player.forward() * 0.8,
-                    active_stats.light_color,
-                    active_stats.light_radius.max(12.0),
-                    1.9,
+                    lcol,
+                    lrad.max(10.0),
+                    1.85,
                 )
                 .with_shadow_ignore_mask(RT_MASK_PLAYER_BODY),
             );

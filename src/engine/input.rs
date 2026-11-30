@@ -351,6 +351,7 @@ impl InputManager {
         let mut gp_guard = false;
         let mut gp_parry = false;
         let mut gp_dodge = false;
+        let mut gp_trick = false;
         let mut gp_use = false;
         let mut gp_interact = false;
         let mut gp_lock = false;
@@ -404,6 +405,7 @@ impl InputManager {
                         .axis_data(Axis::LeftZ)
                         .map_or(false, |a| a.value() > 0.35); // LT / L2
                 gp_dodge = btn_val(Button::East); // B / Circle
+                gp_trick = btn_val(Button::North); // Y / Triangle -> Trick Weapon Transform!
                 gp_use = btn_val(Button::West); // X / Square
                 gp_interact = btn_val(Button::South); // A / Cross
                 gp_lock = btn_val(Button::RightThumb); // R3
@@ -510,7 +512,7 @@ impl InputManager {
         let cur_left_atk = kb_left_atk || (gp_guard && gp_light);
         let cur_guard = gp_guard || kb_guard;
         let cur_parry = gp_parry || kb_parry;
-        let cur_trick = kb_trick;
+        let cur_trick = gp_trick || kb_trick;
         let cur_cast = kb_cast || gp_cam_toggle;
         let cur_cycle_spell = kb_cycle_spell;
         let cur_jump = kb_jump;

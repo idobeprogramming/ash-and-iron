@@ -22,6 +22,7 @@ pub enum AttackKind {
     Heavy,
     JumpLight,
     JumpHeavy,
+    TransformAttack,
     WeaponArt(WeaponArtKind),
 }
 
@@ -84,6 +85,7 @@ pub struct Player {
     pub primary_weapon: WeaponId,
     pub secondary_weapon: Option<WeaponId>,
     pub active_slot: u8, // 0 = primary, 1 = secondary
+    pub weapon_transformed: bool,
     pub unlocked_weapons: Vec<WeaponId>,
     pub temper_levels: [u8; WEAPON_COUNT],
     pub equipped_armor: ArmorId,
@@ -187,6 +189,7 @@ impl Player {
             } else {
                 save.active_weapon_slot.min(1)
             },
+            weapon_transformed: false,
             unlocked_weapons: unlocked,
             temper_levels: save.temper_levels,
             equipped_armor: save.equipped_armor,
@@ -486,7 +489,7 @@ impl Player {
 
     #[inline]
     pub fn weapon_anim_kind(&self) -> WeaponAnimKind {
-        match self.active_weapon().stats().anim_style {
+        match self.active_weapon().stats().active_anim_style(self.weapon_transformed) {
             WeaponAnimStyle::StraightSword => WeaponAnimKind::StraightSword,
             WeaponAnimStyle::GreatswordSweep => WeaponAnimKind::GreatswordSweep,
             WeaponAnimStyle::DaggerFlurry => WeaponAnimKind::DaggerFlurry,
@@ -495,6 +498,9 @@ impl Player {
             WeaponAnimStyle::GreatHammerSlam => WeaponAnimKind::GreatHammerSlam,
             WeaponAnimStyle::ArcaneCenser => WeaponAnimKind::ArcaneCenser,
             WeaponAnimStyle::CrossbowAim => WeaponAnimKind::CrossbowAim,
+            WeaponAnimStyle::WhipLash => WeaponAnimKind::WhipLash,
+            WeaponAnimStyle::BowDraw => WeaponAnimKind::BowDraw,
+            WeaponAnimStyle::TwinbladeFlurry => WeaponAnimKind::TwinbladeFlurry,
         }
     }
 
@@ -549,6 +555,50 @@ impl Player {
             None => 1 - self.active_slot,
         };
         self.combo_step = 0;
+        self.weapon_transformed = false;
+    }
+
+    /// Toggles a Bloodborne-style Trick Weapon's form (`T` key / Y button).
+    /// If invoked mid-combo during attack recovery, chains immediately into a
+    /// high-poise `AttackKind::TransformAttack`!
+    pub fn try_trick_transform(&mut self) -> Result<(&'static str, bool), &'static str> {
+        let stats = self.active_weapon().stats();
+        if stats.trick_form.is_none() {
+            return Err("Weapon has no Trick Form");
+        }
+        let in_combo_window = matches!(
+            self.action,
+            PlayerAction::Attacking {
+                elapsed_ms,
+                windup_ms,
+                ..
+            } if elapsed_ms >= windup_ms
+        );
+        if in_combo_window {
+            let cost = stats.stamina_cost * 1.15;
+            if self.stamina < cost * 0.6 {
+                return Err("Insufficient stamina for Transform Attack");
+            }
+            self.stamina = (self.stamina - cost).max(0.0);
+            self.stamina_regen_delay = 0.55;
+            self.weapon_transformed = !self.weapon_transformed;
+            self.combo_step = 0;
+            self.action = PlayerAction::Attacking {
+                kind: AttackKind::TransformAttack,
+                elapsed_ms: 0,
+                windup_ms: 145,
+                active_ms: 140,
+                recovery_ms: 230,
+                hit_emitted: false,
+            };
+            return Ok((stats.active_name(self.weapon_transformed), true));
+        }
+        if !self.can_act() {
+            return Err("Busy");
+        }
+        self.weapon_transformed = !self.weapon_transformed;
+        self.combo_step = 0;
+        Ok((stats.active_name(self.weapon_transformed), false))
     }
 
     #[inline]
@@ -654,12 +704,15 @@ impl Player {
             return Err("Busy");
         }
         let stats = self.active_weapon().stats();
+        let tf = if self.weapon_transformed { stats.trick_form } else { None };
+        let tf_stam = tf.map_or(1.0, |t| t.stamina_mult);
+        let tf_wind = tf.map_or(1.0, |t| t.windup_mult);
         let airborne = !self.is_grounded;
-        let cost = if heavy {
+        let cost = (if heavy {
             stats.heavy_stamina_cost
         } else {
             stats.stamina_cost
-        };
+        }) * tf_stam;
         if self.stamina < cost * 0.65 {
             return Err("Insufficient stamina");
         }
@@ -669,9 +722,9 @@ impl Player {
 
         let mult = if heavy { 1.35 } else { 1.0 };
         let air_speed = if airborne { 0.85 } else { 1.0 };
-        let windup_ms = (stats.windup_sec * 1000.0 * mult * air_speed).round() as u32;
+        let windup_ms = (stats.windup_sec * 1000.0 * mult * air_speed * tf_wind).round() as u32;
         let active_ms = (stats.active_sec * 1000.0).round().max(90.0) as u32;
-        let recovery_ms = (stats.recovery_sec * 1000.0 * mult).round() as u32;
+        let recovery_ms = (stats.recovery_sec * 1000.0 * mult * tf_wind.sqrt()).round() as u32;
         let kind = if airborne {
             self.combo_step = 0;
             if self.vel_y > -2.0 {
@@ -703,44 +756,46 @@ impl Player {
         Ok(())
     }
 
-    pub fn try_start_parry_or_art(&mut self) -> Result<bool, &'static str> {
+    pub fn try_start_parry_or_art(&mut self, force_parry: bool) -> Result<bool, &'static str> {
         if !self.can_act() {
             return Err("Busy");
         }
         let stats = self.active_weapon().stats();
-        if let Some(art) = stats.weapon_art {
-            if self.stamina < art.stamina_cost * 0.65 {
-                return Err("Insufficient stamina for Weapon Art");
+        if !force_parry {
+            if let Some(art) = stats.weapon_art {
+                if self.stamina < art.stamina_cost * 0.65 {
+                    return Err("Insufficient stamina for Weapon Art");
+                }
+                self.stamina = (self.stamina - art.stamina_cost).max(0.0);
+                self.fp = (self.fp - art.fp_cost).max(0.0);
+                self.stamina_regen_delay = 0.65;
+                self.is_guarding = false;
+                if art.iframe_duration_sec > 0.0 {
+                    self.iframe_timer = art.iframe_duration_sec;
+                }
+                self.action = PlayerAction::Attacking {
+                    kind: AttackKind::WeaponArt(art.kind),
+                    elapsed_ms: 0,
+                    windup_ms: 170,
+                    active_ms: 140,
+                    recovery_ms: 280,
+                    hit_emitted: false,
+                };
+                return Ok(true); // true = weapon art
             }
-            self.stamina = (self.stamina - art.stamina_cost).max(0.0);
-            self.stamina_regen_delay = 0.65;
-            self.is_guarding = false;
-            if art.iframe_duration_sec > 0.0 {
-                self.iframe_timer = art.iframe_duration_sec;
-            }
-            self.action = PlayerAction::Attacking {
-                kind: AttackKind::WeaponArt(art.kind),
-                elapsed_ms: 0,
-                windup_ms: 170,
-                active_ms: 140,
-                recovery_ms: 280,
-                hit_emitted: false,
-            };
-            Ok(true) // true = weapon art
-        } else {
-            if self.stamina < 10.0 {
-                return Err("Insufficient stamina");
-            }
-            self.stamina = (self.stamina - 12.0).max(0.0);
-            self.stamina_regen_delay = 0.45;
-            self.is_guarding = false;
-            self.action = PlayerAction::Parrying {
-                elapsed_ms: 0,
-                window_ms: 220,
-                recovery_ms: 210,
-            };
-            Ok(false) // false = parry
         }
+        if self.stamina < 10.0 {
+            return Err("Insufficient stamina");
+        }
+        self.stamina = (self.stamina - 12.0).max(0.0);
+        self.stamina_regen_delay = 0.45;
+        self.is_guarding = false;
+        self.action = PlayerAction::Parrying {
+            elapsed_ms: 0,
+            window_ms: 220,
+            recovery_ms: 210,
+        };
+        Ok(false) // false = parry
     }
 
     pub fn try_start_use_item(&mut self) -> Result<ItemId, &'static str> {
@@ -801,6 +856,7 @@ impl Player {
             weapon_anim: self.weapon_anim_kind(),
             weapon_weight: w_stats.weight,
             roll_tier: self.roll_tier().index(),
+            weapon_transformed: self.weapon_transformed,
             ..Default::default()
         };
 
@@ -836,6 +892,10 @@ impl Player {
                     AttackKind::JumpLight => {
                         pose.attack_combo = 1;
                         pose.attack_kind_tag = 2;
+                    }
+                    AttackKind::TransformAttack => {
+                        pose.attack_combo = 2;
+                        pose.attack_kind_tag = 3;
                     }
                     AttackKind::WeaponArt(_) => {
                         pose.attack_combo = 2;
@@ -921,8 +981,41 @@ impl Player {
                 _ => crate::engine::terminal::Rgb::BLOOD,
             }
         } else {
-            stats.trail_color
+            stats.active_trail_color(self.weapon_transformed)
         };
         Some((pts, ribbon_width, col))
+    }
+}
+
+#[cfg(test)]
+mod trick_tests {
+    use super::*;
+
+    #[test]
+    fn trick_weapon_transforms_idle_and_chains_mid_combo_transform_attack() {
+        let mut save = SaveData::default();
+        save.primary_weapon = WeaponId::SawCleaver;
+        save.unlocked_weapons = vec![WeaponId::SawCleaver];
+        let mut p = Player::from_save(&save);
+        assert!(!p.weapon_transformed);
+
+        let (name, is_atk) = p.try_trick_transform().expect("idle transform");
+        assert_eq!(name, "Extended Pole-Saw");
+        assert!(!is_atk);
+        assert!(p.weapon_transformed);
+
+        // Mid-combo transform triggers TransformAttack and flips form back!
+        p.try_start_attack(false).expect("start light attack");
+        if let PlayerAction::Attacking { elapsed_ms, windup_ms, .. } = &mut p.action {
+            *elapsed_ms = *windup_ms + 20;
+        }
+        let (name2, is_atk2) = p.try_trick_transform().expect("mid-combo transform attack");
+        assert_eq!(name2, "Saw Cleaver");
+        assert!(is_atk2);
+        assert!(!p.weapon_transformed);
+        assert!(matches!(
+            p.action,
+            PlayerAction::Attacking { kind: AttackKind::TransformAttack, .. }
+        ));
     }
 }

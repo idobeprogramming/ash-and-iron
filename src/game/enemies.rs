@@ -67,7 +67,7 @@ impl EnemyArchetype {
             Self::Syrith => Some(WeaponId::UmbralStiletto),
             Self::Malakor => Some(WeaponId::OssuaryGreathammer),
             Self::Vaelor => Some(WeaponId::GreatswordOfThePaleFlame),
-            Self::Ignis => Some(WeaponId::AshCleaver),
+            Self::Ignis => Some(WeaponId::CalderaTwinEdge),
             _ => None,
         }
     }

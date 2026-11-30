@@ -61,6 +61,7 @@ pub enum ProjectileKind {
     ThrowingDagger,
     ArcaneBolt,
     CrossbowBolt,
+    ExplosiveBolt,
     PaleFlameWave,
     EnemyCrossbowBolt,
 }
@@ -385,7 +386,7 @@ pub fn resolve_player_attack_release(
     let stats = w_id.stats();
     let breakdown = player.active_weapon_damage_breakdown();
 
-    // Ranged primary weapons (Arcane / Crossbows) launch luminous 3D projectiles
+    // Ranged primary weapons (Bows, Greatbows, Crossbows, Siege Arbalests, Censer) launch 3D projectiles
     if stats.is_ranged && !matches!(kind, AttackKind::WeaponArt(_)) {
         let dir = if let Some(ti) = locked_target_idx.filter(|&i| i < enemies.len() && enemies[i].alive) {
             ((enemies[ti].pos + Vec3::new(0.0, 1.1, 0.0)) - (player.pos + Vec3::new(0.0, 1.25, 0.0)))
@@ -393,54 +394,71 @@ pub fn resolve_player_attack_release(
         } else {
             player.forward()
         };
-        let is_heavy = matches!(kind, AttackKind::Heavy);
+        let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy);
         let dmg = breakdown.total * if is_heavy { stats.heavy_damage_mult } else { 1.0 };
-        projectiles.push(Projectile3D {
-            kind: if w_id == WeaponId::CursedCenser {
-                ProjectileKind::ArcaneBolt
+        let burst = stats.burst_count.max(1) as i32;
+        let proj_kind = if stats.explosive_radius > 0.5 {
+            ProjectileKind::ExplosiveBolt
+        } else if w_id == WeaponId::CursedCenser {
+            ProjectileKind::ArcaneBolt
+        } else {
+            ProjectileKind::CrossbowBolt
+        };
+        for bi in 0..burst {
+            let spread_yaw = if burst > 1 {
+                (bi as f32 - (burst - 1) as f32 * 0.5) * 0.09
             } else {
-                ProjectileKind::CrossbowBolt
-            },
-            pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + dir * 0.6,
-            vel: dir * stats.projectile_speed.max(16.0),
-            gravity: -1.5,
-            damage: dmg,
-            poise_damage: stats.poise_damage * if is_heavy { 1.35 } else { 1.0 },
-            damage_type: stats.damage_type,
-            element: breakdown.active_element,
-            color: stats.trail_color,
-            life: 2.2,
-            from_player: true,
-            zone: player.zone,
-        });
+                0.0
+            };
+            let rot_dir = glam::Mat3::from_rotation_y(spread_yaw) * dir;
+            projectiles.push(Projectile3D {
+                kind: proj_kind,
+                pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + rot_dir * 0.65,
+                vel: rot_dir * stats.projectile_speed.max(16.0),
+                gravity: if stats.weight >= 14.0 { -2.2 } else { -1.4 },
+                damage: dmg,
+                poise_damage: stats.poise_damage * if is_heavy { 1.35 } else { 1.0 },
+                damage_type: stats.damage_type,
+                element: breakdown.active_element,
+                color: stats.trail_color,
+                life: 2.5,
+                from_player: true,
+                zone: player.zone,
+            });
+        }
         particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.25, 0.0) + dir * 0.6, stats.trail_color, 8);
         out.events.push(format!("Fired 3D projectile from {:?}", w_id));
         return;
     }
 
-    // Handle Unique Boss Weapon Arts (LT/L2)
+    // Handle Weapon Arts (Special Attacks on EVERY weapon!)
     if let AttackKind::WeaponArt(art_kind) = kind {
         if let Some(art) = stats.weapon_art {
+            let mut is_aoe = false;
             match art_kind {
-                WeaponArtKind::ShadowstepLunge => {
-                    particles.spawn_sparks(player.pos + Vec3::Y, Rgb::UMBRAL, 24);
-                    out.events.push("Shadowstep Lunge".to_string());
+                WeaponArtKind::ShadowstepLunge | WeaponArtKind::QuickstepFlurry => {
+                    particles.spawn_sparks(player.pos + Vec3::Y, stats.trail_color, 24);
+                    out.events.push(art.name.to_string());
                 }
-                WeaponArtKind::EarthshatterSlam => {
-                    particles.spawn_shockwave_ring(player.pos, art.aoe_radius.max(3.6), Rgb::EMBER, 28);
-                    fire_patches.push(ActiveFirePatch {
-                        pos: player.pos,
-                        zone: player.zone,
-                        radius: art.aoe_radius.max(3.6),
-                        remaining_sec: 3.5,
-                        tick_acc: 0.0,
-                        color: Rgb::EMBER,
-                        from_player: true,
-                    });
+                WeaponArtKind::EarthshatterSlam | WeaponArtKind::VolcanicEruption => {
+                    is_aoe = true;
+                    let col = if art.element == ElementKind::Fire { Rgb::EMBER } else { Rgb::GOLD };
+                    particles.spawn_shockwave_ring(player.pos, art.aoe_radius.max(3.6), col, 28);
+                    if art.element == ElementKind::Fire {
+                        fire_patches.push(ActiveFirePatch {
+                            pos: player.pos,
+                            zone: player.zone,
+                            radius: art.aoe_radius.max(3.6),
+                            remaining_sec: 3.5,
+                            tick_acc: 0.0,
+                            color: Rgb::EMBER,
+                            from_player: true,
+                        });
+                    }
                     out.shake_intensity = out.shake_intensity.max(0.35);
                     out.shake_duration = out.shake_duration.max(0.35);
                     out.add_rumble(RumbleKind::BossShockwave);
-                    out.events.push("Earthshatter Slam".to_string());
+                    out.events.push(art.name.to_string());
                 }
                 WeaponArtKind::PaleIgnitionWave => {
                     let dir = player.forward();
@@ -475,12 +493,58 @@ pub fn resolve_player_attack_release(
                         from_player: true,
                         zone: player.zone,
                     });
-                    out.events.push("Pale Ignition Wave".to_string());
+                    out.events.push(art.name.to_string());
+                }
+                WeaponArtKind::BloodSlash | WeaponArtKind::LionsClaw | WeaponArtKind::FrostReap => {
+                    let dir = player.forward();
+                    let ring_col = match art_kind {
+                        WeaponArtKind::BloodSlash => Rgb::BLOOD,
+                        WeaponArtKind::FrostReap => Rgb::PALE_FLAME,
+                        _ => Rgb::GOLD,
+                    };
+                    particles.spawn_shockwave_ring(player.pos + dir * 1.6, art.aoe_radius.max(2.4), ring_col, 22);
+                    out.shake_intensity = out.shake_intensity.max(0.24);
+                    out.shake_duration = out.shake_duration.max(0.22);
+                    out.events.push(art.name.to_string());
+                }
+                WeaponArtKind::WhipTempest => {
+                    is_aoe = true;
+                    particles.spawn_shockwave_ring(player.pos, art.aoe_radius.max(4.2), stats.trail_color, 30);
+                    out.shake_intensity = out.shake_intensity.max(0.22);
+                    out.shake_duration = out.shake_duration.max(0.22);
+                    out.events.push(art.name.to_string());
+                }
+                WeaponArtKind::PiercingVolley => {
+                    let dir = if let Some(ti) = locked_target_idx.filter(|&i| i < enemies.len() && enemies[i].alive) {
+                        ((enemies[ti].pos + Vec3::new(0.0, 1.1, 0.0)) - (player.pos + Vec3::new(0.0, 1.25, 0.0)))
+                            .normalize_or_zero()
+                    } else {
+                        player.forward()
+                    };
+                    for bi in -1..=1 {
+                        let rot_dir = glam::Mat3::from_rotation_y(bi as f32 * 0.11) * dir;
+                        projectiles.push(Projectile3D {
+                            kind: ProjectileKind::CrossbowBolt,
+                            pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + rot_dir * 0.65,
+                            vel: rot_dir * stats.projectile_speed.max(28.0),
+                            gravity: -0.9,
+                            damage: breakdown.total * art.damage_multiplier * 0.65,
+                            poise_damage: art.poise_damage,
+                            damage_type: DamageType::Thrust,
+                            element: breakdown.active_element,
+                            color: Rgb::GOLD,
+                            life: 2.4,
+                            from_player: true,
+                            zone: player.zone,
+                        });
+                    }
+                    particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.25, 0.0) + dir * 0.7, Rgb::GOLD, 16);
+                    out.events.push(art.name.to_string());
+                    return;
                 }
             }
 
             let reach = art.range.max(art.aoe_radius).max(3.6);
-            let is_aoe = art_kind == WeaponArtKind::EarthshatterSlam;
             let raw_dmg = breakdown.total * art.damage_multiplier;
             let status = art.status_effect.or(breakdown.applied_status);
             for e in enemies.iter_mut() {
@@ -496,7 +560,7 @@ pub fn resolve_player_attack_release(
                             player,
                             raw_dmg,
                             art.poise_damage,
-                            if is_aoe { DamageType::Strike } else { stats.damage_type },
+                            if is_aoe { DamageType::Strike } else { stats.active_damage_type(player.weapon_transformed) },
                             art.element,
                             status,
                             true,
@@ -513,25 +577,41 @@ pub fn resolve_player_attack_release(
         }
     }
 
-    // Standard melee light / heavy / jump plunge attacks
-    let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy);
+    // Standard melee light / heavy / jump plunge / Bloodborne Transform Attack
+    let tf = if player.weapon_transformed { stats.trick_form } else { None };
+    let tf_dmg_mult = tf.map_or(1.0, |t| t.damage_mult);
+    let tf_poise_mult = tf.map_or(1.0, |t| t.poise_mult);
+    let active_range = stats.active_range(player.weapon_transformed);
+    let active_arc = stats.active_swing_arc(player.weapon_transformed);
+    let active_dtype = stats.active_damage_type(player.weapon_transformed);
+    let active_elem = if player.active_resin.as_ref().map_or(false, |r| r.is_active()) {
+        breakdown.active_element
+    } else {
+        stats.active_element(player.weapon_transformed)
+    };
+
+    let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy | AttackKind::TransformAttack);
     let is_jump = matches!(kind, AttackKind::JumpLight | AttackKind::JumpHeavy);
     let combo_mult = match kind {
         AttackKind::Light(2) => 1.18,
         AttackKind::Heavy => stats.heavy_damage_mult,
         AttackKind::JumpLight => 1.32,
         AttackKind::JumpHeavy => (stats.heavy_damage_mult * 1.15).max(1.55),
+        AttackKind::TransformAttack => 1.48,
         _ => 1.0,
     };
-    let reach = stats.range + if is_heavy { 0.55 } else if is_jump { 0.35 } else { 0.15 };
-    let cos_half = (stats.swing_arc_rad.max(0.85) * 0.5).cos().min(0.45);
+    let reach = active_range + if is_heavy { 0.55 } else if is_jump { 0.35 } else { 0.15 };
+    let cos_half = (active_arc.max(0.85) * 0.5).cos().min(0.45);
     let forward = player.forward();
 
-    // Great Hammer heavy shockwave or Jump Heavy aerial plunge impact ring
+    // Great Hammer heavy shockwave, Transform Attack sparks, or Jump Heavy aerial plunge impact ring
+    if matches!(kind, AttackKind::TransformAttack) {
+        particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.1, 0.0) + forward * 1.0, Rgb::GOLD, 18);
+    }
     if (stats.shockwave_radius > 0.1 && is_heavy) || matches!(kind, AttackKind::JumpHeavy) {
         let rad = stats.shockwave_radius.max(2.6);
         particles.spawn_shockwave_ring(
-            player.pos + forward * (stats.range * 0.55),
+            player.pos + forward * (active_range * 0.55),
             rad,
             if matches!(kind, AttackKind::JumpHeavy) { Rgb::GOLD } else { Rgb::EMBER },
             18,
@@ -559,16 +639,18 @@ pub fn resolve_player_attack_release(
             continue;
         }
 
-        // Sweet-spot tip bonus for Polearms
-        let tip_mult = if stats.sweet_spot_tip_mult > 1.0 && dist >= stats.range * 0.65 {
+        // Sweet-spot tip bonus for Polearms & Whips
+        let tip_mult = if stats.sweet_spot_tip_mult > 1.0 && dist >= active_range * 0.65 {
             stats.sweet_spot_tip_mult
         } else {
             1.0
         };
-        let raw_dmg = breakdown.total * combo_mult * tip_mult;
+        let raw_dmg = breakdown.total * combo_mult * tip_mult * tf_dmg_mult;
         let poise_dmg = stats.poise_damage
+            * tf_poise_mult
             * match kind {
                 AttackKind::JumpHeavy => 1.75,
+                AttackKind::TransformAttack => 1.55,
                 AttackKind::JumpLight => 1.35,
                 AttackKind::Heavy => 1.45,
                 _ => 1.0,
@@ -583,8 +665,8 @@ pub fn resolve_player_attack_release(
             player,
             raw_dmg,
             poise_dmg,
-            stats.damage_type,
-            breakdown.active_element,
+            active_dtype,
+            active_elem,
             breakdown.applied_status,
             is_heavy,
             backstab,
@@ -841,6 +923,41 @@ pub fn tick_projectiles(
                 ProjectileKind::ThrowingDagger => {
                     particles.spawn_sparks(impact_pos, Rgb::IRON, 6);
                     let _ = (THROWING_DAGGER_DAMAGE, THROWING_DAGGER_POISE_DAMAGE);
+                }
+                ProjectileKind::ExplosiveBolt => {
+                    particles.spawn_shockwave_ring(impact_pos, 3.4, Rgb::EMBER, 24);
+                    particles.spawn_fire_patch(impact_pos, impact_pos.y);
+                    fire_patches.push(ActiveFirePatch {
+                        pos: impact_pos,
+                        zone: p_zone,
+                        radius: 3.4,
+                        remaining_sec: 4.0,
+                        tick_acc: 0.0,
+                        color: Rgb::EMBER,
+                        from_player: true,
+                    });
+                    for e in enemies.iter_mut() {
+                        if e.alive && e.zone == p_zone && e.pos.distance(impact_pos) <= 4.0 {
+                            apply_damage_to_enemy(
+                                e,
+                                player,
+                                p_dmg * 0.65,
+                                p_poise * 0.7,
+                                DamageType::Strike,
+                                ElementKind::Fire,
+                                Some((StatusKind::Burn, 42.0)),
+                                true,
+                                false,
+                                1.5,
+                                defeated_bosses,
+                                particles,
+                                out,
+                            );
+                        }
+                    }
+                    out.shake_intensity = out.shake_intensity.max(0.24);
+                    out.shake_duration = out.shake_duration.max(0.24);
+                    out.add_rumble(RumbleKind::HeavyHit);
                 }
                 _ => {
                     particles.spawn_sparks(impact_pos, projectiles[i].color, 10);
