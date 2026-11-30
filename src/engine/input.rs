@@ -38,14 +38,25 @@ pub struct FrameInput {
     pub light_attack: bool,
     pub heavy_attack: bool,
     pub heavy_held: bool,
+    pub left_attack: bool,
+    pub left_attack_held: bool,
     pub guard_held: bool,
     pub parry_or_art: bool,
+    pub trick_transform: bool,
+    pub cast_spell: bool,
+    pub cast_held: bool,
+    pub cycle_spell: bool,
+    pub jump_pressed: bool,
     pub dodge_pressed: bool,
     pub sprint_held: bool,
     pub use_item: bool,
     pub interact: bool,
     pub lock_on: bool,
     pub switch_target_dir: i8,
+
+    // Text input for Character Creation profile naming
+    pub typed_chars: Vec<char>,
+    pub backspace_pressed: bool,
 
     // Equipment / camera / menu edge triggers
     pub swap_primary: bool,
@@ -82,7 +93,12 @@ struct BufferedEntry {
 struct PrevButtons {
     light: bool,
     heavy: bool,
+    left_attack: bool,
     parry: bool,
+    trick: bool,
+    cast: bool,
+    cycle_spell: bool,
+    jump: bool,
     dodge: bool,
     use_item: bool,
     interact: bool,
@@ -450,10 +466,15 @@ impl InputManager {
 
         let kb_light = key_down(KeyCode::Char('j'), 0x4A);
         let kb_heavy = key_down(KeyCode::Char('k'), 0x4B);
+        let kb_left_atk = key_down(KeyCode::Char('h'), 0x48);
         let kb_guard = key_down(KeyCode::Char('l'), 0x4C) || key_down(KeyCode::Null, 0xA0); // L or LShift
         let kb_parry = key_down(KeyCode::Char('u'), 0x55);
+        let kb_trick = key_down(KeyCode::Char('t'), 0x54);
+        let kb_cast = key_down(KeyCode::Char('g'), 0x47);
+        let kb_cycle_spell = key_down(KeyCode::Char('4'), 0x34);
+        let kb_jump = key_down(KeyCode::Char('f'), 0x46);
         let kb_dodge = key_down(KeyCode::Char(' '), 0x20);
-        let kb_use = key_down(KeyCode::Char('r'), 0x52) || key_down(KeyCode::Char('f'), 0x46);
+        let kb_use = key_down(KeyCode::Char('r'), 0x52);
         let kb_interact = key_down(KeyCode::Char('e'), 0x45);
         let kb_lock = key_down(KeyCode::Tab, 0x09);
         let kb_swap_p = key_down(KeyCode::Char('1'), 0x31);
@@ -461,6 +482,16 @@ impl InputManager {
         let kb_cycle_i = key_down(KeyCode::Char('3'), 0x33) || key_down(KeyCode::Char('c'), 0x43);
         let kb_cam_toggle = key_down(KeyCode::Char('v'), 0x56);
         let kb_menu = key_down(KeyCode::Esc, 0x1B) || key_down(KeyCode::Char('i'), 0x49);
+
+        for k in &kb_edges {
+            match k {
+                KeyCode::Char(c) if c.is_ascii_alphanumeric() || *c == ' ' || *c == '-' || *c == '_' => {
+                    frame.typed_chars.push(*c);
+                }
+                KeyCode::Backspace => frame.backspace_pressed = true,
+                _ => {}
+            }
+        }
 
         // Combine Gamepad + Keyboard
         frame.move_vec = if gp_move.length_squared() > 0.001 {
@@ -476,8 +507,13 @@ impl InputManager {
 
         let cur_light = gp_light || kb_light;
         let cur_heavy = gp_heavy || kb_heavy;
+        let cur_left_atk = kb_left_atk || (gp_guard && gp_light);
         let cur_guard = gp_guard || kb_guard;
         let cur_parry = gp_parry || kb_parry;
+        let cur_trick = kb_trick;
+        let cur_cast = kb_cast || gp_cam_toggle;
+        let cur_cycle_spell = kb_cycle_spell;
+        let cur_jump = kb_jump;
         let cur_dodge = gp_dodge || kb_dodge;
         let cur_use = gp_use || kb_use;
         let cur_interact = gp_interact || kb_interact;
@@ -485,14 +521,21 @@ impl InputManager {
         let cur_swap_p = gp_swap_p || kb_swap_p;
         let cur_swap_s = gp_swap_s || kb_swap_s;
         let cur_cycle_i = gp_cycle_i || kb_cycle_i;
-        let cur_cam_toggle = gp_cam_toggle || kb_cam_toggle;
+        let cur_cam_toggle = kb_cam_toggle;
         let cur_menu = gp_menu || kb_menu;
 
         frame.light_attack = cur_light && !self.prev.light;
         frame.heavy_attack = cur_heavy && !self.prev.heavy;
         frame.heavy_held = cur_heavy;
+        frame.left_attack = cur_left_atk && !self.prev.left_attack;
+        frame.left_attack_held = cur_left_atk;
         frame.guard_held = cur_guard;
         frame.parry_or_art = cur_parry && !self.prev.parry;
+        frame.trick_transform = cur_trick && !self.prev.trick;
+        frame.cast_spell = cur_cast && !self.prev.cast;
+        frame.cast_held = cur_cast;
+        frame.cycle_spell = cur_cycle_spell && !self.prev.cycle_spell;
+        frame.jump_pressed = cur_jump && !self.prev.jump;
         frame.use_item = cur_use && !self.prev.use_item;
         frame.interact = cur_interact && !self.prev.interact;
         frame.lock_on = cur_lock && !self.prev.lock_on;
@@ -563,7 +606,12 @@ impl InputManager {
         // Update previous button state
         self.prev.light = cur_light;
         self.prev.heavy = cur_heavy;
+        self.prev.left_attack = cur_left_atk;
         self.prev.parry = cur_parry;
+        self.prev.trick = cur_trick;
+        self.prev.cast = cur_cast;
+        self.prev.cycle_spell = cur_cycle_spell;
+        self.prev.jump = cur_jump;
         self.prev.dodge = cur_dodge;
         self.prev.use_item = cur_use;
         self.prev.interact = cur_interact;

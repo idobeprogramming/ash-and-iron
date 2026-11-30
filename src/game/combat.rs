@@ -513,25 +513,33 @@ pub fn resolve_player_attack_release(
         }
     }
 
-    // Standard melee light / heavy attack
-    let is_heavy = matches!(kind, AttackKind::Heavy);
+    // Standard melee light / heavy / jump plunge attacks
+    let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy);
+    let is_jump = matches!(kind, AttackKind::JumpLight | AttackKind::JumpHeavy);
     let combo_mult = match kind {
         AttackKind::Light(2) => 1.18,
         AttackKind::Heavy => stats.heavy_damage_mult,
+        AttackKind::JumpLight => 1.32,
+        AttackKind::JumpHeavy => (stats.heavy_damage_mult * 1.15).max(1.55),
         _ => 1.0,
     };
-    let reach = stats.range + if is_heavy { 0.45 } else { 0.15 };
+    let reach = stats.range + if is_heavy { 0.55 } else if is_jump { 0.35 } else { 0.15 };
     let cos_half = (stats.swing_arc_rad.max(0.85) * 0.5).cos().min(0.45);
     let forward = player.forward();
 
-    // Great Hammer heavy shockwave ring
-    if stats.shockwave_radius > 0.1 && is_heavy {
+    // Great Hammer heavy shockwave or Jump Heavy aerial plunge impact ring
+    if (stats.shockwave_radius > 0.1 && is_heavy) || matches!(kind, AttackKind::JumpHeavy) {
+        let rad = stats.shockwave_radius.max(2.6);
         particles.spawn_shockwave_ring(
-            player.pos + forward * (stats.range * 0.6),
-            stats.shockwave_radius,
-            Rgb::EMBER,
-            16,
+            player.pos + forward * (stats.range * 0.55),
+            rad,
+            if matches!(kind, AttackKind::JumpHeavy) { Rgb::GOLD } else { Rgb::EMBER },
+            18,
         );
+        if matches!(kind, AttackKind::JumpHeavy) {
+            out.shake_intensity = out.shake_intensity.max(0.18);
+            out.shake_duration = out.shake_duration.max(0.20);
+        }
     }
 
     for e in enemies.iter_mut() {
@@ -558,7 +566,13 @@ pub fn resolve_player_attack_release(
             1.0
         };
         let raw_dmg = breakdown.total * combo_mult * tip_mult;
-        let poise_dmg = stats.poise_damage * if is_heavy { 1.45 } else { 1.0 };
+        let poise_dmg = stats.poise_damage
+            * match kind {
+                AttackKind::JumpHeavy => 1.75,
+                AttackKind::JumpLight => 1.35,
+                AttackKind::Heavy => 1.45,
+                _ => 1.0,
+            };
 
         // Check geometric Backstab (player behind enemy's back)
         let backstab = force_backstab

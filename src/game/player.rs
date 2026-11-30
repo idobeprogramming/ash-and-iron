@@ -20,6 +20,8 @@ use glam::{Mat4, Vec3};
 pub enum AttackKind {
     Light(u8), // combo 0, 1, 2
     Heavy,
+    JumpLight,
+    JumpHeavy,
     WeaponArt(WeaponArtKind),
 }
 
@@ -42,6 +44,10 @@ pub enum PlayerAction {
 
 pub struct Player {
     pub pos: Vec3,
+    pub vel_y: f32,
+    pub is_grounded: bool,
+    pub coyote_timer: f32,
+    pub jumps_triggered: u32,
     pub yaw: f32,
     pub zone: ZoneId,
     pub walk_phase: f32,
@@ -128,6 +134,10 @@ impl Player {
 
         Self {
             pos: spawn,
+            vel_y: 0.0,
+            is_grounded: true,
+            coyote_timer: 0.0,
+            jumps_triggered: 0,
             yaw: 0.0,
             zone: saved_zone,
             walk_phase: 0.0,
@@ -461,11 +471,32 @@ impl Player {
         true
     }
 
+    pub fn try_start_jump(&mut self) -> bool {
+        if !self.can_act() {
+            return false;
+        }
+        if !self.is_grounded && self.coyote_timer <= 0.0 {
+            return false;
+        }
+        if self.stamina < 8.0 {
+            return false;
+        }
+        self.stamina = (self.stamina - 10.0).max(0.0);
+        self.stamina_regen_delay = 0.35;
+        self.is_guarding = false;
+        self.vel_y = 8.8;
+        self.is_grounded = false;
+        self.coyote_timer = 0.0;
+        self.jumps_triggered += 1;
+        true
+    }
+
     pub fn try_start_attack(&mut self, heavy: bool) -> Result<(), &'static str> {
         if !self.can_act() {
             return Err("Busy");
         }
         let stats = self.active_weapon().stats();
+        let airborne = !self.is_grounded;
         let cost = if heavy {
             stats.heavy_stamina_cost
         } else {
@@ -479,10 +510,21 @@ impl Player {
         self.is_guarding = false;
 
         let mult = if heavy { 1.35 } else { 1.0 };
-        let windup_ms = (stats.windup_sec * 1000.0 * mult).round() as u32;
-        let active_ms = (stats.active_sec * 1000.0).round().max(80.0) as u32;
+        let air_speed = if airborne { 0.85 } else { 1.0 };
+        let windup_ms = (stats.windup_sec * 1000.0 * mult * air_speed).round() as u32;
+        let active_ms = (stats.active_sec * 1000.0).round().max(90.0) as u32;
         let recovery_ms = (stats.recovery_sec * 1000.0 * mult).round() as u32;
-        let kind = if heavy {
+        let kind = if airborne {
+            self.combo_step = 0;
+            if self.vel_y > -2.0 {
+                self.vel_y = -2.0; // Commit into downward aerial plunge!
+            }
+            if heavy {
+                AttackKind::JumpHeavy
+            } else {
+                AttackKind::JumpLight
+            }
+        } else if heavy {
             self.combo_step = 0;
             AttackKind::Heavy
         } else {
@@ -628,9 +670,13 @@ impl Player {
                         pose.attack_combo = c % 3;
                         pose.attack_kind_tag = c % 3;
                     }
-                    AttackKind::Heavy => {
+                    AttackKind::Heavy | AttackKind::JumpHeavy => {
                         pose.attack_combo = 2;
                         pose.attack_kind_tag = 3;
+                    }
+                    AttackKind::JumpLight => {
+                        pose.attack_combo = 1;
+                        pose.attack_kind_tag = 2;
                     }
                     AttackKind::WeaponArt(_) => {
                         pose.attack_combo = 2;

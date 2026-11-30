@@ -2879,6 +2879,106 @@ impl World3D {
         (cur, zone, collided)
     }
 
+    /// Airborne swept horizontal movement + ceiling clamp (preserves Y so players can jump across
+    /// gaps, over floor spike traps, and onto moving platforms without snapping to ground).
+    pub fn move_actor_airborne(
+        &self,
+        pos: Vec3,
+        delta_xz: Vec3,
+        radius: f32,
+        unlocked_shortcuts: &[bool],
+        defeated_bosses: &[bool],
+        destroyed_walls: &[bool],
+    ) -> (Vec3, bool) {
+        let move_len = (delta_xz.x * delta_xz.x + delta_xz.z * delta_xz.z).sqrt();
+        if move_len < 1e-6 {
+            return (pos, false);
+        }
+        let steps = ((move_len / 0.20).ceil() as usize).clamp(1, 16);
+        let step_dx = delta_xz.x / steps as f32;
+        let step_dz = delta_xz.z / steps as f32;
+        let mut x = pos.x;
+        let mut z = pos.z;
+        let mut collided = false;
+        for _ in 0..steps {
+            let (rx, rz, hit) = self.resolve_walls_4pass(
+                x + step_dx,
+                pos.y,
+                z + step_dz,
+                radius,
+                unlocked_shortcuts,
+                defeated_bosses,
+                destroyed_walls,
+            );
+            x = rx;
+            z = rz;
+            collided = collided || hit;
+        }
+        (Vec3::new(x, pos.y, z), collided)
+    }
+
+    /// Returns ceiling Y if a cavern/dungeon roof sits right above `pos` (prevents jumping through ceilings).
+    pub fn ceiling_height_above(&self, pos: Vec3) -> Option<f32> {
+        let mut lowest: Option<f32> = None;
+        for w in &self.walls {
+            if !w.blocks_camera_only {
+                continue;
+            }
+            if pos.x >= w.min.x && pos.x <= w.max.x && pos.z >= w.min.z && pos.z <= w.max.z {
+                if w.min.y >= pos.y + 0.5 && w.min.y <= pos.y + 8.0 {
+                    lowest = Some(lowest.map_or(w.min.y, |c| c.min(w.min.y)));
+                }
+            }
+        }
+        lowest
+    }
+
+    /// Queries the highest walkable floor directly beneath `pos` (including moving platforms at `time`).
+    pub fn sample_ground_with_platforms(
+        &self,
+        x: f32,
+        cur_y: f32,
+        z: f32,
+        unlocked_shortcuts: &[bool],
+        destroyed_walls: &[bool],
+        time: f32,
+    ) -> Option<(f32, ZoneId, Option<usize>)> {
+        let mut best: Option<(f32, ZoneId, Option<usize>)> = None;
+        for s in &self.surfaces {
+            if let Some(sc) = s.requires_shortcut {
+                if !unlocked_shortcuts.get(sc).copied().unwrap_or(false) {
+                    continue;
+                }
+            }
+            if let Some(dw) = s.requires_destroy_wall {
+                if !destroyed_walls.get(dw).copied().unwrap_or(false) {
+                    continue;
+                }
+            }
+            if let Some(y) = s.height_at(x, z) {
+                if y <= cur_y + 0.72 && y >= cur_y - 4.5 {
+                    if best.map_or(true, |b| y > b.0) {
+                        best = Some((y, s.zone, None));
+                    }
+                }
+            }
+        }
+        for mp in &self.moving_platforms {
+            let p = mp.pos_at(time);
+            if (x - p.x).abs() <= mp.half_extents.x + 0.2
+                && (z - p.z).abs() <= mp.half_extents.z + 0.2
+            {
+                let top_y = p.y;
+                if top_y <= cur_y + 0.75 && top_y >= cur_y - 3.5 {
+                    if best.map_or(true, |b| top_y > b.0) {
+                        best = Some((top_y, mp.zone, Some(mp.id)));
+                    }
+                }
+            }
+        }
+        best
+    }
+
     /// Raycasts against solid walls + cavern ceilings for camera spring-arm anti-clipping & projectiles.
     pub fn raycast_walls(
         &self,
@@ -3316,5 +3416,60 @@ mod tests {
         assert_eq!(open_mask & MASK_SHORTCUT_LOCKED_0, 0);
         assert_eq!(open_mask & MASK_FOG_GATE_0, 0);
         assert_ne!(open_mask & MASK_SHORTCUT_OPEN_2, 0);
+    }
+
+    #[test]
+    fn world_physical_surface_edge_connectivity_reaches_all_19_zones() {
+        let world = World3D::build();
+        let n = world.surfaces.len();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for i in 0..n {
+            let a = world.surfaces[i];
+            for j in (i + 1)..n {
+                let b = world.surfaces[j];
+                // Check 2D XZ contact or overlap within 0.25m tolerance
+                let x_touch = a.min_x <= b.max_x + 0.25 && b.min_x <= a.max_x + 0.25;
+                let z_touch = a.min_z <= b.max_z + 0.25 && b.min_z <= a.max_z + 0.25;
+                if !x_touch || !z_touch {
+                    continue;
+                }
+                // Sample shared overlap/contact midpoint and verify height continuity <= 0.65m
+                let sx = (a.min_x.max(b.min_x) + a.max_x.min(b.max_x)) * 0.5;
+                let sz = (a.min_z.max(b.min_z) + a.max_z.min(b.max_z)) * 0.5;
+                let ax = sx.clamp(a.min_x, a.max_x);
+                let az = sz.clamp(a.min_z, a.max_z);
+                let bx = sx.clamp(b.min_x, b.max_x);
+                let bz = sz.clamp(b.min_z, b.max_z);
+                if let (Some(ya), Some(yb)) = (a.height_at(ax, az), b.height_at(bx, bz)) {
+                    if (ya - yb).abs() <= 0.65 {
+                        adj[i].push(j);
+                        adj[j].push(i);
+                    }
+                }
+            }
+        }
+
+        let mut visited_surf = vec![false; n];
+        let mut visited_zones = [false; ZoneId::COUNT];
+        let mut q = VecDeque::new();
+        visited_surf[0] = true;
+        visited_zones[world.surfaces[0].zone.index()] = true;
+        q.push_back(0usize);
+        while let Some(u) = q.pop_front() {
+            for &v in &adj[u] {
+                if !visited_surf[v] {
+                    visited_surf[v] = true;
+                    visited_zones[world.surfaces[v].zone.index()] = true;
+                    q.push_back(v);
+                }
+            }
+        }
+        for z in ZoneId::ALL {
+            assert!(
+                visited_zones[z.index()],
+                "Zone {:?} is NOT physically connected via continuous WalkSurface edges from Pantheon!",
+                z
+            );
+        }
     }
 }

@@ -1030,7 +1030,15 @@ impl GameState {
                     .map_or(false, |m| m.consume_buffered(BufferedAction::UseItem));
 
             if want_interact {
-                self.try_interact(&mut outcomes);
+                if self.nearest_prompt.is_some() {
+                    self.try_interact(&mut outcomes);
+                } else if input.using_gamepad && self.player.try_start_jump() {
+                    self.push_event("Player jumped");
+                }
+            } else if input.jump_pressed {
+                if self.player.try_start_jump() {
+                    self.push_event("Player jumped");
+                }
             } else if want_dodge {
                 if self.player.try_start_dodge(move_dir) {
                     self.push_event("Player performed dodge roll");
@@ -1111,11 +1119,18 @@ impl GameState {
             }
         }
 
-        // Apply swept zero-clip movement & emit real-time walking/rolling water ripples!
+        // Apply swept zero-clip movement + real vertical Jump/Gravity physics & Moving Platform carry!
         let total_delta = walk_delta + lunge_delta;
-        if total_delta.length_squared() > 1e-8 {
-            let old_zone = self.player.zone;
-            let (new_pos, new_zone, _) = self.world.move_actor_full(
+        if self.player.is_grounded {
+            self.player.coyote_timer = 0.10;
+        } else {
+            self.player.coyote_timer = (self.player.coyote_timer - dt).max(0.0);
+        }
+
+        let old_zone = self.player.zone;
+        let was_airborne = !self.player.is_grounded || self.player.vel_y > 0.01;
+        if was_airborne {
+            let (air_pos, _) = self.world.move_actor_airborne(
                 self.player.pos,
                 total_delta,
                 0.48,
@@ -1123,35 +1138,98 @@ impl GameState {
                 &self.defeated_bosses,
                 &self.destroyed_walls,
             );
-            self.player.pos = new_pos;
-            self.player.zone = new_zone;
-            if new_zone != old_zone {
-                self.on_zone_entered(new_zone);
-            }
-            if let Some(wy) = self.world.water_height_at(self.player.pos) {
-                self.water_step_timer -= dt;
-                let rolling = matches!(self.player.action, PlayerAction::Rolling { .. });
-                let interval = if rolling {
-                    0.13
-                } else if self.player.is_sprinting {
-                    0.16
-                } else {
-                    0.24
-                };
-                if self.water_step_timer <= 0.0 {
-                    self.water_step_timer = interval;
-                    let amp = if rolling {
-                        1.55
-                    } else if self.player.is_sprinting {
-                        1.10
-                    } else {
-                        0.78
-                    };
-                    let splash_pos = Vec3::new(self.player.pos.x, wy, self.player.pos.z);
-                    self.emit_water_ripple(splash_pos, amp);
-                    self.particles.spawn_water_splash(splash_pos, amp);
+            self.player.pos = air_pos;
+            self.player.vel_y -= 22.5 * dt;
+            self.player.pos.y += self.player.vel_y * dt;
+
+            // Prevent jumping through cavern / dungeon ceilings
+            if self.player.vel_y > 0.0 {
+                if let Some(ceil_y) = self.world.ceiling_height_above(self.player.pos) {
+                    if self.player.pos.y + 1.85 > ceil_y {
+                        self.player.pos.y = ceil_y - 1.85;
+                        self.player.vel_y = 0.0;
+                    }
                 }
             }
+
+            if self.player.vel_y <= 0.0 {
+                if let Some((gy, nz, _)) = self.world.sample_ground_with_platforms(
+                    self.player.pos.x,
+                    self.player.pos.y,
+                    self.player.pos.z,
+                    &self.unlocked_shortcuts,
+                    &self.destroyed_walls,
+                    self.time,
+                ) {
+                    if self.player.pos.y <= gy + 0.04 {
+                        self.player.pos.y = gy;
+                        self.player.vel_y = 0.0;
+                        self.player.is_grounded = true;
+                        self.player.zone = nz;
+                        if let Some(wy) = self.world.water_height_at(self.player.pos) {
+                            let sp = Vec3::new(self.player.pos.x, wy, self.player.pos.z);
+                            self.emit_water_ripple(sp, 1.65);
+                            self.particles.spawn_water_splash(sp, 1.55);
+                        }
+                    }
+                }
+            }
+        } else {
+            // Ride moving platform cleanly if standing on one!
+            if let Some((_, _, Some(mp_id))) = self.world.sample_ground_with_platforms(
+                self.player.pos.x,
+                self.player.pos.y,
+                self.player.pos.z,
+                &self.unlocked_shortcuts,
+                &self.destroyed_walls,
+                self.time - dt,
+            ) {
+                if let Some(mp) = self.world.moving_platforms.get(mp_id) {
+                    let prev_p = mp.pos_at((self.time - dt).max(0.0));
+                    let cur_p = mp.pos_at(self.time);
+                    self.player.pos += cur_p - prev_p;
+                }
+            }
+
+            if total_delta.length_squared() > 1e-8 {
+                let (new_pos, new_zone, _) = self.world.move_actor_full(
+                    self.player.pos,
+                    total_delta,
+                    0.48,
+                    &self.unlocked_shortcuts,
+                    &self.defeated_bosses,
+                    &self.destroyed_walls,
+                );
+                self.player.pos = new_pos;
+                self.player.zone = new_zone;
+                if let Some(wy) = self.world.water_height_at(self.player.pos) {
+                    self.water_step_timer -= dt;
+                    let rolling = matches!(self.player.action, PlayerAction::Rolling { .. });
+                    let interval = if rolling {
+                        0.13
+                    } else if self.player.is_sprinting {
+                        0.16
+                    } else {
+                        0.24
+                    };
+                    if self.water_step_timer <= 0.0 {
+                        self.water_step_timer = interval;
+                        let amp = if rolling {
+                            1.55
+                        } else if self.player.is_sprinting {
+                            1.10
+                        } else {
+                            0.78
+                        };
+                        let splash_pos = Vec3::new(self.player.pos.x, wy, self.player.pos.z);
+                        self.emit_water_ripple(splash_pos, amp);
+                        self.particles.spawn_water_splash(splash_pos, amp);
+                    }
+                }
+            }
+        }
+        if self.player.zone != old_zone {
+            self.on_zone_entered(self.player.zone);
         }
 
         // Stamina & poise regeneration
