@@ -23,9 +23,9 @@ pub const TOMB_COUNT: usize = 8;
 pub const SHORTCUT_COUNT: usize = 9;
 pub const BOSS_COUNT: usize = 4;
 pub const ZONE_COUNT: usize = 19;
-pub const DESTROYABLE_WALL_COUNT: usize = 6;
+pub const DESTROYABLE_WALL_COUNT: usize = crate::game::world3d::DESTROYABLE_WALL_COUNT;
 pub const INVADER_COUNT: usize = 5;
-pub const CHEST_COUNT: usize = 22;
+pub const CHEST_COUNT: usize = crate::game::loot::CHEST_COUNT;
 pub const NPC_COUNT: usize = 5;
 pub const MAX_PROFILES: usize = 6;
 

@@ -53,7 +53,7 @@ pub const MASK_FOG_GATE_1: u32 = MASK_FOG_GATE_BASE << 1;
 pub const MASK_FOG_GATE_2: u32 = MASK_FOG_GATE_BASE << 2;
 pub const MASK_FOG_GATE_3: u32 = MASK_FOG_GATE_BASE << 3;
 
-pub const DESTROYABLE_WALL_COUNT: usize = 6;
+pub const DESTROYABLE_WALL_COUNT: usize = 10;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(usize)]
@@ -1541,10 +1541,11 @@ impl World3D {
             let a = std::f32::consts::TAU * (i as f32) / 16.0;
             let cx = a.cos() * 19.5;
             let cz = a.sin() * 19.5;
-            // Keep North Portal corridor (X:-6..+6, Z>+15) and West Lift (X<-15, Z:-3..+3) clear
+            // Keep North Portal (X:-6..+6, Z>+15), West Lift (X<-15, Z:-3..+3), and East Cloister (X>+15, Z:-5.5..+5.5) clear
             let clear_north = cz > 15.0 && cx.abs() < 6.8;
             let clear_west = cx < -15.0 && cz.abs() < 3.8;
-            if !clear_north && !clear_west {
+            let clear_east = cx > 15.0 && cz.abs() < 5.5;
+            if !clear_north && !clear_west && !clear_east {
                 b.add_pantheon_column_collided(Vec3::new(cx, 28.0, cz), 0.85, 13.5, marble);
             }
             let rib_rot = Mat4::from_translation(Vec3::new(0.0, 28.0, 0.0)) * Mat4::from_rotation_y(-a);
@@ -1555,11 +1556,38 @@ impl World3D {
             );
         }
 
-        // Solid Perimeter Pantheon Walls (0.00m flush seals, North Portal X:-6..+6, West Lift Z:-3..+3)
+        // Solid Perimeter Pantheon Walls (North Portal X:-6..+6, West Lift Z:-3..+3, East Cloister Portal Z:-5..+5!)
         b.add_solid_wall(-23.8, 23.8, 28.0, 41.5, -23.8, -23.0, marble.scale(0.82), MAT_STONE, MASK_STATIC, None, None, None);
-        b.add_solid_wall(23.0, 23.8, 28.0, 41.5, -23.8, 23.8, marble.scale(0.82), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_doorway_wall_x(23.4, -23.8, 23.8, -5.0, 5.0, 28.0, 13.5, 8.2, 0.8, marble.scale(0.82), MAT_STONE, None, None, None);
         b.add_doorway_wall_z(23.4, -23.8, 23.8, -6.0, 6.0, 28.0, 13.5, 8.5, 0.8, marble.scale(0.86), MAT_STONE, None, None, None);
         b.add_doorway_wall_x(-23.4, -23.8, 23.8, -3.0, 3.0, 28.0, 13.5, 5.5, 0.8, marble.scale(0.86), MAT_STONE, Some(3), None, None);
+
+        // NEW: PANTHEON EAST REFLECTING CLOISTER & TRIAL GAUNTLET HALL (X: +23..+54, Z: -36..+20, Y=28.0)
+        b.add_floor_flat(23.0, 54.0, -20.0, 20.0, 28.0, ZoneId::AshenSanctuary, wet_marble, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_floor_flat(26.0, 50.0, -36.0, -20.0, 28.0, ZoneId::AshenSanctuary, marble.scale(0.85), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_solid_wall(54.0, 54.8, 28.0, 38.0, -20.8, 20.8, marble.scale(0.80), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(23.0, 54.8, 28.0, 38.0, 20.0, 20.8, marble.scale(0.80), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_doorway_wall_z(-20.4, 23.0, 54.8, 34.0, 42.0, 28.0, 10.0, 6.4, 0.8, marble.scale(0.82), MAT_STONE, None, None, None);
+        b.add_solid_wall(25.2, 26.0, 28.0, 38.0, -36.8, -20.0, marble.scale(0.80), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(50.0, 50.8, 28.0, 38.0, -36.8, -20.0, marble.scale(0.80), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(25.2, 50.8, 28.0, 38.0, -36.8, -36.0, marble.scale(0.80), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(26.0, 50.0, 37.2, 38.2, -36.0, -20.0, marble.scale(0.7));
+        // Cloister reflecting pools, sentinel statues & blazing gothic chandeliers
+        b.push_mesh(build_water_quad(26.0, 7.0, water_col), Mat4::from_translation(Vec3::new(38.5, 28.12, 14.5)), MASK_STATIC);
+        b.push_mesh(build_water_quad(26.0, 7.0, water_col), Mat4::from_translation(Vec3::new(38.5, 28.12, -14.5)), MASK_STATIC);
+        b.water_zones.push(WaterZone { min_x: 25.5, max_x: 51.5, min_z: 11.0, max_z: 18.0, surface_y: 28.12, exclude_circle: None });
+        b.water_zones.push(WaterZone { min_x: 25.5, max_x: 51.5, min_z: -18.0, max_z: -11.0, surface_y: 28.12, exclude_circle: None });
+        for &(sx, sz, yaw) in &[
+            (30.0, 8.0, std::f32::consts::PI),
+            (46.0, 8.0, std::f32::consts::PI),
+            (30.0, -8.0, 0.0),
+            (46.0, -8.0, 0.0),
+        ] {
+            b.add_statue_collided(Vec3::new(sx, 28.0, sz), yaw, 1.35, marble);
+        }
+        b.add_chandelier(Vec3::new(38.0, 37.2, -28.0), 3.6, Rgb::EMBER, 18.0);
+        b.add_ruined_archway(Vec3::new(38.0, 28.0, 0.0), std::f32::consts::FRAC_PI_2, 10.0, 8.5, marble);
+        b.add_brazier_collided(Vec3::new(50.0, 28.0, 0.0), true, Rgb::PALE_FLAME, 18.0, 1.8);
         // West Cage Lift Alcove (SC #3 top landing)
         b.add_floor_flat(-29.0, -23.0, -3.0, 3.0, 28.0, ZoneId::AshenSanctuary, marble, MAT_METAL, Some(3), None, MASK_STATIC);
         b.add_solid_wall(-29.8, -29.0, 28.0, 36.0, -3.8, 3.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
@@ -1600,10 +1628,19 @@ impl World3D {
         // Grand Gothic Arch into the Summit Mountain Cavern at Z = 56
         b.push_mesh(build_gothic_arch(14.0, 9.0, 1.6, cave_rock), Mat4::from_translation(Vec3::new(0.0, 28.0, 56.0)), MASK_STATIC);
 
-        // Summit Cavern Tunnel (Z: 56..88) with enclosed rock walls, vaulted arches, icicles & ceiling
+        // Summit Cavern Tunnel (Z: 56..88) with enclosed rock walls, vaulted arches, icicles, hanging cages & East Side Ledge!
         b.add_solid_wall(-9.2, -8.0, 28.0, 37.5, 56.0, 88.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
-        b.add_solid_wall(8.0, 9.2, 28.0, 37.5, 56.0, 88.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_doorway_wall_x(8.4, 56.0, 88.0, 66.0, 74.0, 28.0, 9.5, 5.6, 0.9, cave_rock, MAT_STONE, None, None, None);
         b.add_ceiling_slab(-9.2, 9.2, 36.2, 38.2, 56.0, 88.0, cave_rock.scale(0.75));
+        // East Cavern Side Crystal Ledge (X: +8..+24, Z: 62..78, Y=28.0)
+        b.add_floor_flat(8.0, 24.0, 62.0, 78.0, 28.0, ZoneId::TorchProcessional, cave_rock, MAT_STONE, None, None, MASK_STATIC);
+        b.add_solid_wall(8.0, 24.8, 28.0, 36.5, 61.2, 62.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(8.0, 24.8, 28.0, 36.5, 78.0, 78.8, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_parapet(24.0, 24.8, 28.0, 62.0, 78.8, 1.4, cave_rock);
+        b.add_spire_collided(Vec3::new(20.5, 28.0, 66.0), 4.2, 0.95, true);
+        b.add_spire_collided(Vec3::new(20.5, 28.0, 74.0), 3.8, 0.85, true);
+        b.add_hanging_cage(Vec3::new(-4.5, 36.2, 62.0), 3.2);
+        b.add_hanging_cage(Vec3::new(4.5, 36.2, 76.0), 3.6);
         for i in 0..5usize {
             let cz = 59.5 + i as f32 * 6.4;
             b.push_mesh(
@@ -1625,13 +1662,32 @@ impl World3D {
         // South mountain cliffs flanking the Cavern Mouth (Z = 88)
         b.add_solid_wall(-32.8, -8.0, 28.0, 44.0, 87.0, 88.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(8.0, 32.8, 28.0, 44.0, 87.0, 88.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
-        // West Cliff Wall with SC #6 Basalt Mine Lift Alcove (Z: 96..104)
-        b.add_doorway_wall_x(-32.4, 88.0, 116.0, 96.0, 104.0, 28.0, 7.0, 5.2, 0.8, cave_rock, MAT_STONE, Some(6), None, None);
+        // West Cliff Wall with SC #6 Basalt Mine Lift Alcove (Z: 96..104) + Open Ramp to HIGH WATCHTOWER PEAK (Z: 106..114)!
+        b.add_solid_wall(-32.8, -32.0, 28.0, 35.0, 88.0, 96.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-32.8, -32.0, 28.0, 35.0, 104.0, 106.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-32.8, -32.0, 28.0, 35.0, 114.0, 116.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-32.8, -32.0, 28.0, 35.0, 96.0, 104.0, cave_rock, MAT_STONE, MASK_SHORTCUT_LOCKED_BASE << 6, Some(6), None, None);
         b.add_floor_flat(-40.0, -32.0, 96.0, 104.0, 28.0, ZoneId::FrostpeakOverlook, obsidian, MAT_METAL, Some(6), None, MASK_STATIC);
         b.add_solid_wall(-40.8, -40.0, 28.0, 36.0, 95.2, 104.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-40.8, -32.0, 28.0, 36.0, 95.2, 96.0, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-40.8, -32.0, 28.0, 36.0, 104.0, 104.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
         b.push_mesh(build_cage_lift(3.2, 4.2), Mat4::from_translation(Vec3::new(-36.0, 28.0, 100.0)), MASK_STATIC);
+
+        // NEW: FROSTPEAK WEST HIGH WATCHTOWER PEAK (X: -78..-48, Z: 84..128, Y=34.0) overlooking Volcano Citadel & Valley!
+        b.add_ramp_x(-50.0, -32.0, 106.0, 114.0, 34.0, 28.0, ZoneId::FrostpeakOverlook, snow_col, 1.4, false);
+        b.add_floor_flat(-78.0, -50.0, 84.0, 128.0, 34.0, ZoneId::FrostpeakOverlook, snow_col, MAT_SNOW, None, None, MASK_STATIC);
+        b.add_parapet(-78.8, -78.0, 34.0, 84.0, 128.8, 1.5, cave_rock);
+        b.add_parapet(-78.8, -49.2, 34.0, 83.2, 84.0, 1.5, cave_rock);
+        b.add_parapet(-78.8, -49.2, 34.0, 128.0, 128.8, 1.5, cave_rock);
+        b.add_parapet(-50.0, -49.2, 34.0, 84.0, 106.0, 1.5, cave_rock);
+        b.add_parapet(-50.0, -49.2, 34.0, 114.0, 128.8, 1.5, cave_rock);
+        b.add_ruined_archway(Vec3::new(-64.0, 34.0, 108.0), 0.0, 11.0, 9.0, cave_rock);
+        b.add_statue_collided(Vec3::new(-72.0, 34.0, 94.0), std::f32::consts::FRAC_PI_2, 1.4, marble.scale(0.8));
+        b.add_ballista_collided(Vec3::new(-72.0, 34.0, 120.0), std::f32::consts::PI, rust_iron);
+        b.add_brazier_collided(Vec3::new(-60.0, 34.0, 92.0), true, glacial_ice, 20.0, 1.9);
+        b.add_brazier_collided(Vec3::new(-60.0, 34.0, 122.0), true, Rgb::EMBER, 20.0, 1.9);
+        b.add_snow_pine_collided(Vec3::new(-54.0, 34.0, 90.0), 9.2, 0.4);
+        b.add_snow_pine_collided(Vec3::new(-73.0, 34.0, 106.0), 8.4, 1.8);
 
         // East Summit Edge with Open Glacial Ridge Exit (Z: 96..108 -> Frostfang Abyss Lv 18-24!)
         b.add_parapet(32.0, 32.8, 28.0, 88.0, 96.0, 1.4, cave_rock);
@@ -1652,19 +1708,19 @@ impl World3D {
             b.add_snow_pine_collided(Vec3::new(px, 28.0, pz), ph, px * 0.3);
         }
 
-        // Dramatic Towering Snowy Mountain Peaks Ring framing the Cavern & Horizon!
+        // Dramatic Towering Snowy Mountain Peaks Ring framing the Expanded Open World Horizon!
         for &(mx, my, mz, mr, mh) in &[
-            (-58.0, 12.0, 72.0, 26.0, 62.0),
-            (54.0, 12.0, 66.0, 28.0, 68.0),
+            (-88.0, 12.0, 44.0, 26.0, 64.0),
+            (68.0, 12.0, 56.0, 26.0, 68.0),
             (-42.0, 18.0, 44.0, 24.0, 54.0),
-            (44.0, 18.0, 40.0, 24.0, 58.0),
-            (0.0, 18.0, -54.0, 34.0, 70.0),
-            (-48.0, 10.0, -34.0, 26.0, 56.0),
-            (46.0, 10.0, -36.0, 28.0, 60.0),
+            (48.0, 18.0, 38.0, 22.0, 58.0),
+            (0.0, 18.0, -58.0, 34.0, 70.0),
+            (-52.0, 10.0, -40.0, 26.0, 56.0),
+            (78.0, 10.0, -56.0, 30.0, 66.0),
             (116.0, 8.0, 46.0, 32.0, 72.0),
-            (168.0, 4.0, 124.0, 34.0, 76.0),
-            (-182.0, 0.0, 186.0, 36.0, 74.0),
-            (132.0, 0.0, 272.0, 38.0, 80.0),
+            (246.0, 4.0, 120.0, 36.0, 82.0),
+            (-252.0, 0.0, 194.0, 38.0, 80.0),
+            (168.0, 0.0, 326.0, 40.0, 84.0),
             (-16.0, 6.0, 396.0, 44.0, 86.0),
         ] {
             b.push_mesh(
@@ -1694,9 +1750,27 @@ impl World3D {
         // =====================================================================
         b.add_floor_flat(-48.0, 44.0, 156.0, 214.0, 12.0, ZoneId::WindsweptGraveyard, Rgb::new(82, 84, 92), MAT_STONE, None, None, MASK_STATIC);
         b.add_floor_flat(-62.0, -48.0, 198.0, 214.0, 12.0, ZoneId::WindsweptGraveyard, Rgb::new(76, 78, 86), MAT_STONE, None, None, MASK_STATIC);
-        // South Cliff retaining walls (open X: -30..-18 for Switchback; wall sealed around SC #0 spur Z=156..164 at X=23.2..44)
-        b.add_solid_wall(-48.8, -30.0, 12.0, 29.0, 155.2, 156.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        // South Cliff retaining walls (open X: -44..-36 for Hidden Crypt Cellar; open X: -30..-18 for Switchback)
+        b.add_solid_wall(-48.8, -44.0, 12.0, 29.0, 155.2, 156.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-36.0, -30.0, 12.0, 29.0, 155.2, 156.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-18.0, 23.2, 12.0, 29.0, 155.2, 156.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        // NEW: GRAVEYARD RUINED CHAPEL ARCHES, RAISED MAUSOLEUM TERRACE & HIDDEN CRYPT CELLAR (X: -48..-32, Z: 132..156, Y=6.0)
+        b.add_ramp_z(-44.0, -36.0, 144.0, 156.0, 6.0, 12.0, ZoneId::WindsweptGraveyard, crypt_stone, 4.8, true, None);
+        b.add_floor_flat(-48.0, -32.0, 130.0, 144.0, 6.0, ZoneId::WindsweptGraveyard, crypt_stone, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_solid_wall(-48.8, -48.0, 6.0, 12.8, 129.2, 144.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-32.0, -31.2, 6.0, 12.8, 129.2, 144.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-48.8, -31.2, 6.0, 12.8, 129.2, 130.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(-48.0, -32.0, 12.0, 12.8, 130.0, 144.0, crypt_stone.scale(0.68));
+        b.add_sarcophagus_collided(Vec3::new(-44.5, 6.0, 136.0), 0.0, crypt_stone);
+        b.add_sarcophagus_collided(Vec3::new(-35.5, 6.0, 136.0), 0.0, crypt_stone);
+        b.add_brazier_collided(Vec3::new(-40.0, 6.0, 133.5), true, Rgb::PALE_FLAME, 14.0, 1.6);
+        // Ruined Gothic Chapel framing SW Graveyard + Raised Mausoleum Terrace (X: -42..-16, Z: 198..212, Y=15.0)
+        b.add_ruined_archway(Vec3::new(-32.0, 12.0, 178.0), 0.0, 9.0, 7.5, Rgb::STONE);
+        b.add_ruined_archway(Vec3::new(14.0, 12.0, 182.0), std::f32::consts::FRAC_PI_2, 10.0, 8.0, Rgb::STONE);
+        b.add_ramp_x(-16.0, -8.0, 200.0, 208.0, 15.0, 12.0, ZoneId::WindsweptGraveyard, Rgb::STONE, 0.0, false);
+        b.add_floor_flat(-42.0, -16.0, 198.0, 212.0, 15.0, ZoneId::WindsweptGraveyard, Rgb::new(78, 80, 88), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_sarcophagus_collided(Vec3::new(-28.0, 15.0, 205.0), std::f32::consts::FRAC_PI_2, Rgb::STONE);
+        b.add_statue_collided(Vec3::new(-38.0, 15.0, 206.0), std::f32::consts::FRAC_PI_2, 1.25, Rgb::STONE);
         // West Cliff & Parapets (open Z: 176..190 for Sunken Basin Ramp, Z: 198..214 joins NW Bastion)
         b.add_parapet(-48.8, -48.0, 12.0, 156.0, 176.0, 1.4, Rgb::STONE);
         b.add_parapet(-48.8, -48.0, 12.0, 190.0, 198.0, 1.4, Rgb::STONE);
@@ -1721,9 +1795,10 @@ impl World3D {
         ] {
             b.add_gravestone_collided(Vec3::new(gx, 12.0, gz), gx * 0.15, sc);
         }
-        for &(tx, tz, th) in &[(-36.0, 168.0, 7.2), (-34.0, 202.0, 6.8), (12.0, 206.0, 7.4), (36.0, 170.0, 6.6)] {
+        for &(tx, tz, th) in &[(-36.0, 168.0, 7.2), (12.0, 206.0, 7.4), (36.0, 170.0, 6.6)] {
             b.add_dead_tree_collided(Vec3::new(tx, 12.0, tz), th, tx * 0.2);
         }
+        b.add_dead_tree_collided(Vec3::new(-34.0, 15.0, 202.0), 6.8, -6.8);
 
         // West Valley Ramp: WindsweptGraveyard (X=-48, Y=12) -> SunkenBasin (X=-74, Y=2.0), grade 21 deg
         b.add_ramp_x(-74.0, -48.0, 176.0, 190.0, 2.0, 12.0, ZoneId::WindsweptGraveyard, Rgb::STONE, 1.4, false);
@@ -1750,9 +1825,27 @@ impl World3D {
             exclude_circle: Some((-102.0, 194.0, 6.8)),
         });
 
-        // Sunken Basin Perimeter Cliffs (0.00m openings: East Ramp Z=176..190, South Gorge X=-114..-102,
-        // NW Rust Ramp X=-126..-112, Aqueduct SC #4 X=-74..-68, Underpass East Bay Z=214..226)
-        b.add_solid_wall(-132.8, -132.0, 2.0, 16.0, 156.0, 232.8, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        // Sunken Basin Perimeter Cliffs (West Portal Z=186..202 -> Sunken Bell-Tower Island!)
+        b.add_doorway_wall_x(-132.4, 156.0, 232.8, 186.0, 202.0, 2.0, 14.0, 8.5, 0.8, cave_rock, MAT_STONE, None, None, None);
+        // NEW: SUNKEN BASIN OVERHEAD RUINED AQUEDUCT ARCHES & WEST SUNKEN BELL-TOWER ISLAND (X: -204..-132, Z: 168..224, Y=2.0..8.0)
+        b.add_ruined_archway(Vec3::new(-102.0, 2.0, 174.0), 0.0, 28.0, 11.0, wet_marble);
+        b.add_ruined_archway(Vec3::new(-102.0, 2.0, 212.0), 0.0, 28.0, 11.0, wet_marble);
+        b.add_floor_flat(-164.0, -132.0, 186.0, 202.0, 2.0, ZoneId::SunkenBasin, wet_marble, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_floor_flat(-204.0, -164.0, 168.0, 224.0, 2.0, ZoneId::SunkenBasin, wet_marble, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_ramp_x(-186.0, -170.0, 190.0, 200.0, 8.0, 2.0, ZoneId::SunkenBasin, wet_marble, 1.3, false);
+        b.add_floor_flat(-200.0, -186.0, 182.0, 210.0, 8.0, ZoneId::SunkenBasin, marble.scale(0.85), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.push_mesh(build_water_quad(38.0, 54.0, water_col), Mat4::from_translation(Vec3::new(-184.0, 2.12, 196.0)), MASK_STATIC);
+        b.water_zones.push(WaterZone { min_x: -203.0, max_x: -164.5, min_z: 169.0, max_z: 223.0, surface_y: 2.12, exclude_circle: Some((-193.0, 196.0, 11.0)) });
+        b.add_parapet(-204.8, -204.0, 2.0, 168.0, 224.8, 2.0, cave_rock);
+        b.add_parapet(-204.8, -163.2, 2.0, 167.2, 168.0, 2.0, cave_rock);
+        b.add_parapet(-204.8, -163.2, 2.0, 224.0, 224.8, 2.0, cave_rock);
+        b.add_parapet(-164.0, -132.0, 2.0, 185.2, 186.0, 1.4, wet_marble);
+        b.add_parapet(-164.0, -132.0, 2.0, 202.0, 202.8, 1.4, wet_marble);
+        b.add_ruined_archway(Vec3::new(-193.0, 8.0, 196.0), std::f32::consts::FRAC_PI_2, 12.0, 10.0, wet_marble);
+        b.add_statue_collided(Vec3::new(-174.0, 2.0, 176.0), 0.0, 1.4, wet_marble);
+        b.add_statue_collided(Vec3::new(-174.0, 2.0, 216.0), std::f32::consts::PI, 1.4, wet_marble);
+        b.add_brazier_collided(Vec3::new(-195.0, 8.0, 188.0), true, Rgb::PALE_FLAME, 20.0, 2.0);
+        b.add_brazier_collided(Vec3::new(-195.0, 8.0, 204.0), true, Rgb::PALE_FLAME, 20.0, 2.0);
         b.add_doorway_wall_z(155.6, -132.8, -73.2, -114.0, -102.0, 2.0, 12.0, 7.5, 0.8, obsidian, MAT_STONE, None, None, None);
         b.add_solid_wall(-74.0, -73.2, 2.0, 13.0, 156.0, 176.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-74.0, -73.2, 2.0, 13.0, 190.0, 214.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
@@ -1800,9 +1893,44 @@ impl World3D {
         b.add_solid_wall(82.0, 96.8, 12.0, 18.5, 190.0, 190.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(44.0, 64.0, 2.0, 9.6, 211.2, 212.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(82.0, 96.8, 2.0, 9.6, 211.2, 212.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
-        b.add_solid_wall(96.0, 96.8, 2.0, 9.6, 212.0, 224.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        // Open East passage (Z: 215..223) into NEW DEEP OSSUARY LABYRINTH WING!
+        b.add_doorway_wall_x(96.4, 212.0, 224.8, 215.0, 223.0, 2.0, 7.6, 5.2, 0.8, crypt_stone, MAT_STONE, None, None, None);
         b.add_doorway_wall_x(43.6, 212.0, 224.8, 216.0, 224.0, 2.0, 7.6, 5.2, 0.8, crypt_stone, MAT_STONE, Some(1), None, None);
         b.add_doorway_wall_z(224.4, 43.2, 96.8, 74.0, 82.0, 2.0, 7.6, 5.0, 0.8, crypt_stone, MAT_STONE, None, Some(0), None);
+
+        // NEW: WEEPING CATACOMBS INTERIOR CRYPT PARTITIONS, SARCOPHAGI & DEEP OSSUARY LABYRINTH (X: +96..+152, Z: +215..+276, Y=2.0..-4.0)
+        b.add_sarcophagus_collided(Vec3::new(50.0, 12.0, 165.0), 0.0, crypt_stone);
+        b.add_sarcophagus_collided(Vec3::new(62.0, 12.0, 165.0), 0.0, crypt_stone);
+        b.add_sarcophagus_collided(Vec3::new(88.0, 12.0, 165.0), 0.0, crypt_stone);
+        b.add_hanging_cage(Vec3::new(73.0, 18.0, 174.0), 3.2);
+        b.add_hanging_cage(Vec3::new(66.0, 9.2, 218.0), 2.4);
+        // Passage slipping cleanly beside SunkenVaults (X: 96..103.2, Z: 215..232, Y=2.0) -> Ossuary Descent -> Ossuary Vault (Y=-4.0)
+        b.add_floor_flat(96.0, 103.2, 215.0, 232.0, 2.0, ZoneId::WeepingCatacombs, crypt_stone, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_solid_wall(96.0, 103.2, 2.0, 9.6, 214.2, 215.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(103.2, 104.0, 2.0, 9.6, 224.8, 230.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(96.0, 103.2, 8.8, 9.8, 215.0, 232.0, crypt_stone.scale(0.65));
+        b.add_floor_flat(98.0, 122.0, 230.0, 250.0, 2.0, ZoneId::WeepingCatacombs, crypt_stone, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_ramp_x(122.0, 136.0, 234.0, 246.0, 2.0, -4.0, ZoneId::WeepingCatacombs, crypt_stone, 5.0, true);
+        b.add_floor_flat(136.0, 152.0, 230.0, 276.0, -4.0, ZoneId::WeepingCatacombs, crypt_stone.scale(0.8), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_floor_flat(98.0, 136.0, 250.0, 276.0, -4.0, ZoneId::WeepingCatacombs, crypt_stone.scale(0.8), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_ceiling_slab(98.0, 152.0, 9.0, 10.0, 230.0, 276.0, crypt_stone.scale(0.62));
+        b.add_solid_wall(97.2, 98.0, -4.0, 9.6, 232.0, 276.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(103.2, 152.8, -4.0, 9.6, 229.2, 230.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(98.0, 122.0, -4.0, 9.6, 249.6, 250.4, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(98.0, 152.8, -4.0, 9.6, 276.0, 276.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        // Destroyable Wall #6 on East Ossuary Wall (X=152, Z=256..262) -> Secret Ossuary Reliquary (X: 152..164, Z: 252..266)
+        b.add_doorway_wall_x(152.4, 230.0, 276.8, 256.0, 262.0, -4.0, 13.6, 5.0, 0.8, crypt_stone, MAT_STONE, None, None, Some(6));
+        b.add_floor_flat(152.0, 164.0, 252.0, 266.0, -4.0, ZoneId::WeepingCatacombs, crypt_stone, MAT_WET_STONE, None, Some(6), MASK_STATIC);
+        b.add_solid_wall(164.0, 164.8, -4.0, 5.0, 251.2, 266.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(152.0, 164.8, -4.0, 5.0, 251.2, 252.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(152.0, 164.8, -4.0, 5.0, 266.0, 266.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(152.0, 164.0, 4.4, 5.4, 252.0, 266.0, crypt_stone.scale(0.65));
+        for &(sx, sz) in &[(106.0, 264.0), (118.0, 264.0), (144.0, 240.0), (144.0, 270.0)] {
+            b.add_sarcophagus_collided(Vec3::new(sx, -4.0, sz), 0.0, crypt_stone);
+        }
+        b.add_brazier_collided(Vec3::new(104.0, 2.0, 246.0), true, Rgb::EMBER, 16.0, 1.7);
+        b.add_brazier_collided(Vec3::new(144.0, -4.0, 256.0), true, Rgb::PALE_FLAME, 18.0, 1.8);
+        b.add_brazier_collided(Vec3::new(112.0, -4.0, 270.0), true, Rgb::EMBER, 16.0, 1.7);
 
         // Subterranean Sluice Tunnel (SC #1: X: -36..+44, Z: 216..224, Y=2.0 -> 10m directly underneath Drawbridge!)
         b.add_floor_flat(-36.0, 44.0, 216.0, 224.0, 2.0, ZoneId::WeepingCatacombs, crypt_stone, MAT_WET_STONE, None, None, MASK_STATIC);
@@ -1836,13 +1964,45 @@ impl World3D {
         b.add_solid_wall(16.0, 26.0, 4.0, 11.8, 229.2, 230.0, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(38.0, 56.8, 4.0, 11.8, 229.2, 230.0, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(56.0, 56.8, 4.0, 11.8, 230.0, 268.8, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
-        // Destroyable Wall #1 on North Warren wall hiding secret chamber (Z: 268..276)
-        b.add_doorway_wall_z(268.4, 15.2, 56.8, 32.0, 38.0, 4.0, 7.8, 4.5, 0.8, Rgb::new(54, 62, 50), MAT_STONE, None, None, Some(1));
+        // Destroyable Wall #1 on North Warren wall (X: 32..38) + Open North-East Descent (X: 46..54) into FESTERING ROOT DEPTHS!
+        b.add_solid_wall(15.2, 32.0, 4.0, 11.8, 268.0, 268.8, Rgb::new(54, 62, 50), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(32.0, 38.0, 8.5, 11.8, 268.0, 268.8, Rgb::new(54, 62, 50), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(38.0, 46.0, 4.0, 11.8, 268.0, 268.8, Rgb::new(54, 62, 50), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(46.0, 54.0, 9.0, 11.8, 268.0, 268.8, Rgb::new(54, 62, 50), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(54.0, 56.8, 4.0, 11.8, 268.0, 268.8, Rgb::new(54, 62, 50), MAT_STONE, MASK_STATIC, None, None, None);
+        b.push_mesh(
+            build_destroyable_wall(6.0, 4.5, 0.8, Rgb::new(54, 62, 50)),
+            Mat4::from_translation(Vec3::new(35.0, 4.0, 268.4)),
+            MASK_DESTROY_WALL_BASE << 1,
+        );
+        b.push_wall_aabb(Vec3::new(32.0, 4.0, 268.0), Vec3::new(38.0, 8.5, 268.8), None, None, Some(1), false);
         b.add_floor_flat(28.0, 42.0, 268.0, 278.0, 4.0, ZoneId::BlightedHollow, Rgb::new(48, 56, 46), MAT_STONE, None, Some(1), MASK_STATIC);
         b.add_solid_wall(27.2, 28.0, 4.0, 11.5, 268.0, 278.8, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(42.0, 42.8, 4.0, 11.5, 268.0, 278.8, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(27.2, 42.8, 4.0, 11.5, 278.0, 278.8, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
         b.add_ceiling_slab(28.0, 42.0, 11.0, 12.0, 268.0, 278.0, Rgb::new(40, 46, 38));
+
+        // NEW: FESTERING ROOT DEPTHS & VENOM ALCHEMIST LOFT (X: +46..+96, Z: +268..+314, Y=-2.0..5.0)
+        b.add_ramp_z(46.0, 54.0, 268.0, 282.0, 4.0, -2.0, ZoneId::BlightedHollow, Rgb::new(48, 56, 46), 4.6, true, None);
+        b.add_floor_flat(46.0, 96.0, 282.0, 314.0, -2.0, ZoneId::BlightedHollow, Rgb::new(40, 50, 40), MAT_WET_STONE, None, None, MASK_STATIC);
+        // Elevated Venom Alchemist Loft on East side (X: 80..95, Z: 286..310, Y=5.0) reached by ramp + Moving Platform #4
+        b.add_ramp_z(82.0, 92.0, 284.0, 296.0, -2.0, 5.0, ZoneId::BlightedHollow, Rgb::new(54, 62, 50), 1.2, false, None);
+        b.add_floor_flat(78.0, 95.0, 296.0, 312.0, 5.0, ZoneId::BlightedHollow, Rgb::new(52, 60, 48), MAT_STONE, None, None, MASK_STATIC);
+        b.add_ceiling_slab(46.0, 96.0, 10.6, 11.6, 282.0, 314.0, Rgb::new(32, 40, 32));
+        b.add_solid_wall(45.2, 46.0, -2.0, 11.2, 282.0, 314.8, Rgb::new(46, 54, 44), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(54.0, 96.8, -2.0, 11.2, 281.2, 282.0, Rgb::new(46, 54, 44), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(96.0, 96.8, -2.0, 11.2, 282.0, 314.8, Rgb::new(46, 54, 44), MAT_STONE, MASK_STATIC, None, None, None);
+        // Destroyable Wall #7 on North Root Depths Wall (X: 64..70, Z=314) -> Toxic Alchemist Vault (X: 60..74, Z: 314..324)
+        b.add_doorway_wall_z(314.4, 45.2, 96.8, 64.0, 70.0, -2.0, 13.0, 5.0, 0.8, Rgb::new(48, 58, 46), MAT_STONE, None, None, Some(7));
+        b.add_floor_flat(60.0, 74.0, 314.0, 324.0, -2.0, ZoneId::BlightedHollow, Rgb::new(42, 52, 42), MAT_WET_STONE, None, Some(7), MASK_STATIC);
+        b.add_solid_wall(59.2, 60.0, -2.0, 6.0, 314.0, 324.8, Rgb::new(46, 54, 44), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(74.0, 74.8, -2.0, 6.0, 314.0, 324.8, Rgb::new(46, 54, 44), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(59.2, 74.8, -2.0, 6.0, 324.0, 324.8, Rgb::new(46, 54, 44), MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(60.0, 74.0, 5.4, 6.4, 314.0, 324.0, Rgb::new(34, 42, 34));
+        b.add_brazier_collided(Vec3::new(66.0, -2.0, 298.0), true, Rgb::new(110, 225, 95), 20.0, 1.8);
+        b.add_brazier_collided(Vec3::new(86.0, 5.0, 304.0), true, Rgb::new(110, 225, 95), 18.0, 1.8);
+        b.add_hanging_cage(Vec3::new(58.0, 10.6, 294.0), 3.6);
+        b.add_hanging_cage(Vec3::new(72.0, 10.6, 304.0), 3.4);
         // West Stairway up to SC #8 Warren Well Gate into GrandViaduct (X: 12..16, Z: 254..262, Y: 4 -> 12)
         b.add_solid_wall(15.2, 16.0, 4.0, 11.8, 230.0, 254.0, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(15.2, 16.0, 4.0, 11.8, 262.0, 268.8, Rgb::new(50, 58, 48), MAT_STONE, MASK_STATIC, None, None, None);
@@ -1879,9 +2039,20 @@ impl World3D {
         // Flush side parapets on the drawbridge span + gatehouse seal while locked
         b.push_wall_aabb(Vec3::new(-60.0, 12.0, 229.6), Vec3::new(-52.0, 17.5, 230.4), Some(2), None, None, false);
 
-        // Rust Cloister perimeter walls (West Prison Gate X=-132 Z=244..254 -> AbyssalGaol; East High Bridge X=-48 Z=236..246 -> Viaduct)
+        // Rust Cloister perimeter walls (West Prison Gate X=-132 Z=244..254; East Iron Armory Portal X=-68 Z=252..260!)
         b.add_doorway_wall_x(-132.4, 242.0, 288.8, 244.0, 254.0, 12.0, 9.0, 5.2, 0.8, rust_iron, MAT_STONE, None, None, None);
-        b.add_solid_wall(-68.0, -67.2, 12.0, 21.0, 248.0, 288.8, rust_iron, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_doorway_wall_x(-67.6, 248.0, 288.8, 250.0, 258.0, 12.0, 9.0, 5.4, 0.8, rust_iron, MAT_STONE, None, None, None);
+        // NEW: EAST IRON ARMORY ANNEX & UPPER BELFRY CATWALK (X: -68..-44, Z: 248..288, Y=12.0..18.0)
+        b.add_floor_flat(-68.0, -44.0, 248.0, 288.0, 12.0, ZoneId::RustCloister, rust_iron, MAT_METAL, None, None, MASK_STATIC);
+        b.add_ramp_z(-56.0, -46.0, 256.0, 270.0, 12.0, 18.0, ZoneId::RustCloister, rust_iron, 1.3, false, None);
+        b.add_floor_flat(-66.0, -45.0, 270.0, 286.0, 18.0, ZoneId::RustCloister, rust_iron.scale(1.08), MAT_METAL, None, None, MASK_STATIC);
+        b.add_solid_wall(-44.0, -43.2, 12.0, 22.0, 248.0, 288.8, rust_iron, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-48.0, -43.2, 12.0, 22.0, 247.2, 248.0, rust_iron, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-68.0, -43.2, 12.0, 22.0, 288.0, 288.8, rust_iron, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ballista_collided(Vec3::new(-62.0, 18.0, 282.0), std::f32::consts::PI, rust_iron);
+        b.add_ballista_collided(Vec3::new(-124.0, 16.0, 282.0), 0.0, rust_iron);
+        b.add_brazier_collided(Vec3::new(-54.0, 18.0, 278.0), true, Rgb::EMBER, 18.0, 1.8);
+        b.add_ruined_archway(Vec3::new(-98.0, 12.0, 258.0), 0.0, 14.0, 8.5, rust_iron);
         b.add_doorway_wall_x(-47.6, 230.0, 248.8, 236.0, 246.0, 12.0, 6.5, 5.0, 0.8, rust_iron, MAT_STONE, None, None, None);
         b.add_solid_wall(-68.0, -60.0, 12.0, 18.0, 229.2, 230.0, rust_iron, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-52.0, -47.6, 12.0, 18.0, 229.2, 230.0, rust_iron, MAT_STONE, MASK_STATIC, None, None, None);
@@ -1920,7 +2091,29 @@ impl World3D {
         b.add_solid_wall(71.2, 72.0, 24.0, 34.0, 108.0, 122.8, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(71.2, 72.0, 12.0, 24.0, 122.0, 156.8, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(71.2, 142.8, 12.0, 34.0, 81.2, 82.0, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
-        b.add_solid_wall(142.0, 142.8, 12.0, 34.0, 82.0, 156.8, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
+        // Open East Ice Arch (Z: 126..138) into NEW CRYSTALLINE GLACIER CAVERN!
+        b.add_doorway_wall_x(142.4, 82.0, 156.8, 126.0, 138.0, 12.0, 22.0, 8.5, 0.8, cave_rock, MAT_STONE, None, None, None);
+        // NEW: FROSTFANG EAST CRYSTALLINE GLACIER CAVERN & FROZEN SPIRE OVERLOOK (X: +142..+204, Z: 84..152, Y=12.0..4.0..18.0)
+        b.add_ramp_x(142.0, 162.0, 126.0, 138.0, 12.0, 4.0, ZoneId::FrostfangAbyss, glacial_ice, 1.5, false);
+        b.add_floor_flat(162.0, 204.0, 84.0, 152.0, 4.0, ZoneId::FrostfangAbyss, glacial_ice.scale(0.82), MAT_ICE, None, None, MASK_STATIC);
+        b.add_ramp_z(178.0, 192.0, 96.0, 118.0, 18.0, 4.0, ZoneId::FrostfangAbyss, glacial_ice, 1.5, false, None);
+        b.add_floor_flat(168.0, 200.0, 84.0, 98.0, 18.0, ZoneId::FrostfangAbyss, snow_col, MAT_SNOW, None, None, MASK_STATIC);
+        b.add_parapet(204.0, 204.8, 4.0, 84.0, 152.8, 2.2, cave_rock);
+        b.add_parapet(162.0, 204.8, 4.0, 83.2, 84.0, 2.2, cave_rock);
+        b.add_parapet(162.0, 204.8, 4.0, 152.0, 152.8, 2.2, cave_rock);
+        b.add_parapet(161.2, 162.0, 4.0, 84.0, 126.0, 2.2, cave_rock);
+        b.add_parapet(161.2, 162.0, 4.0, 138.0, 152.8, 2.2, cave_rock);
+        for &(ix, iy, iz, ih) in &[
+            (170.0, 4.0, 136.0, 7.2),
+            (194.0, 4.0, 140.0, 6.8),
+            (172.0, 4.0, 114.0, 6.0),
+            (174.0, 18.0, 90.0, 5.5),
+            (196.0, 18.0, 90.0, 6.0),
+        ] {
+            b.add_spire_collided(Vec3::new(ix, iy, iz), ih, 1.25, true);
+        }
+        b.add_brazier_collided(Vec3::new(184.0, 4.0, 132.0), true, glacial_ice, 22.0, 2.0);
+        b.add_brazier_collided(Vec3::new(184.0, 18.0, 92.0), true, Rgb::PALE_FLAME, 22.0, 2.0);
         b.add_solid_wall(72.0, 102.0, 12.0, 25.5, 121.2, 122.0, glacial_ice.scale(0.6), MAT_STONE, MASK_STATIC, None, None, None);
         // South Frostfang wall: open X: 72..80 (SC #5 to Catacombs) + open X: 112..124 (East shaft into SunkenVaults!)
         b.add_solid_wall(80.0, 112.0, 12.0, 22.0, 156.0, 156.8, cave_rock, MAT_STONE, MASK_STATIC, None, None, None);
@@ -1948,7 +2141,9 @@ impl World3D {
         b.push_mesh(build_water_quad(58.0, 30.0, water_col), Mat4::from_translation(Vec3::new(134.0, 2.12, 208.0)), MASK_STATIC);
         b.water_zones.push(WaterZone { min_x: 105.0, max_x: 163.0, min_z: 193.0, max_z: 223.0, surface_y: 2.12, exclude_circle: None });
 
-        b.add_solid_wall(164.0, 164.8, 2.0, 19.5, 156.0, 224.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        // East Archive Wall: open arch Z: 168..180 into NEW GRAND READING ROTUNDA + Destroyable Wall #2 at Z: 204..210!
+        b.add_solid_wall(164.0, 164.8, 2.0, 19.5, 156.0, 168.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(164.0, 164.8, 2.0, 19.5, 180.0, 194.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(104.0, 164.8, 2.0, 19.5, 224.0, 224.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(103.2, 104.0, 2.0, 19.5, 188.0, 224.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(103.2, 104.0, 12.0, 19.5, 156.0, 178.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
@@ -1959,6 +2154,32 @@ impl World3D {
         b.add_solid_wall(164.0, 174.8, 2.0, 10.0, 199.2, 200.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(164.0, 174.8, 2.0, 10.0, 214.0, 214.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_ceiling_slab(164.0, 174.8, 9.5, 10.5, 200.0, 214.0, wet_marble.scale(0.7));
+
+        // NEW: DROWNED ARCHIVE EAST GRAND READING ROTUNDA & 2ND-FLOOR GALLERY (X: +164..+218, Z: 156..224, Y=2.0 & 9.0)
+        b.add_floor_flat(164.0, 218.0, 156.0, 196.0, 2.0, ZoneId::SunkenVaults, wet_marble, MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_floor_flat(176.0, 218.0, 196.0, 224.0, 2.0, ZoneId::SunkenVaults, wet_marble, MAT_WET_STONE, None, None, MASK_STATIC);
+        // 2nd-Floor Reading Balcony (Y=9.0) reached by Grand Library Stair
+        b.add_ramp_z(194.0, 204.0, 162.0, 176.0, 2.0, 9.0, ZoneId::SunkenVaults, wet_marble, 1.3, false, None);
+        b.add_floor_flat(180.0, 216.0, 176.0, 220.0, 9.0, ZoneId::SunkenVaults, marble.scale(0.84), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_ceiling_slab(164.0, 218.0, 18.8, 19.8, 156.0, 224.0, Rgb::new(38, 44, 60));
+        b.add_solid_wall(164.0, 218.8, 2.0, 19.2, 155.2, 156.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(164.0, 176.0, 2.0, 19.2, 195.2, 196.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(175.2, 176.0, 2.0, 19.2, 196.0, 224.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(175.2, 218.8, 2.0, 19.2, 224.0, 224.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        // Destroyable Wall #8 on East Rotunda Wall (X=218, Z=184..190, Y=2.0) -> Forbidden Grimoire Vault (X: 218..230, Z: 180..194)
+        b.add_doorway_wall_x(218.4, 156.0, 224.8, 184.0, 190.0, 2.0, 17.2, 5.0, 0.8, wet_marble, MAT_STONE, None, None, Some(8));
+        b.add_floor_flat(218.0, 230.0, 180.0, 194.0, 2.0, ZoneId::SunkenVaults, wet_marble, MAT_WET_STONE, None, Some(8), MASK_STATIC);
+        b.add_solid_wall(230.0, 230.8, 2.0, 10.0, 179.2, 194.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(218.0, 230.8, 2.0, 10.0, 179.2, 180.0, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(218.0, 230.8, 2.0, 10.0, 194.0, 194.8, wet_marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(218.0, 230.0, 9.4, 10.4, 180.0, 194.0, Rgb::new(38, 44, 60));
+        b.push_mesh(build_water_quad(38.0, 34.0, water_col), Mat4::from_translation(Vec3::new(196.0, 2.12, 176.0)), MASK_STATIC);
+        b.water_zones.push(WaterZone { min_x: 176.0, max_x: 216.0, min_z: 158.0, max_z: 194.0, surface_y: 2.12, exclude_circle: None });
+        for &(bx, bz) in &[(182.0, 166.0), (208.0, 166.0), (186.0, 212.0), (206.0, 212.0)] {
+            b.add_bookshelf_collided(Vec3::new(bx, 2.0, bz), 3.6, 5.8, 1.1);
+        }
+        b.add_chandelier(Vec3::new(198.0, 18.8, 196.0), 4.2, Rgb::PALE_FLAME, 26.0);
+        b.add_statue_collided(Vec3::new(198.0, 9.0, 214.0), std::f32::consts::PI, 1.35, wet_marble);
 
         // Tomb #7 (Drowned Archive Tomb) & Arcane Bookshelf Stacks
         b.add_tomb_collided(Vec3::new(114.0, 12.0, 182.0), 0.0);
@@ -1974,7 +2195,19 @@ impl World3D {
         // =====================================================================
         b.add_ramp_z(-114.0, -102.0, 124.0, 156.0, -12.0, 2.0, ZoneId::CinderTrench, obsidian, 4.5, false, None);
         b.add_floor_flat(-148.0, -84.0, 68.0, 124.0, -12.0, ZoneId::CinderTrench, obsidian, MAT_STONE, None, None, MASK_STATIC);
-        b.add_solid_wall(-148.8, -148.0, -12.0, 6.0, 68.0, 124.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        // West Wall: open volcanic arch (Z: 88..102) into NEW SMOLDERING FORGE RAVINE (X: -206..-148, Z: 68..126, Y=-12..-6)!
+        b.add_doorway_wall_x(-148.4, 68.0, 124.8, 88.0, 102.0, -12.0, 18.0, 7.6, 0.8, obsidian, MAT_STONE, None, None, None);
+        b.add_floor_flat(-206.0, -148.0, 68.0, 126.0, -12.0, ZoneId::CinderTrench, obsidian, MAT_STONE, None, None, MASK_STATIC);
+        b.add_ramp_x(-192.0, -176.0, 88.0, 100.0, -6.0, -12.0, ZoneId::CinderTrench, obsidian, 1.4, false);
+        b.add_floor_flat(-204.0, -190.0, 74.0, 118.0, -6.0, ZoneId::CinderTrench, obsidian.scale(1.1), MAT_METAL, None, None, MASK_STATIC);
+        b.add_solid_wall(-206.8, -206.0, -12.0, 6.0, 68.0, 126.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-206.8, -148.0, -12.0, 6.0, 67.2, 68.0, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-206.8, -148.0, -12.0, 6.0, 126.0, 126.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.push_mesh(build_magma_sheet(14.0, 54.0), Mat4::from_translation(Vec3::new(-164.0, -12.4, 97.0)), MASK_STATIC);
+        b.add_spire_collided(Vec3::new(-174.0, -12.0, 76.0), 7.2, 1.4, false);
+        b.add_spire_collided(Vec3::new(-174.0, -12.0, 118.0), 6.8, 1.35, false);
+        b.add_brazier_collided(Vec3::new(-196.0, -6.0, 82.0), true, caldera_red, 24.0, 2.2);
+        b.add_brazier_collided(Vec3::new(-196.0, -6.0, 110.0), true, caldera_red, 24.0, 2.2);
         b.add_solid_wall(-148.8, -114.0, -12.0, 6.0, 124.0, 124.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-102.0, -83.2, -12.0, 6.0, 124.0, 124.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
         // South Exit -> Magma Causeway to ASHCROWN VOLCANO CITADEL (X: -126..-114, Z = 68)
@@ -2003,7 +2236,7 @@ impl World3D {
         // =====================================================================
         // Colossal Molten Lava Caldera Lake & Encircling Volcanic Crater Rim Peaks!
         b.push_mesh(
-            build_magma_disk(88.0, 24),
+            build_magma_disk(118.0, 28),
             Mat4::from_translation(Vec3::new(-140.0, -20.0, -32.0)),
             MASK_STATIC,
         );
@@ -2013,10 +2246,10 @@ impl World3D {
             if a.sin() > 0.72 && a.cos().abs() < 0.55 {
                 continue;
             }
-            let vx = -140.0 + a.cos() * 94.0;
-            let vz = -32.0 + a.sin() * 94.0;
+            let vx = -140.0 + a.cos() * 124.0;
+            let vz = -32.0 + a.sin() * 124.0;
             b.push_mesh(
-                build_snow_peak(32.0, 74.0, 0.92),
+                build_snow_peak(34.0, 80.0, 0.92),
                 Mat4::from_translation(Vec3::new(vx, -20.0, vz)),
                 MASK_STATIC,
             );
@@ -2036,10 +2269,46 @@ impl World3D {
         // Inner Castle Keep Hall & Battlements (Y = 0.0, X: -168..-112, Z: -36..-18)
         b.add_floor_flat(-168.0, -112.0, -36.0, -18.0, 0.0, ZoneId::CalderaCastle, obsidian, MAT_METAL, None, None, MASK_STATIC);
 
-        // Castle Curtain Walls (North Gatehouse X:-126..-114; South Boss Fog Gate #3 X:-146..-134; SC #7 Inner Gate!)
+        // Castle Curtain Walls (North Gatehouse X:-126..-114; West Armory Gate Z:4..14; East Foundry Gate Z:4..14; South Boss Fog #3!)
         b.add_doorway_wall_z(28.4, -172.8, -107.2, -126.0, -114.0, -8.0, 14.0, 7.2, 1.0, obsidian, MAT_STONE, None, None, None);
-        b.add_solid_wall(-172.8, -172.0, -8.0, 14.0, -36.8, 28.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
-        b.add_solid_wall(-108.0, -107.2, -8.0, 14.0, -36.8, 28.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_doorway_wall_x(-172.4, -36.8, 28.8, 4.0, 14.0, -8.0, 22.0, 7.2, 1.0, obsidian, MAT_STONE, None, None, None);
+        b.add_doorway_wall_x(-107.6, -36.8, 28.8, 4.0, 14.0, -8.0, 22.0, 7.2, 1.0, obsidian, MAT_STONE, None, None, None);
+
+        // NEW: ASHCROWN VOLCANO CITADEL WEST SIEGE RAMPART & ARMORY WING (X: -216..-172, Z: -18..+26, Y=-8.0..+4.0)
+        b.add_floor_flat(-216.0, -172.0, -18.0, 26.0, -8.0, ZoneId::CalderaCastle, obsidian, MAT_METAL, None, None, MASK_STATIC);
+        b.add_ramp_z(-210.0, -198.0, -12.0, 12.0, 4.0, -8.0, ZoneId::CalderaCastle, obsidian, 1.6, false, None);
+        b.add_floor_flat(-214.0, -180.0, -18.0, -6.0, 4.0, ZoneId::CalderaCastle, obsidian.scale(1.1), MAT_METAL, None, None, MASK_STATIC);
+        b.add_parapet(-216.8, -216.0, -8.0, -18.0, 26.8, 2.2, obsidian);
+        b.add_parapet(-216.8, -172.0, -8.0, 26.0, 26.8, 2.2, obsidian);
+        b.add_parapet(-216.8, -172.0, -8.0, -18.8, -18.0, 2.2, obsidian);
+        b.add_ballista_collided(Vec3::new(-206.0, 4.0, -12.0), std::f32::consts::PI, obsidian);
+        b.add_ballista_collided(Vec3::new(-188.0, 4.0, -12.0), std::f32::consts::PI, obsidian);
+        b.add_brazier_collided(Vec3::new(-194.0, -8.0, 18.0), true, caldera_red, 24.0, 2.2);
+        b.add_brazier_collided(Vec3::new(-196.0, 4.0, -12.0), true, caldera_red, 24.0, 2.2);
+
+        // NEW: ASHCROWN VOLCANO CITADEL EAST FORGEMASTER'S FOUNDRY WING (X: -108..-64, Z: -34..+24, Y=-8.0..0.0) + Destroyable Wall #9!
+        b.add_floor_flat(-108.0, -64.0, -4.0, 24.0, -8.0, ZoneId::CalderaCastle, obsidian, MAT_METAL, None, None, MASK_STATIC);
+        b.add_ramp_z(-92.0, -78.0, -18.0, -4.0, 0.0, -8.0, ZoneId::CalderaCastle, obsidian, 1.5, false, None);
+        b.add_floor_flat(-108.0, -64.0, -34.0, -18.0, 0.0, ZoneId::CalderaCastle, obsidian.scale(1.06), MAT_METAL, None, None, MASK_STATIC);
+        b.add_solid_wall(-108.0, -63.2, -8.0, 12.0, 24.0, 24.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-108.0, -63.2, 0.0, 12.0, -34.8, -34.0, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        // Parapets bordering the molten lava chasm flanking the East Foundry ramp (Z = -4 and Z = -18)
+        b.add_parapet(-108.0, -92.0, -8.0, -4.8, -4.0, 2.2, obsidian);
+        b.add_parapet(-78.0, -64.0, -8.0, -4.8, -4.0, 2.2, obsidian);
+        b.add_parapet(-108.0, -92.0, 0.0, -18.0, -17.2, 2.2, obsidian);
+        b.add_parapet(-78.0, -64.0, 0.0, -18.0, -17.2, 2.2, obsidian);
+        // Lower East Foundry Curtain Wall (Y=-8..12) + Upper East Foundry Wall with Destroyable Wall #9 (X=-64, Z=-28..-22, Y=0.0)
+        b.add_solid_wall(-64.0, -63.2, -8.0, 12.0, -18.0, 24.8, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_doorway_wall_x(-63.6, -34.8, -18.0, -28.0, -22.0, 0.0, 12.0, 5.2, 0.8, obsidian, MAT_STONE, None, None, Some(9));
+        b.add_floor_flat(-64.0, -52.0, -32.0, -18.0, 0.0, ZoneId::CalderaCastle, obsidian, MAT_METAL, None, Some(9), MASK_STATIC);
+        b.add_solid_wall(-52.0, -51.2, 0.0, 10.0, -32.8, -17.2, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-64.0, -51.2, 0.0, 10.0, -32.8, -32.0, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-64.0, -51.2, 0.0, 10.0, -18.0, -17.2, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(-64.0, -52.0, 9.2, 10.2, -32.0, -18.0, obsidian.scale(0.8));
+        b.add_brazier_collided(Vec3::new(-86.0, -8.0, 10.0), true, caldera_red, 26.0, 2.3);
+        b.add_brazier_collided(Vec3::new(-84.0, 0.0, -26.0), true, caldera_red, 26.0, 2.3);
+        b.add_statue_collided(Vec3::new(-72.0, 0.0, -30.0), 0.0, 1.4, obsidian);
+        b.add_hanging_cage(Vec3::new(-140.0, 12.0, -22.0), 3.2);
         // Inner Keep Divider Wall with SC #7 Side Gate (X: -120..-114, Z=-4) & Central Grand Stair Opening
         b.add_solid_wall(-172.0, -148.0, -8.0, 8.0, -4.5, -3.5, obsidian, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_doorway_wall_z(-4.0, -132.0, -108.0, -122.0, -114.0, -8.0, 12.0, 5.2, 0.9, obsidian, MAT_STONE, Some(7), None, None);
@@ -2095,7 +2364,22 @@ impl World3D {
         b.add_floor_flat(-196.0, -168.0, 236.0, 294.0, -4.0, ZoneId::AbyssalGaol, crypt_stone.scale(0.65), MAT_WET_STONE, None, None, MASK_STATIC);
         b.add_ceiling_slab(-196.0, -132.0, 19.0, 20.0, 236.0, 308.0, Rgb::new(26, 26, 34));
 
-        b.add_solid_wall(-196.8, -196.0, -4.0, 19.5, 236.0, 308.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        // West Gaol Wall: open portal (Z: 294..304) into NEW EXECUTIONER'S DEEP PIT & HANGING CATWALKS (X: -248..-196, Z: 236..308, Y=-10..+4)!
+        b.add_doorway_wall_x(-196.4, 236.0, 308.8, 294.0, 304.0, -4.0, 23.5, 6.2, 0.8, crypt_stone, MAT_STONE, None, None, None);
+        b.add_ramp_x(-214.0, -196.0, 294.0, 304.0, -10.0, -4.0, ZoneId::AbyssalGaol, crypt_stone, 4.8, true);
+        b.add_floor_flat(-248.0, -196.0, 236.0, 308.0, -10.0, ZoneId::AbyssalGaol, crypt_stone.scale(0.6), MAT_WET_STONE, None, None, MASK_STATIC);
+        // Upper Warden's Catwalk (Y=+4.0) overlooking the Executioner's Pit!
+        b.add_ramp_z(-242.0, -230.0, 260.0, 284.0, 4.0, -10.0, ZoneId::AbyssalGaol, rust_iron, 1.3, false, None);
+        b.add_floor_flat(-246.0, -200.0, 238.0, 260.0, 4.0, ZoneId::AbyssalGaol, rust_iron, MAT_METAL, None, None, MASK_STATIC);
+        b.add_ceiling_slab(-248.0, -196.0, 16.0, 17.0, 236.0, 308.0, Rgb::new(22, 22, 30));
+        b.add_solid_wall(-248.8, -248.0, -10.0, 16.5, 236.0, 308.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-248.8, -196.0, -10.0, 16.5, 235.2, 236.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-248.8, -196.0, -10.0, 16.5, 308.0, 308.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_hanging_cage(Vec3::new(-218.0, 16.0, 276.0), 5.0);
+        b.add_hanging_cage(Vec3::new(-228.0, 16.0, 294.0), 5.5);
+        b.add_hanging_cage(Vec3::new(-182.0, 19.0, 258.0), 5.2);
+        b.add_brazier_collided(Vec3::new(-222.0, -10.0, 286.0), true, Rgb::new(150, 90, 240), 22.0, 2.0);
+        b.add_brazier_collided(Vec3::new(-222.0, 4.0, 248.0), true, Rgb::PALE_FLAME, 20.0, 1.9);
         b.add_solid_wall(-196.8, -132.0, -4.0, 19.5, 235.2, 236.0, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-132.0, -131.2, -4.0, 12.0, 236.0, 308.8, crypt_stone, MAT_STONE, MASK_STATIC, None, None, None);
         // Destroyable Secret Cell Wall #4 on North Gaol Wall (Z=308, X:-184..-178 -> OBLIVION BLACK-HOLE CAPE!)
@@ -2141,21 +2425,41 @@ impl World3D {
         b.add_floor_flat(-36.0, 12.0, 306.0, 316.0, 16.0, ZoneId::SepulcherNave, marble, MAT_WET_STONE, None, None, MASK_STATIC);
         b.add_ceiling_slab(-36.8, 12.8, 27.2, 28.4, 268.0, 316.0, marble.scale(0.65));
 
-        // West Nave Wall with Destroyable Apse Wall #5 (Z: 280..286 -> RADIANT LIGHT CAPE!)
-        b.add_doorway_wall_x(-36.4, 268.0, 316.8, 280.0, 286.0, 12.0, 16.0, 5.0, 0.8, marble, MAT_STONE, None, None, Some(5));
+        // West Nave Wall: Destroyable Apse Wall #5 (Z: 280..286) + Open West Cathedral Chapel Portal (Z: 296..306)!
+        b.add_doorway_wall_x(-36.4, 268.0, 294.0, 280.0, 286.0, 12.0, 16.0, 5.0, 0.8, marble, MAT_STONE, None, None, Some(5));
+        b.add_doorway_wall_x(-36.4, 294.0, 316.8, 298.0, 306.0, 12.0, 16.0, 6.2, 0.8, marble, MAT_STONE, None, None, None);
         b.add_floor_flat(-46.0, -36.0, 278.0, 288.0, 12.0, ZoneId::SepulcherNave, marble, MAT_WET_STONE, None, Some(5), MASK_STATIC);
         b.add_solid_wall(-46.8, -46.0, 12.0, 20.0, 277.2, 288.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-46.8, -36.0, 12.0, 20.0, 277.2, 278.0, marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(-46.8, -36.0, 12.0, 20.0, 288.0, 288.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_ceiling_slab(-46.0, -36.0, 19.2, 20.2, 278.0, 288.0, marble.scale(0.7));
+        // NEW: WEST CATHEDRAL CRYPT CHAPEL (X: -66..-36, Z: 294..316, Y=12.0)
+        b.add_floor_flat(-66.0, -36.0, 294.0, 316.0, 12.0, ZoneId::SepulcherNave, marble.scale(0.85), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_solid_wall(-66.8, -66.0, 12.0, 24.0, 293.2, 316.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-66.8, -36.0, 12.0, 24.0, 293.2, 294.0, marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(-66.8, -36.0, 12.0, 24.0, 316.0, 316.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(-66.0, -36.0, 23.2, 24.2, 294.0, 316.0, marble.scale(0.68));
+        b.add_sarcophagus_collided(Vec3::new(-58.0, 12.0, 305.0), std::f32::consts::FRAC_PI_2, marble);
+        b.add_chandelier(Vec3::new(-52.0, 23.2, 305.0), 4.0, Rgb::PALE_FLAME, 22.0);
 
-        // East Nave Wall with SC #3 Grand Mountain Cage Lift back to Pantheon!
-        b.add_doorway_wall_x(12.4, 268.0, 316.8, 274.0, 280.0, 12.0, 16.0, 5.5, 0.8, marble, MAT_STONE, Some(3), None, None);
+        // East Nave Wall: SC #3 Lift (Z: 274..280) + Open East Cathedral Chapel Portal (Z: 292..300)!
+        b.add_doorway_wall_x(12.4, 268.0, 288.0, 274.0, 280.0, 12.0, 16.0, 5.5, 0.8, marble, MAT_STONE, Some(3), None, None);
+        b.add_doorway_wall_x(12.4, 288.0, 316.8, 292.0, 300.0, 12.0, 16.0, 6.2, 0.8, marble, MAT_STONE, None, None, None);
         b.add_floor_flat(12.0, 18.0, 274.0, 280.0, 12.0, ZoneId::SepulcherNave, marble, MAT_METAL, Some(3), None, MASK_STATIC);
         b.add_solid_wall(18.0, 18.8, 12.0, 20.0, 273.2, 280.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(12.0, 18.8, 12.0, 20.0, 273.2, 274.0, marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.add_solid_wall(12.0, 18.8, 12.0, 20.0, 280.0, 280.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
         b.push_mesh(build_cage_lift(3.2, 4.2), Mat4::from_translation(Vec3::new(15.0, 12.0, 277.0)), MASK_STATIC);
+        // NEW: EAST CATHEDRAL RELIQUARY CHAPEL (X: +12..+42, Z: 288..314, Y=12.0)
+        b.add_floor_flat(12.0, 42.0, 288.0, 314.0, 12.0, ZoneId::SepulcherNave, marble.scale(0.85), MAT_WET_STONE, None, None, MASK_STATIC);
+        b.add_solid_wall(42.0, 42.8, 12.0, 24.0, 287.2, 314.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(12.0, 42.8, 12.0, 24.0, 287.2, 288.0, marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_solid_wall(12.0, 42.8, 12.0, 24.0, 314.0, 314.8, marble, MAT_STONE, MASK_STATIC, None, None, None);
+        b.add_ceiling_slab(12.0, 42.0, 23.2, 24.2, 288.0, 314.0, marble.scale(0.68));
+        b.add_statue_collided(Vec3::new(36.0, 12.0, 301.0), -std::f32::consts::FRAC_PI_2, 1.5, marble);
+        b.add_chandelier(Vec3::new(26.0, 23.2, 301.0), 4.0, Rgb::EMBER, 22.0);
+        b.add_chandelier(Vec3::new(-12.0, 27.2, 282.0), 5.0, Rgb::PALE_FLAME, 26.0);
+        b.add_chandelier(Vec3::new(-12.0, 27.2, 308.0), 4.2, Rgb::PALE_FLAME, 26.0);
 
         b.add_doorway_wall_z(316.4, -36.8, 12.8, -18.0, -6.0, 16.0, 12.0, 6.2, 0.8, marble, MAT_STONE, None, Some(2), None);
         for &(cx, cz) in &[(-26.0, 276.0), (2.0, 276.0), (-26.0, 288.0), (2.0, 288.0)] {
@@ -2407,108 +2711,104 @@ impl World3D {
         debug_assert_eq!(fog_gates.len(), BOSS_COUNT);
 
         // =====================================================================
-        // 6 DESTROYABLE / ILLUSORY WALLS
+        // 10 DESTROYABLE / ILLUSORY WALLS
         // =====================================================================
         let destroyable_walls = vec![
-            DestroyableWallPoint {
-                index: 0,
-                zone: ZoneId::WeepingCatacombs,
-                center: Vec3::new(96.4, 14.0, 165.0),
-                radius: 3.4,
-                hint: "Fractured Crypt Masonry",
-            },
-            DestroyableWallPoint {
-                index: 1,
-                zone: ZoneId::BlightedHollow,
-                center: Vec3::new(35.0, 6.0, 268.4),
-                radius: 3.4,
-                hint: "Root-Cracked Stone Wall",
-            },
-            DestroyableWallPoint {
-                index: 2,
-                zone: ZoneId::SunkenVaults,
-                center: Vec3::new(164.4, 4.0, 207.0),
-                radius: 3.4,
-                hint: "False Archive Bookshelf",
-            },
-            DestroyableWallPoint {
-                index: 3,
-                zone: ZoneId::CalderaCastle,
-                center: Vec3::new(-168.4, 2.0, -27.0),
-                radius: 3.4,
-                hint: "Cracked Obsidian Vault Wall",
-            },
-            DestroyableWallPoint {
-                index: 4,
-                zone: ZoneId::AbyssalGaol,
-                center: Vec3::new(-181.0, -2.0, 308.4),
-                radius: 3.4,
-                hint: "Hollow Prison Cell Wall",
-            },
-            DestroyableWallPoint {
-                index: 5,
-                zone: ZoneId::SepulcherNave,
-                center: Vec3::new(-36.4, 14.0, 283.0),
-                radius: 3.4,
-                hint: "Illusory Cathedral Apse",
-            },
+            DestroyableWallPoint { index: 0, zone: ZoneId::WeepingCatacombs, center: Vec3::new(96.4, 14.0, 165.0), radius: 3.4, hint: "Fractured Crypt Masonry" },
+            DestroyableWallPoint { index: 1, zone: ZoneId::BlightedHollow, center: Vec3::new(35.0, 6.0, 268.4), radius: 3.4, hint: "Root-Cracked Stone Wall" },
+            DestroyableWallPoint { index: 2, zone: ZoneId::SunkenVaults, center: Vec3::new(164.4, 4.0, 207.0), radius: 3.4, hint: "False Archive Bookshelf" },
+            DestroyableWallPoint { index: 3, zone: ZoneId::CalderaCastle, center: Vec3::new(-168.4, 2.0, -27.0), radius: 3.4, hint: "Cracked Obsidian Vault Wall" },
+            DestroyableWallPoint { index: 4, zone: ZoneId::AbyssalGaol, center: Vec3::new(-181.0, -2.0, 308.4), radius: 3.4, hint: "Hollow Prison Cell Wall" },
+            DestroyableWallPoint { index: 5, zone: ZoneId::SepulcherNave, center: Vec3::new(-36.4, 14.0, 283.0), radius: 3.4, hint: "Illusory Cathedral Apse" },
+            DestroyableWallPoint { index: 6, zone: ZoneId::WeepingCatacombs, center: Vec3::new(152.4, -2.0, 259.0), radius: 3.4, hint: "Sealed Ossuary Reliquary Wall" },
+            DestroyableWallPoint { index: 7, zone: ZoneId::BlightedHollow, center: Vec3::new(67.0, 0.0, 314.4), radius: 3.4, hint: "Blight-Cracked Alchemist Masonry" },
+            DestroyableWallPoint { index: 8, zone: ZoneId::SunkenVaults, center: Vec3::new(218.4, 4.0, 187.0), radius: 3.4, hint: "Hidden Forbidden Grimoire Wall" },
+            DestroyableWallPoint { index: 9, zone: ZoneId::CalderaCastle, center: Vec3::new(-63.6, 2.0, -25.0), radius: 3.4, hint: "Scorched Foundry Vault Seal" },
         ];
 
         // =====================================================================
-        // MOVING DUNGEON PLATFORMS & TRAPS (Driven live in Commit #5!)
+        // 12 MOVING DUNGEON PLATFORMS & 50 CHOREOGRAPHED TRAPS ACROSS ALL 8 TYPES
         // =====================================================================
         let moving_platforms = vec![
-            MovingPlatform {
-                id: 0,
-                zone: ZoneId::RustCloister,
-                pos_a: Vec3::new(-118.0, 12.2, 264.0),
-                pos_b: Vec3::new(-118.0, 16.0, 264.0),
-                half_extents: Vec3::new(3.0, 0.35, 3.0),
-                speed: 0.85,
-                phase_offset: 0.0,
-                color: rust_iron,
-            },
-            MovingPlatform {
-                id: 1,
-                zone: ZoneId::FrostfangAbyss,
-                pos_a: Vec3::new(112.0, 12.2, 134.0),
-                pos_b: Vec3::new(128.0, 12.2, 134.0),
-                half_extents: Vec3::new(3.2, 0.35, 3.2),
-                speed: 0.9,
-                phase_offset: 1.1,
-                color: glacial_ice,
-            },
-            MovingPlatform {
-                id: 2,
-                zone: ZoneId::CalderaCastle,
-                pos_a: Vec3::new(-156.0, -7.8, 12.0),
-                pos_b: Vec3::new(-156.0, 0.0, -14.0),
-                half_extents: Vec3::new(3.4, 0.4, 3.4),
-                speed: 0.75,
-                phase_offset: 2.0,
-                color: obsidian,
-            },
-            MovingPlatform {
-                id: 3,
-                zone: ZoneId::AbyssalGaol,
-                pos_a: Vec3::new(-182.0, -3.8, 266.0),
-                pos_b: Vec3::new(-182.0, 12.0, 266.0),
-                half_extents: Vec3::new(3.2, 0.4, 3.2),
-                speed: 0.7,
-                phase_offset: 0.5,
-                color: crypt_stone,
-            },
+            MovingPlatform { id: 0, zone: ZoneId::RustCloister, pos_a: Vec3::new(-118.0, 12.2, 264.0), pos_b: Vec3::new(-118.0, 16.0, 264.0), half_extents: Vec3::new(3.0, 0.35, 3.0), speed: 0.85, phase_offset: 0.0, color: rust_iron },
+            MovingPlatform { id: 1, zone: ZoneId::FrostfangAbyss, pos_a: Vec3::new(112.0, 12.2, 134.0), pos_b: Vec3::new(128.0, 12.2, 134.0), half_extents: Vec3::new(3.2, 0.35, 3.2), speed: 0.9, phase_offset: 1.1, color: glacial_ice },
+            MovingPlatform { id: 2, zone: ZoneId::CalderaCastle, pos_a: Vec3::new(-156.0, -7.8, 12.0), pos_b: Vec3::new(-156.0, 0.0, -14.0), half_extents: Vec3::new(3.4, 0.4, 3.4), speed: 0.75, phase_offset: 2.0, color: obsidian },
+            MovingPlatform { id: 3, zone: ZoneId::AbyssalGaol, pos_a: Vec3::new(-182.0, -3.8, 266.0), pos_b: Vec3::new(-182.0, 12.0, 266.0), half_extents: Vec3::new(3.2, 0.4, 3.2), speed: 0.7, phase_offset: 0.5, color: crypt_stone },
+            MovingPlatform { id: 4, zone: ZoneId::BlightedHollow, pos_a: Vec3::new(72.0, -1.8, 304.0), pos_b: Vec3::new(72.0, 5.0, 304.0), half_extents: Vec3::new(3.0, 0.35, 3.0), speed: 0.8, phase_offset: 0.4, color: Rgb::new(58, 66, 52) },
+            MovingPlatform { id: 5, zone: ZoneId::SunkenVaults, pos_a: Vec3::new(174.0, 2.2, 186.0), pos_b: Vec3::new(174.0, 9.0, 186.0), half_extents: Vec3::new(3.0, 0.35, 3.0), speed: 0.82, phase_offset: 1.4, color: wet_marble },
+            MovingPlatform { id: 6, zone: ZoneId::FrostfangAbyss, pos_a: Vec3::new(170.0, 4.2, 124.0), pos_b: Vec3::new(194.0, 4.2, 124.0), half_extents: Vec3::new(3.2, 0.35, 3.2), speed: 0.95, phase_offset: 0.2, color: glacial_ice },
+            MovingPlatform { id: 7, zone: ZoneId::FrostfangAbyss, pos_a: Vec3::new(194.0, 4.2, 146.0), pos_b: Vec3::new(170.0, 4.2, 146.0), half_extents: Vec3::new(3.2, 0.35, 3.2), speed: 0.95, phase_offset: 2.2, color: glacial_ice },
+            MovingPlatform { id: 8, zone: ZoneId::CinderTrench, pos_a: Vec3::new(-164.0, -11.8, 82.0), pos_b: Vec3::new(-164.0, -11.8, 112.0), half_extents: Vec3::new(3.4, 0.4, 3.4), speed: 0.78, phase_offset: 0.9, color: obsidian },
+            MovingPlatform { id: 9, zone: ZoneId::CalderaCastle, pos_a: Vec3::new(-188.0, -7.8, 10.0), pos_b: Vec3::new(-188.0, 4.0, -2.0), half_extents: Vec3::new(3.4, 0.4, 3.4), speed: 0.72, phase_offset: 1.6, color: obsidian },
+            MovingPlatform { id: 10, zone: ZoneId::AbyssalGaol, pos_a: Vec3::new(-214.0, -9.8, 266.0), pos_b: Vec3::new(-214.0, 4.0, 266.0), half_extents: Vec3::new(3.2, 0.4, 3.2), speed: 0.74, phase_offset: 0.7, color: rust_iron },
+            MovingPlatform { id: 11, zone: ZoneId::SunkenBasin, pos_a: Vec3::new(-156.0, 2.2, 194.0), pos_b: Vec3::new(-138.0, 2.2, 194.0), half_extents: Vec3::new(3.0, 0.35, 3.0), speed: 0.85, phase_offset: 0.0, color: wet_marble },
         ];
 
         let traps = vec![
-            DungeonTrap { id: 0, kind: TrapKind::FloorSpikes, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(66.0, 12.0, 178.0), radius: 1.5, period: 3.4, phase_offset: 0.0, damage: 28.0, axis_z: false },
-            DungeonTrap { id: 1, kind: TrapKind::FloorSpikes, zone: ZoneId::BlightedHollow, pos: Vec3::new(34.0, 4.0, 240.0), radius: 1.6, period: 3.0, phase_offset: 0.8, damage: 34.0, axis_z: false },
-            DungeonTrap { id: 2, kind: TrapKind::PendulumBlade, zone: ZoneId::RustCloister, pos: Vec3::new(-98.0, 12.0, 250.0), radius: 2.2, period: 2.8, phase_offset: 0.0, damage: 46.0, axis_z: false },
-            DungeonTrap { id: 3, kind: TrapKind::LavaJet, zone: ZoneId::CinderTrench, pos: Vec3::new(-116.0, -12.0, 92.0), radius: 2.4, period: 3.6, phase_offset: 1.2, damage: 64.0, axis_z: false },
-            DungeonTrap { id: 4, kind: TrapKind::PendulumBlade, zone: ZoneId::CalderaCastle, pos: Vec3::new(-140.0, 0.0, -26.0), radius: 2.4, period: 2.5, phase_offset: 0.4, damage: 74.0, axis_z: false },
-            DungeonTrap { id: 5, kind: TrapKind::LavaJet, zone: ZoneId::CalderaCastle, pos: Vec3::new(-136.0, -8.0, 10.0), radius: 2.4, period: 3.2, phase_offset: 1.8, damage: 70.0, axis_z: false },
-            DungeonTrap { id: 6, kind: TrapKind::PendulumBlade, zone: ZoneId::AbyssalGaol, pos: Vec3::new(-158.0, -4.0, 300.0), radius: 2.4, period: 2.4, phase_offset: 0.9, damage: 84.0, axis_z: false },
-            DungeonTrap { id: 7, kind: TrapKind::DartSlit, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(72.0, 2.0, 218.0), radius: 1.8, period: 3.8, phase_offset: 1.4, damage: 30.0, axis_z: false },
+            // Pantheon East Trial Gauntlet Hall (Early Explorer Trap Trial!)
+            DungeonTrap { id: 0, kind: TrapKind::FloorSpikes, zone: ZoneId::AshenSanctuary, pos: Vec3::new(38.0, 28.0, -24.0), radius: 1.5, period: 3.4, phase_offset: 0.0, damage: 18.0, axis_z: false },
+            DungeonTrap { id: 1, kind: TrapKind::SawbladeTrack, zone: ZoneId::AshenSanctuary, pos: Vec3::new(38.0, 28.0, -28.0), radius: 2.2, period: 3.2, phase_offset: 0.6, damage: 22.0, axis_z: false },
+            DungeonTrap { id: 2, kind: TrapKind::DartSlit, zone: ZoneId::AshenSanctuary, pos: Vec3::new(38.0, 28.0, -32.0), radius: 1.4, period: 4.0, phase_offset: 1.2, damage: 18.0, axis_z: false },
+            // Torch Cavern East Side Ledge Ambush
+            DungeonTrap { id: 3, kind: TrapKind::DartSlit, zone: ZoneId::TorchProcessional, pos: Vec3::new(15.0, 28.0, 70.0), radius: 1.4, period: 3.8, phase_offset: 0.4, damage: 20.0, axis_z: true },
+            // Frostpeak High Watchtower Peak Traps
+            DungeonTrap { id: 4, kind: TrapKind::FrostGeyser, zone: ZoneId::FrostpeakOverlook, pos: Vec3::new(-58.0, 34.0, 108.0), radius: 1.9, period: 3.2, phase_offset: 0.0, damage: 26.0, axis_z: false },
+            DungeonTrap { id: 5, kind: TrapKind::CrushingBlock, zone: ZoneId::FrostpeakOverlook, pos: Vec3::new(-64.0, 34.0, 100.0), radius: 1.8, period: 3.6, phase_offset: 1.0, damage: 36.0, axis_z: false },
+            DungeonTrap { id: 6, kind: TrapKind::FrostGeyser, zone: ZoneId::FrostpeakOverlook, pos: Vec3::new(-68.0, 34.0, 114.0), radius: 1.9, period: 3.2, phase_offset: 1.6, damage: 26.0, axis_z: false },
+            // Windswept Graveyard Hidden Crypt Cellar
+            DungeonTrap { id: 7, kind: TrapKind::FloorSpikes, zone: ZoneId::WindsweptGraveyard, pos: Vec3::new(-40.0, 6.0, 141.0), radius: 1.5, period: 3.2, phase_offset: 0.0, damage: 24.0, axis_z: false },
+            DungeonTrap { id: 8, kind: TrapKind::CrushingBlock, zone: ZoneId::WindsweptGraveyard, pos: Vec3::new(-40.0, 6.0, 137.0), radius: 1.7, period: 3.5, phase_offset: 0.8, damage: 34.0, axis_z: false },
+            // Weeping Catacombs & Deep Ossuary Labyrinth (Sen's-style underground gauntlet!)
+            DungeonTrap { id: 9, kind: TrapKind::FloorSpikes, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(66.0, 12.0, 178.0), radius: 1.5, period: 3.4, phase_offset: 0.0, damage: 28.0, axis_z: false },
+            DungeonTrap { id: 10, kind: TrapKind::PendulumBlade, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(73.0, 7.0, 200.0), radius: 2.2, period: 2.8, phase_offset: 0.5, damage: 34.0, axis_z: false },
+            DungeonTrap { id: 11, kind: TrapKind::DartSlit, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(72.0, 2.0, 218.0), radius: 1.8, period: 3.8, phase_offset: 1.4, damage: 30.0, axis_z: false },
+            DungeonTrap { id: 12, kind: TrapKind::SawbladeTrack, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(10.0, 2.0, 220.0), radius: 3.0, period: 3.4, phase_offset: 0.0, damage: 32.0, axis_z: false },
+            DungeonTrap { id: 13, kind: TrapKind::CrushingBlock, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(110.0, 2.0, 240.0), radius: 1.9, period: 3.3, phase_offset: 0.2, damage: 42.0, axis_z: false },
+            DungeonTrap { id: 14, kind: TrapKind::PendulumBlade, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(144.0, -4.0, 250.0), radius: 2.2, period: 2.6, phase_offset: 0.7, damage: 40.0, axis_z: false },
+            DungeonTrap { id: 15, kind: TrapKind::SawbladeTrack, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(124.0, -4.0, 266.0), radius: 2.6, period: 3.0, phase_offset: 1.1, damage: 36.0, axis_z: true },
+            // Blighted Warrens & Festering Root Depths (Toxic Trap Gauntlet!)
+            DungeonTrap { id: 16, kind: TrapKind::FloorSpikes, zone: ZoneId::BlightedHollow, pos: Vec3::new(34.0, 4.0, 240.0), radius: 1.6, period: 3.0, phase_offset: 0.8, damage: 34.0, axis_z: false },
+            DungeonTrap { id: 17, kind: TrapKind::PoisonVent, zone: ZoneId::BlightedHollow, pos: Vec3::new(56.0, -2.0, 292.0), radius: 2.2, period: 3.6, phase_offset: 0.0, damage: 26.0, axis_z: false },
+            DungeonTrap { id: 18, kind: TrapKind::PoisonVent, zone: ZoneId::BlightedHollow, pos: Vec3::new(68.0, -2.0, 304.0), radius: 2.2, period: 3.6, phase_offset: 1.8, damage: 26.0, axis_z: false },
+            DungeonTrap { id: 19, kind: TrapKind::SawbladeTrack, zone: ZoneId::BlightedHollow, pos: Vec3::new(64.0, -2.0, 296.0), radius: 2.6, period: 2.9, phase_offset: 0.5, damage: 38.0, axis_z: false },
+            DungeonTrap { id: 20, kind: TrapKind::FloorSpikes, zone: ZoneId::BlightedHollow, pos: Vec3::new(86.0, 5.0, 302.0), radius: 1.5, period: 2.8, phase_offset: 1.1, damage: 36.0, axis_z: false },
+            // Sunken Basin Bell-Tower Island Causeway
+            DungeonTrap { id: 21, kind: TrapKind::FloorSpikes, zone: ZoneId::SunkenBasin, pos: Vec3::new(-148.0, 2.0, 194.0), radius: 1.6, period: 3.1, phase_offset: 0.3, damage: 36.0, axis_z: false },
+            DungeonTrap { id: 22, kind: TrapKind::PendulumBlade, zone: ZoneId::SunkenBasin, pos: Vec3::new(-178.0, 5.0, 195.0), radius: 2.2, period: 2.7, phase_offset: 0.0, damage: 42.0, axis_z: true },
+            DungeonTrap { id: 23, kind: TrapKind::DartSlit, zone: ZoneId::SunkenBasin, pos: Vec3::new(-192.0, 8.0, 196.0), radius: 1.5, period: 3.5, phase_offset: 0.9, damage: 34.0, axis_z: false },
+            // Rust Cloister & Iron Belfry (SEN'S FORTRESS PENDULUM & PISTON GAUNTLET!)
+            DungeonTrap { id: 24, kind: TrapKind::PendulumBlade, zone: ZoneId::RustCloister, pos: Vec3::new(-98.0, 12.0, 250.0), radius: 2.2, period: 2.8, phase_offset: 0.0, damage: 46.0, axis_z: false },
+            DungeonTrap { id: 25, kind: TrapKind::PendulumBlade, zone: ZoneId::RustCloister, pos: Vec3::new(-98.0, 13.5, 261.0), radius: 2.2, period: 2.8, phase_offset: 0.9, damage: 48.0, axis_z: false },
+            DungeonTrap { id: 26, kind: TrapKind::PendulumBlade, zone: ZoneId::RustCloister, pos: Vec3::new(-98.0, 15.0, 268.0), radius: 2.2, period: 2.8, phase_offset: 1.8, damage: 50.0, axis_z: false },
+            DungeonTrap { id: 27, kind: TrapKind::CrushingBlock, zone: ZoneId::RustCloister, pos: Vec3::new(-60.0, 12.0, 255.0), radius: 2.0, period: 3.1, phase_offset: 0.4, damage: 54.0, axis_z: false },
+            DungeonTrap { id: 28, kind: TrapKind::SawbladeTrack, zone: ZoneId::RustCloister, pos: Vec3::new(-56.0, 18.0, 276.0), radius: 2.4, period: 2.7, phase_offset: 1.0, damage: 46.0, axis_z: false },
+            // Drowned Archive Grand Reading Rotunda
+            DungeonTrap { id: 29, kind: TrapKind::SawbladeTrack, zone: ZoneId::SunkenVaults, pos: Vec3::new(192.0, 2.0, 182.0), radius: 2.8, period: 2.8, phase_offset: 0.2, damage: 50.0, axis_z: true },
+            DungeonTrap { id: 30, kind: TrapKind::DartSlit, zone: ZoneId::SunkenVaults, pos: Vec3::new(198.0, 9.0, 198.0), radius: 1.6, period: 3.4, phase_offset: 0.8, damage: 48.0, axis_z: false },
+            DungeonTrap { id: 31, kind: TrapKind::CrushingBlock, zone: ZoneId::SunkenVaults, pos: Vec3::new(198.0, 2.0, 206.0), radius: 2.0, period: 3.2, phase_offset: 1.3, damage: 56.0, axis_z: false },
+            // Frostfang Abyss & Crystalline Glacier Cavern
+            DungeonTrap { id: 32, kind: TrapKind::FrostGeyser, zone: ZoneId::FrostfangAbyss, pos: Vec3::new(112.0, 12.0, 140.0), radius: 2.2, period: 3.0, phase_offset: 0.0, damage: 56.0, axis_z: false },
+            DungeonTrap { id: 33, kind: TrapKind::FrostGeyser, zone: ZoneId::FrostfangAbyss, pos: Vec3::new(178.0, 4.0, 132.0), radius: 2.2, period: 2.9, phase_offset: 1.1, damage: 60.0, axis_z: false },
+            DungeonTrap { id: 34, kind: TrapKind::PendulumBlade, zone: ZoneId::FrostfangAbyss, pos: Vec3::new(184.0, 10.0, 108.0), radius: 2.3, period: 2.5, phase_offset: 0.5, damage: 62.0, axis_z: false },
+            // Obsidian Cinder Trench & Smoldering Forge Ravine
+            DungeonTrap { id: 35, kind: TrapKind::LavaJet, zone: ZoneId::CinderTrench, pos: Vec3::new(-116.0, -12.0, 92.0), radius: 2.4, period: 3.6, phase_offset: 1.2, damage: 64.0, axis_z: false },
+            DungeonTrap { id: 36, kind: TrapKind::LavaJet, zone: ZoneId::CinderTrench, pos: Vec3::new(-172.0, -12.0, 96.0), radius: 2.4, period: 3.1, phase_offset: 0.4, damage: 66.0, axis_z: false },
+            DungeonTrap { id: 37, kind: TrapKind::CrushingBlock, zone: ZoneId::CinderTrench, pos: Vec3::new(-196.0, -6.0, 96.0), radius: 2.1, period: 3.0, phase_offset: 1.5, damage: 72.0, axis_z: false },
+            // Ashcrown Volcano Citadel (Causeway + Courtyard + West Armory + East Foundry!)
+            DungeonTrap { id: 38, kind: TrapKind::PendulumBlade, zone: ZoneId::CalderaCastle, pos: Vec3::new(-120.0, -10.0, 46.0), radius: 2.4, period: 2.4, phase_offset: 0.0, damage: 72.0, axis_z: false },
+            DungeonTrap { id: 39, kind: TrapKind::LavaJet, zone: ZoneId::CalderaCastle, pos: Vec3::new(-136.0, -8.0, 10.0), radius: 2.4, period: 3.2, phase_offset: 1.8, damage: 70.0, axis_z: false },
+            DungeonTrap { id: 40, kind: TrapKind::PendulumBlade, zone: ZoneId::CalderaCastle, pos: Vec3::new(-140.0, 0.0, -26.0), radius: 2.4, period: 2.5, phase_offset: 0.4, damage: 74.0, axis_z: false },
+            DungeonTrap { id: 41, kind: TrapKind::CrushingBlock, zone: ZoneId::CalderaCastle, pos: Vec3::new(-194.0, -8.0, 6.0), radius: 2.2, period: 2.9, phase_offset: 0.8, damage: 78.0, axis_z: false },
+            DungeonTrap { id: 42, kind: TrapKind::SawbladeTrack, zone: ZoneId::CalderaCastle, pos: Vec3::new(-86.0, -8.0, 8.0), radius: 2.8, period: 2.6, phase_offset: 0.3, damage: 74.0, axis_z: false },
+            DungeonTrap { id: 43, kind: TrapKind::LavaJet, zone: ZoneId::CalderaCastle, pos: Vec3::new(-84.0, 0.0, -24.0), radius: 2.4, period: 2.9, phase_offset: 1.2, damage: 76.0, axis_z: false },
+            // Abyssal Gaol & Executioner's Deep Pit (Endgame Torture Corridor!)
+            DungeonTrap { id: 44, kind: TrapKind::PendulumBlade, zone: ZoneId::AbyssalGaol, pos: Vec3::new(-158.0, -4.0, 300.0), radius: 2.4, period: 2.4, phase_offset: 0.9, damage: 84.0, axis_z: false },
+            DungeonTrap { id: 45, kind: TrapKind::CrushingBlock, zone: ZoneId::AbyssalGaol, pos: Vec3::new(-222.0, -10.0, 294.0), radius: 2.2, period: 2.7, phase_offset: 0.2, damage: 88.0, axis_z: false },
+            DungeonTrap { id: 46, kind: TrapKind::SawbladeTrack, zone: ZoneId::AbyssalGaol, pos: Vec3::new(-222.0, -10.0, 276.0), radius: 3.0, period: 2.5, phase_offset: 1.1, damage: 84.0, axis_z: false },
+            // Grand Viaduct & Sepulcher Nave Cathedral Gauntlet
+            DungeonTrap { id: 47, kind: TrapKind::PendulumBlade, zone: ZoneId::GrandViaduct, pos: Vec3::new(-24.0, 7.0, 238.0), radius: 2.3, period: 2.7, phase_offset: 0.3, damage: 56.0, axis_z: false },
+            DungeonTrap { id: 48, kind: TrapKind::CrushingBlock, zone: ZoneId::SepulcherNave, pos: Vec3::new(-12.0, 12.0, 286.0), radius: 2.1, period: 3.1, phase_offset: 0.6, damage: 68.0, axis_z: false },
+            DungeonTrap { id: 49, kind: TrapKind::SawbladeTrack, zone: ZoneId::SepulcherNave, pos: Vec3::new(26.0, 12.0, 301.0), radius: 2.6, period: 2.6, phase_offset: 0.0, damage: 66.0, axis_z: true },
         ];
 
         // =====================================================================
@@ -3704,18 +4004,31 @@ mod tests {
                 if !x_touch || !z_touch {
                     continue;
                 }
-                // Sample shared overlap/contact midpoint and verify height continuity <= 0.65m
-                let sx = (a.min_x.max(b.min_x) + a.max_x.min(b.max_x)) * 0.5;
-                let sz = (a.min_z.max(b.min_z) + a.max_z.min(b.max_z)) * 0.5;
-                let ax = sx.clamp(a.min_x, a.max_x);
-                let az = sz.clamp(a.min_z, a.max_z);
-                let bx = sx.clamp(b.min_x, b.max_x);
-                let bz = sz.clamp(b.min_z, b.max_z);
-                if let (Some(ya), Some(yb)) = (a.height_at(ax, az), b.height_at(bx, bz)) {
-                    if (ya - yb).abs() <= 0.65 {
-                        adj[i].push(j);
-                        adj[j].push(i);
+                // Sample shared overlap/contact edges & midpoint (handles interior stairs rising off a room floor!)
+                let ox0 = a.min_x.max(b.min_x);
+                let ox1 = a.max_x.min(b.max_x);
+                let oz0 = a.min_z.max(b.min_z);
+                let oz1 = a.max_z.min(b.max_z);
+                let xs = [ox0, (ox0 + ox1) * 0.5, ox1];
+                let zs = [oz0, (oz0 + oz1) * 0.5, oz1];
+                let mut connected = false;
+                'probe: for &sx in &xs {
+                    for &sz in &zs {
+                        let ax = sx.clamp(a.min_x, a.max_x);
+                        let az = sz.clamp(a.min_z, a.max_z);
+                        let bx = sx.clamp(b.min_x, b.max_x);
+                        let bz = sz.clamp(b.min_z, b.max_z);
+                        if let (Some(ya), Some(yb)) = (a.height_at(ax, az), b.height_at(bx, bz)) {
+                            if (ya - yb).abs() <= 0.65 {
+                                connected = true;
+                                break 'probe;
+                            }
+                        }
                     }
+                }
+                if connected {
+                    adj[i].push(j);
+                    adj[j].push(i);
                 }
             }
         }
@@ -3741,6 +4054,104 @@ mod tests {
                 "Zone {:?} is NOT physically connected via continuous WalkSurface edges from Pantheon!",
                 z
             );
+        }
+
+        // Verify all 15 expanded multi-tier wings & secret sub-areas are physically reachable too!
+        let expanded_wing_probes: &[(&str, Vec3)] = &[
+            ("Pantheon East Trial Hall", Vec3::new(38.0, 28.0, -28.0)),
+            ("Torch Cavern East Ledge", Vec3::new(16.0, 28.0, 70.0)),
+            ("Frostpeak West Watchtower Peak", Vec3::new(-64.0, 34.0, 108.0)),
+            ("Graveyard Hidden Crypt Cellar", Vec3::new(-40.0, 6.0, 138.0)),
+            ("Graveyard Mausoleum Terrace", Vec3::new(-28.0, 15.0, 205.0)),
+            ("Sunken Basin Bell-Tower Island", Vec3::new(-193.0, 8.0, 196.0)),
+            ("Catacombs Deep Ossuary Vault", Vec3::new(124.0, -4.0, 264.0)),
+            ("Blighted Festering Root Depths", Vec3::new(66.0, -2.0, 298.0)),
+            ("Blighted Venom Alchemist Loft", Vec3::new(86.0, 5.0, 304.0)),
+            ("Rust Cloister East Belfry Catwalk", Vec3::new(-56.0, 18.0, 278.0)),
+            ("Frostfang Glacier Spire Overlook", Vec3::new(184.0, 18.0, 92.0)),
+            ("Drowned Archive Reading Gallery", Vec3::new(198.0, 9.0, 200.0)),
+            ("Cinder Trench Smoldering Ravine", Vec3::new(-196.0, -6.0, 96.0)),
+            ("Volcano Citadel West Siege Armory", Vec3::new(-196.0, 4.0, -12.0)),
+            ("Volcano Citadel East Foundry Wing", Vec3::new(-84.0, 0.0, -24.0)),
+            ("Abyssal Gaol Executioner Deep Pit", Vec3::new(-222.0, -10.0, 286.0)),
+            ("Sepulcher East Reliquary Chapel", Vec3::new(26.0, 12.0, 301.0)),
+            ("Sepulcher West Crypt Chapel", Vec3::new(-52.0, 12.0, 305.0)),
+        ];
+        for &(name, pos) in expanded_wing_probes {
+            let matching_surf = world
+                .surfaces
+                .iter()
+                .enumerate()
+                .find(|(_, s)| {
+                    s.height_at(pos.x, pos.z)
+                        .map(|y| (y - pos.y).abs() <= 0.65)
+                        .unwrap_or(false)
+                })
+                .map(|(idx, _)| idx);
+            let idx = matching_surf.unwrap_or_else(|| {
+                panic!("Expanded wing '{}' at {:?} has no WalkSurface!", name, pos)
+            });
+            assert!(
+                visited_surf[idx],
+                "Expanded wing '{}' at {:?} (surface #{}) is NOT physically reachable from Pantheon!",
+                name, pos, idx
+            );
+        }
+    }
+
+    #[test]
+    fn expanded_traps_walls_and_platforms_are_valid_and_watertight() {
+        let world = World3D::build();
+        let locked = [false; SHORTCUT_COUNT];
+        let alive_bosses = [false; BOSS_COUNT];
+        let intact_walls = [false; DESTROYABLE_WALL_COUNT];
+
+        assert_eq!(world.destroyable_walls.len(), DESTROYABLE_WALL_COUNT);
+        for (i, dw) in world.destroyable_walls.iter().enumerate() {
+            assert_eq!(dw.index, i, "Destroyable wall index must be sequential");
+            assert!(!dw.hint.is_empty() && dw.hint.is_ascii());
+        }
+
+        assert_eq!(world.moving_platforms.len(), 12);
+        for (i, mp) in world.moving_platforms.iter().enumerate() {
+            assert_eq!(mp.id, i);
+            assert!(mp.speed > 0.0);
+        }
+
+        assert_eq!(world.traps.len(), 50);
+        let mut kind_counts = [0usize; 8];
+        for (i, tr) in world.traps.iter().enumerate() {
+            assert_eq!(tr.id, i);
+            let kidx = match tr.kind {
+                TrapKind::FloorSpikes => 0,
+                TrapKind::PendulumBlade => 1,
+                TrapKind::LavaJet => 2,
+                TrapKind::DartSlit => 3,
+                TrapKind::CrushingBlock => 4,
+                TrapKind::FrostGeyser => 5,
+                TrapKind::SawbladeTrack => 6,
+                TrapKind::PoisonVent => 7,
+            };
+            kind_counts[kidx] += 1;
+            let g = world.sample_ground_full(tr.pos.x, tr.pos.y, tr.pos.z, &locked, &intact_walls);
+            assert!(
+                g.is_some(),
+                "Trap #{} ({:?}) at {:?} has no walkable floor underneath!",
+                tr.id, tr.kind, tr.pos
+            );
+            assert!(
+                (g.unwrap().0 - tr.pos.y).abs() <= 1.25,
+                "Trap #{} ({:?}) Y mismatch: trap={} floor={}",
+                tr.id, tr.kind, tr.pos.y, g.unwrap().0
+            );
+            assert!(
+                !world.point_intersects_solid_wall(tr.pos, 0.35, &locked, &alive_bosses, &intact_walls),
+                "Trap #{} ({:?}) at {:?} clips inside a solid wall!",
+                tr.id, tr.kind, tr.pos
+            );
+        }
+        for (k, &cnt) in kind_counts.iter().enumerate() {
+            assert!(cnt >= 2, "TrapKind variant #{} should appear at least twice, got {}", k, cnt);
         }
     }
 }
