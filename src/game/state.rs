@@ -2282,38 +2282,47 @@ impl GameState {
                 }
                 TrapKind::DartSlit => {
                     let d_xz = Vec3::new(self.player.pos.x - tr.pos.x, 0.0, self.player.pos.z - tr.pos.z).length();
-                    let stepped_plate = d_xz <= tr.radius.max(1.25)
+                    let stepped_plate = d_xz <= tr.radius.max(1.35)
                         && (self.player.pos.y - tr.pos.y).abs() < 0.55
                         && self.player.is_grounded;
-                    let periodic_fire = cycle < dt / tr.period && self.player.pos.distance(tr.pos) < 15.0;
-                    if stepped_plate && self.trap_hit_cooldown <= 0.0 || periodic_fire {
+                    let enemy_on_plate = self.enemies.iter().any(|e| {
+                        e.alive
+                            && !e.archetype.is_boss()
+                            && e.zone == tr.zone
+                            && Vec3::new(e.pos.x - tr.pos.x, 0.0, e.pos.z - tr.pos.z).length() <= tr.radius.max(1.35)
+                            && (e.pos.y - tr.pos.y).abs() < 0.8
+                    });
+                    if (stepped_plate || enemy_on_plate) && self.trap_hit_cooldown <= 0.0 {
+                        self.trap_hit_cooldown = 1.25;
                         if stepped_plate {
-                            self.trap_hit_cooldown = 1.1;
                             self.last_interaction_message = "Pressure Plate triggered Dart Volley!".to_string();
                         }
                         let origin = if tr.axis_z {
-                            tr.pos + Vec3::new(0.0, 1.15, -5.5)
+                            tr.pos + Vec3::new(0.0, 1.15, -5.0)
                         } else {
-                            tr.pos + Vec3::new(-5.5, 1.15, 0.0)
+                            tr.pos + Vec3::new(-5.0, 1.15, 0.0)
                         };
-                        let base_dir = (self.player.pos + Vec3::new(0.0, 1.0, 0.0) - origin).normalize_or_zero();
+                        let base_dir = if tr.axis_z { Vec3::Z } else { Vec3::X };
                         let side = Vec3::new(-base_dir.z, 0.0, base_dir.x);
                         for &spread in &[-0.08f32, 0.0, 0.08] {
                             let dir = (base_dir + side * spread).normalize_or_zero();
                             self.projectiles.push(Projectile3D {
                                 kind: ProjectileKind::CrossbowBolt,
                                 pos: origin,
-                                vel: dir * 19.0,
+                                vel: dir * 18.0,
                                 gravity: 0.0,
-                                damage: tr.damage,
-                                poise_damage: 14.0,
+                                damage: tr.damage * 0.55,
+                                poise_damage: 12.0,
                                 damage_type: DamageType::Thrust,
                                 element: ElementKind::Physical,
                                 color: Rgb::IRON,
-                                life: 1.5,
+                                life: 0.9,
                                 from_player: false,
                                 zone: tr.zone,
                             });
+                        }
+                        if enemy_on_plate {
+                            trap_enemy_hits.push((tr.pos, tr.radius + 0.4, tr.damage * 0.9, 2.0));
                         }
                     }
                 }

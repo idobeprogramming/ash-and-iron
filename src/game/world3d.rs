@@ -2761,7 +2761,7 @@ impl World3D {
             // Weeping Catacombs & Deep Ossuary Labyrinth (Sen's-style underground gauntlet!)
             DungeonTrap { id: 9, kind: TrapKind::FloorSpikes, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(66.0, 12.0, 178.0), radius: 1.5, period: 3.4, phase_offset: 0.0, damage: 28.0, axis_z: false },
             DungeonTrap { id: 10, kind: TrapKind::PendulumBlade, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(73.0, 7.0, 200.0), radius: 2.2, period: 2.8, phase_offset: 0.5, damage: 34.0, axis_z: false },
-            DungeonTrap { id: 11, kind: TrapKind::DartSlit, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(72.0, 2.0, 218.0), radius: 1.8, period: 3.8, phase_offset: 1.4, damage: 30.0, axis_z: false },
+            DungeonTrap { id: 11, kind: TrapKind::DartSlit, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(50.0, 2.0, 220.0), radius: 1.5, period: 3.8, phase_offset: 1.4, damage: 30.0, axis_z: false },
             DungeonTrap { id: 12, kind: TrapKind::SawbladeTrack, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(10.0, 2.0, 220.0), radius: 3.0, period: 3.4, phase_offset: 0.0, damage: 32.0, axis_z: false },
             DungeonTrap { id: 13, kind: TrapKind::CrushingBlock, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(110.0, 2.0, 240.0), radius: 1.9, period: 3.3, phase_offset: 0.2, damage: 42.0, axis_z: false },
             DungeonTrap { id: 14, kind: TrapKind::PendulumBlade, zone: ZoneId::WeepingCatacombs, pos: Vec3::new(144.0, -4.0, 250.0), radius: 2.2, period: 2.6, phase_offset: 0.7, damage: 40.0, axis_z: false },
