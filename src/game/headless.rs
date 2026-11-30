@@ -891,6 +891,7 @@ fn execute_script_step(
                     state.player.zone = z;
                     state.player.pos = z.spawn_pos();
                     state.on_zone_entered(z);
+                    state.snap_atmosphere_to_zone();
                     step_headless_tick(state, dt_ms, *b_held, *lb_held, buffered_dodge_ms, near_landmark);
                 }
             } else {

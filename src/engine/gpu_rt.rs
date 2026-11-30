@@ -592,7 +592,7 @@ impl GpuRayTracer {
                 if l.intensity <= 0.01 || l.radius <= 0.2 {
                     return None;
                 }
-                let max_d = 120.0 + l.radius;
+                let max_d = 220.0 + l.radius;
                 let d2 = (l.pos - cam_pos).length_squared();
                 if d2 >= max_d * max_d {
                     return None;
@@ -670,7 +670,7 @@ impl GpuRayTracer {
                 env.fog_color.r as f32,
                 env.fog_color.g as f32,
                 env.fog_color.b as f32,
-                if env.is_outdoor { 1.0 } else { 0.0 },
+                env.effective_outdoor(),
             ],
             flash_rgb_str: [
                 env.flash_tint.r as f32,
@@ -1187,7 +1187,7 @@ fn create_present_pipeline(
 // ============================================================================
 const RT_COMPUTE_WGSL: &str = r#"
 const NEAR_Z: f32 = 0.18;
-const FAR_Z: f32 = 280.0;
+const FAR_Z: f32 = 450.0;
 const T_MIN: f32 = 0.0001;
 const PI: f32 = 3.14159265;
 const TAU: f32 = 6.28318530;
@@ -1517,18 +1517,17 @@ fn bayer_norm(x: u32, y: u32) -> f32 {
 
 fn shade_sky(x: u32, y: u32, cols: u32, rows: u32, ray_dir: vec3<f32>) -> GpuCell {
     let fog_col = u.fog_rgb_outdoor.xyz;
-    let is_out = u.fog_rgb_outdoor.w > 0.5;
-    if (!is_out) {
-        let lift = clamp(u.ambient_rgb_str.w * 45.0, 0.0, 40.0) * 0.5;
-        let bg = min(fog_col + vec3<f32>(lift), vec3<f32>(255.0));
-        let p = pack_rgb_u32(bg);
-        return GpuCell(32u, p, p, 0u);
+    let top_col = vec3<f32>(8.0, 10.0, 18.0);
+    let horizon_col = mix(fog_col, vec3<f32>(22.0, 24.0, 36.0), 0.50);
+    let abyss_col = fog_col * 0.68;
+    var bg: vec3<f32>;
+    if (ray_dir.y >= 0.0) {
+        let elev = clamp(ray_dir.y * 1.95, 0.0, 1.0);
+        bg = mix(horizon_col, top_col, elev);
+    } else {
+        let drop = clamp(-ray_dir.y * 2.8, 0.0, 1.0);
+        bg = mix(horizon_col, abyss_col, drop);
     }
-    let ny = f32(y) / max(f32(rows), 1.0);
-    let horizon = clamp(ny * 1.45, 0.0, 1.0);
-    let top_col = vec3<f32>(7.0, 8.0, 15.0);
-    let bot_col = mix(fog_col, vec3<f32>(22.0, 20.0, 28.0), 0.55);
-    let bg = mix(top_col, bot_col, horizon);
     let moon_dir = normalize(vec3<f32>(-0.32, 0.34, -0.88));
     let mdot = dot(ray_dir, moon_dir);
     if (mdot > 0.9965) {
@@ -1536,30 +1535,33 @@ fn shade_sky(x: u32, y: u32, cols: u32, rows: u32, ray_dir: vec3<f32>) -> GpuCel
     } else if (mdot > 0.988) {
         return GpuCell(58u, pack_rgb_u32(vec3<f32>(98.0, 92.0, 108.0)), pack_rgb_u32(bg), 0u);
     }
-    let h = (x * 374761393u + y * 668265263u) ^ (x * 1274126177u);
-    if (ny < 0.52 && (h % 97u) == 0u) {
-        let twinkle = 0.65 + 0.35 * sin(u.cam_up_time.w * 2.1 + f32(h & 255u));
-        let star = vec3<f32>(155.0, 165.0, 195.0) * twinkle;
-        let ch = select(46u, 42u, (h & 7u) == 0u);
-        return GpuCell(ch, pack_rgb_u32(star), pack_rgb_u32(bg), 0u);
+    if (ray_dir.y > 0.06 && cols > 0u && rows > 0u) {
+        let az = u32(max(floor((atan2(ray_dir.x, ray_dir.z) + PI) * 48.0), 0.0));
+        let el = u32(max(floor(asin(clamp(ray_dir.y, 0.0, 1.0)) * 48.0), 0.0));
+        let h = (az * 374761393u + el * 668265263u) ^ (az * 1274126177u);
+        if ((h % 113u) == 0u) {
+            let twinkle = 0.65 + 0.35 * sin(u.cam_up_time.w * 2.1 + f32(h & 255u));
+            let star = vec3<f32>(148.0, 158.0, 190.0) * twinkle;
+            let ch = select(46u, 42u, (h & 7u) == 0u);
+            return GpuCell(ch, pack_rgb_u32(star), pack_rgb_u32(bg), 0u);
+        }
     }
+    let _unused = x + y;
     let bgp = pack_rgb_u32(bg);
     return GpuCell(32u, bgp, bgp, 0u);
 }
 
 fn sample_refl_sky(refl_dir: vec3<f32>) -> vec3<f32> {
     let fog_col = u.fog_rgb_outdoor.xyz;
-    if (u.fog_rgb_outdoor.w <= 0.5) {
-        let lift = clamp(u.ambient_rgb_str.w * 45.0, 0.0, 40.0) * 0.5;
-        return min(fog_col + vec3<f32>(lift), vec3<f32>(255.0));
-    }
+    let out_f = clamp(u.fog_rgb_outdoor.w, 0.0, 1.0);
+    let out_scale = 0.45 + 0.55 * out_f;
     let moon_dir = normalize(vec3<f32>(-0.32, 0.34, -0.88));
     let mdot = dot(refl_dir, moon_dir);
-    if (mdot > 0.994) { return vec3<f32>(210.0, 198.0, 178.0); }
-    if (mdot > 0.985) { return vec3<f32>(98.0, 92.0, 108.0); }
-    let horizon = clamp(0.5 - refl_dir.y * 0.65, 0.0, 1.0);
-    let bot_col = mix(fog_col, vec3<f32>(22.0, 20.0, 28.0), 0.55);
-    return mix(vec3<f32>(7.0, 8.0, 15.0), bot_col, horizon);
+    if (mdot > 0.994) { return vec3<f32>(210.0, 198.0, 178.0) * out_scale; }
+    if (mdot > 0.985) { return vec3<f32>(98.0, 92.0, 108.0) * out_scale; }
+    let horizon = clamp(1.0 - max(refl_dir.y, 0.0) * 1.65, 0.0, 1.0);
+    let bot_col = mix(fog_col, vec3<f32>(22.0, 24.0, 36.0), 0.50);
+    return mix(vec3<f32>(8.0, 10.0, 18.0), bot_col, horizon) * out_scale;
 }
 
 fn eval_gi_bounce(hit: HitRec) -> vec3<f32> {
@@ -1585,8 +1587,9 @@ fn eval_gi_bounce(hit: HitRec) -> vec3<f32> {
 
 fn shade_refl_hit(hit: HitRec) -> vec3<f32> {
     var lrgb = u.ambient_rgb_str.xyz + vec3<f32>(hit.emissive);
-    if (u.fog_rgb_outdoor.w > 0.5) {
-        let sky_h = (hit.normal.y * 0.5 + 0.5) * 0.14;
+    let out_f = clamp(u.fog_rgb_outdoor.w, 0.0, 1.0);
+    if (out_f > 0.001) {
+        let sky_h = (hit.normal.y * 0.5 + 0.5) * 0.11 * out_f;
         lrgb = lrgb + vec3<f32>(0.55, 0.62, 0.82) * sky_h;
     }
     let n_lights = u.scene_counts.w;
@@ -1722,8 +1725,9 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
         let ray_origin = wp + base_normal * 0.03;
 
         var base_rgb = u.ambient_rgb_str.xyz;
-        if (u.fog_rgb_outdoor.w > 0.5) {
-            let sky_h = (normal.y * 0.5 + 0.5) * 0.14;
+        let out_f = clamp(u.fog_rgb_outdoor.w, 0.0, 1.0);
+        if (out_f > 0.001) {
+            let sky_h = (normal.y * 0.5 + 0.5) * 0.11 * out_f;
             base_rgb = base_rgb + vec3<f32>(0.55, 0.62, 0.82) * sky_h;
         }
         var gi_rgb = vec3<f32>(0.0);
@@ -1766,14 +1770,14 @@ fn cs_shade(@builtin(global_invocation_id) gid: vec3<u32>) {
                             }
                             let bounce = eval_gi_bounce(gh);
                             gi_rgb = gi_rgb + min(bounce * (0.38 / f32(gi_rays)), vec3<f32>(0.42));
-                        } else if (u.fog_rgb_outdoor.w > 0.5) {
-                            gi_rgb = gi_rgb + vec3<f32>(0.026, 0.031, 0.044) / f32(ao_count);
+                        } else if (out_f > 0.001) {
+                            gi_rgb = gi_rgb + (vec3<f32>(0.022, 0.027, 0.038) * out_f) / f32(ao_count);
                         }
                     } else {
                         if (scene_any_hit_masked(ray_origin, hdir, max_ao_t, 0u)) {
                             occ = occ + 1.0;
-                        } else if (u.fog_rgb_outdoor.w > 0.5) {
-                            gi_rgb = gi_rgb + vec3<f32>(0.028, 0.034, 0.048) / f32(ao_count);
+                        } else if (out_f > 0.001) {
+                            gi_rgb = gi_rgb + (vec3<f32>(0.024, 0.029, 0.042) * out_f) / f32(ao_count);
                         }
                     }
                 }

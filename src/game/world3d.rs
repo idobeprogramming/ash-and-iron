@@ -233,10 +233,14 @@ impl ZoneId {
         matches!(
             self,
             Self::AshenSanctuary
+                | Self::TorchProcessional
                 | Self::FrostpeakOverlook
                 | Self::WindsweptGraveyard
                 | Self::SunkenBasin
+                | Self::RustCloister
                 | Self::OssuarySpan
+                | Self::FrostfangAbyss
+                | Self::CinderTrench
                 | Self::GrandViaduct
                 | Self::AltarOfAsh
                 | Self::CalderaCastle
@@ -254,65 +258,65 @@ impl ZoneId {
 
     pub const fn base_ambient(self) -> f32 {
         match self {
-            Self::AshenSanctuary => 0.44,
-            Self::TorchProcessional => 0.24,
-            Self::FrostpeakOverlook => 0.48,
-            Self::WindsweptGraveyard => 0.36,
-            Self::WeepingCatacombs => 0.06,
-            Self::CryptSanctum => 0.04,
-            Self::BlightedHollow => 0.12,
-            Self::SunkenBasin => 0.34,
-            Self::RustCloister => 0.16,
-            Self::OssuarySpan => 0.22,
-            Self::SunkenVaults => 0.16,
+            Self::AshenSanctuary => 0.34,
+            Self::TorchProcessional => 0.28,
+            Self::FrostpeakOverlook => 0.36,
+            Self::WindsweptGraveyard => 0.30,
+            Self::WeepingCatacombs => 0.14,
+            Self::CryptSanctum => 0.12,
+            Self::BlightedHollow => 0.17,
+            Self::SunkenBasin => 0.29,
+            Self::RustCloister => 0.24,
+            Self::OssuarySpan => 0.25,
+            Self::SunkenVaults => 0.19,
             Self::FrostfangAbyss => 0.26,
-            Self::CinderTrench => 0.22,
-            Self::GrandViaduct => 0.30,
-            Self::SepulcherNave => 0.16,
-            Self::AltarOfAsh => 0.20,
+            Self::CinderTrench => 0.24,
+            Self::GrandViaduct => 0.28,
+            Self::SepulcherNave => 0.20,
+            Self::AltarOfAsh => 0.24,
             Self::CalderaCastle => 0.28,
-            Self::AbyssalGaol => 0.09,
-            Self::CalderaThrone => 0.30,
+            Self::AbyssalGaol => 0.13,
+            Self::CalderaThrone => 0.29,
         }
     }
 
     pub const fn fog_density(self) -> f32 {
         match self {
-            // Long alpine/open vistas so players see 220m+ across valleys & the distant Volcano Castle!
-            Self::AshenSanctuary => 0.0085,
-            Self::TorchProcessional => 0.015,
-            Self::FrostpeakOverlook => 0.0052,
-            Self::WindsweptGraveyard => 0.0082,
-            Self::SunkenBasin => 0.0095,
-            Self::GrandViaduct => 0.0085,
-            Self::OssuarySpan => 0.011,
-            Self::CalderaCastle | Self::CalderaThrone => 0.0075,
-            Self::AltarOfAsh => 0.012,
-            // Moody enclosed dungeons
-            Self::WeepingCatacombs => 0.036,
-            Self::CryptSanctum => 0.046,
-            Self::BlightedHollow => 0.032,
-            Self::RustCloister => 0.022,
-            Self::SunkenVaults => 0.024,
-            Self::FrostfangAbyss => 0.018,
-            Self::CinderTrench => 0.022,
-            Self::SepulcherNave => 0.020,
-            Self::AbyssalGaol => 0.034,
+            // Balanced long-distance atmospheric haze so distant mountains & castle towers stay visible across zone seams
+            Self::AshenSanctuary => 0.0055,
+            Self::TorchProcessional => 0.0062,
+            Self::FrostpeakOverlook => 0.0045,
+            Self::WindsweptGraveyard => 0.0065,
+            Self::SunkenBasin => 0.0072,
+            Self::GrandViaduct => 0.0065,
+            Self::OssuarySpan => 0.0080,
+            Self::CalderaCastle | Self::CalderaThrone => 0.0055,
+            Self::AltarOfAsh => 0.0085,
+            Self::FrostfangAbyss => 0.0075,
+            Self::CinderTrench => 0.0090,
+            Self::RustCloister => 0.0095,
+            // Moody enclosed roofed dungeons (never an opaque wall swallowing open doorways)
+            Self::SepulcherNave => 0.014,
+            Self::SunkenVaults => 0.015,
+            Self::BlightedHollow => 0.017,
+            Self::WeepingCatacombs => 0.020,
+            Self::AbyssalGaol => 0.020,
+            Self::CryptSanctum => 0.024,
         }
     }
 
     pub const fn fog_color(self) -> Rgb {
         match self {
             Self::AshenSanctuary => Rgb::new(14, 18, 28),
-            Self::TorchProcessional => Rgb::new(14, 12, 16),
-            Self::FrostpeakOverlook | Self::FrostfangAbyss => Rgb::new(22, 28, 42),
-            Self::WindsweptGraveyard | Self::GrandViaduct => Rgb::new(14, 16, 24),
-            Self::WeepingCatacombs | Self::CryptSanctum | Self::AbyssalGaol => Rgb::new(5, 5, 10),
-            Self::BlightedHollow => Rgb::new(10, 14, 12),
-            Self::SunkenBasin | Self::SunkenVaults => Rgb::new(10, 16, 24),
-            Self::RustCloister | Self::OssuarySpan => Rgb::new(16, 12, 12),
-            Self::CinderTrench | Self::CalderaCastle | Self::CalderaThrone => Rgb::new(28, 12, 8),
-            Self::SepulcherNave | Self::AltarOfAsh => Rgb::new(10, 14, 22),
+            Self::TorchProcessional => Rgb::new(16, 18, 26),
+            Self::FrostpeakOverlook | Self::FrostfangAbyss => Rgb::new(18, 23, 35),
+            Self::WindsweptGraveyard | Self::GrandViaduct => Rgb::new(14, 17, 25),
+            Self::WeepingCatacombs | Self::CryptSanctum | Self::AbyssalGaol => Rgb::new(8, 10, 16),
+            Self::BlightedHollow => Rgb::new(11, 15, 16),
+            Self::SunkenBasin | Self::SunkenVaults => Rgb::new(12, 17, 26),
+            Self::RustCloister | Self::OssuarySpan => Rgb::new(15, 14, 18),
+            Self::CinderTrench | Self::CalderaCastle | Self::CalderaThrone => Rgb::new(24, 14, 13),
+            Self::SepulcherNave | Self::AltarOfAsh => Rgb::new(12, 15, 23),
         }
     }
 

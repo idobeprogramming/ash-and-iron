@@ -26,7 +26,7 @@ pub const MAT_VOID: u8 = 13;
 pub const MAX_WATER_RIPPLES: usize = 16;
 
 const NEAR_Z: f32 = 0.18;
-const FAR_Z: f32 = 280.0;
+const FAR_Z: f32 = 450.0;
 const CHAR_ASPECT: f32 = 0.52;
 
 /// Expanding circular water wave emitted when actors walk, jump, roll, or slam in water.
@@ -163,11 +163,24 @@ pub struct RenderEnv {
     pub fog_color: Rgb,
     pub fog_density: f32,
     pub is_outdoor: bool,
+    /// Continuous smooth outdoor sky-fill factor in `[0.0, 1.0]`.
+    /// When `None`, falls back to `1.0` if `is_outdoor` else `0.0`.
+    pub sky_blend: Option<f32>,
     pub flash_tint: Rgb,
     pub flash_strength: f32,
     pub time: f32,
     pub water_ripples: [WaterRipple; MAX_WATER_RIPPLES],
     pub water_ripple_count: u32,
+}
+
+impl RenderEnv {
+    #[inline]
+    pub fn effective_outdoor(&self) -> f32 {
+        match self.sky_blend {
+            Some(v) => v.clamp(0.0, 1.0),
+            None => if self.is_outdoor { 1.0 } else { 0.0 },
+        }
+    }
 }
 
 impl Default for RenderEnv {
@@ -178,6 +191,7 @@ impl Default for RenderEnv {
             fog_color: Rgb::new(7, 8, 12),
             fog_density: 0.048,
             is_outdoor: true,
+            sky_blend: None,
             flash_tint: Rgb::BLACK,
             flash_strength: 0.0,
             time: 0.0,
@@ -812,9 +826,10 @@ impl Renderer3D {
                     let mut lg = amb_rgb[1];
                     let mut lb = amb_rgb[2];
 
-                    // Subtle cool hemisphere sky bounce in outdoor areas
-                    if env.is_outdoor {
-                        let sky_hemi = (normal.y * 0.5 + 0.5) * 0.14;
+                    // Subtle cool hemisphere sky bounce scaled smoothly by outdoor blend
+                    let out_f = env.effective_outdoor();
+                    if out_f > 0.001 {
+                        let sky_hemi = (normal.y * 0.5 + 0.5) * 0.11 * out_f;
                         lr += sky_hemi * 0.55;
                         lg += sky_hemi * 0.62;
                         lb += sky_hemi * 0.82;
@@ -1309,8 +1324,9 @@ impl Renderer3D {
                         let mut base_g = amb_rgb[1];
                         let mut base_b = amb_rgb[2];
 
-                        if env.is_outdoor {
-                            let sky_hemi = (normal.y * 0.5 + 0.5) * 0.14;
+                        let out_f = env.effective_outdoor();
+                        if out_f > 0.001 {
+                            let sky_hemi = (normal.y * 0.5 + 0.5) * 0.11 * out_f;
                             base_r += sky_hemi * 0.55;
                             base_g += sky_hemi * 0.62;
                             base_b += sky_hemi * 0.82;
@@ -1344,10 +1360,10 @@ impl Renderer3D {
                                         base_r *= 0.74;
                                         base_g *= 0.74;
                                         base_b *= 0.74;
-                                    } else if env.is_outdoor {
-                                        gi_r += 0.032;
-                                        gi_g += 0.038;
-                                        gi_b += 0.052;
+                                    } else if out_f > 0.001 {
+                                        gi_r += 0.028 * out_f;
+                                        gi_g += 0.034 * out_f;
+                                        gi_b += 0.046 * out_f;
                                     }
                                 }
                                 RtQuality::Medium => {
@@ -1365,10 +1381,10 @@ impl Renderer3D {
                                         ao_rays += 1;
                                         if scene.any_hit(ray_origin, hemi_dir, 1.85) {
                                             occ += 1.0;
-                                        } else if env.is_outdoor {
-                                            gi_r += 0.024;
-                                            gi_g += 0.028;
-                                            gi_b += 0.038;
+                                        } else if out_f > 0.001 {
+                                            gi_r += 0.020 * out_f;
+                                            gi_g += 0.024 * out_f;
+                                            gi_b += 0.034 * out_f;
                                         }
                                     }
                                     let ao_factor = 1.0 - (occ * 0.5) * 0.44;
@@ -1408,17 +1424,17 @@ impl Renderer3D {
                                                 gi_r += (br * 0.34).min(0.38);
                                                 gi_g += (bg * 0.34).min(0.38);
                                                 gi_b += (bb * 0.34).min(0.38);
-                                            } else if env.is_outdoor {
-                                                gi_r += 0.025;
-                                                gi_g += 0.030;
-                                                gi_b += 0.042;
+                                            } else if out_f > 0.001 {
+                                                gi_r += 0.022 * out_f;
+                                                gi_g += 0.026 * out_f;
+                                                gi_b += 0.036 * out_f;
                                             }
                                         } else if scene.any_hit(ray_origin, hemi_dir, 2.2) {
                                             occ += 1.0;
-                                        } else if env.is_outdoor {
-                                            gi_r += 0.015;
-                                            gi_g += 0.018;
-                                            gi_b += 0.026;
+                                        } else if out_f > 0.001 {
+                                            gi_r += 0.013 * out_f;
+                                            gi_g += 0.016 * out_f;
+                                            gi_b += 0.022 * out_f;
                                         }
                                     }
                                     let ao_factor = (1.0 - (occ / 3.0) * 0.56).clamp(0.35, 1.0);
@@ -1868,39 +1884,28 @@ impl Renderer3D {
         y: usize,
         w: usize,
         h: usize,
-        ny_frac: f32,
+        _ny_frac: f32,
         moon_dir: Vec3,
         env: &RenderEnv,
     ) -> Cell {
-        if !env.is_outdoor {
-            // Underground pitch-dark void (faintly lifted by Flashbang ambient flood)
-            let lift = (env.ambient * 45.0).clamp(0.0, 40.0) as u8;
-            let bg = Rgb::new(
-                env.fog_color.r.saturating_add(lift / 2),
-                env.fog_color.g.saturating_add(lift / 2),
-                env.fog_color.b.saturating_add(lift / 2),
-            );
-            return Cell {
-                ch: ' ',
-                fg: bg,
-                bg,
-                bold: false,
-            };
-        }
-
-        // Outdoor grimdark twilight sky with eclipse moon halo & drifting clouds
-        let horizon = (ny_frac * 1.45).clamp(0.0, 1.0);
-        let top_col = Rgb::new(7, 8, 15);
-        let bot_col = env.fog_color.lerp(Rgb::new(22, 20, 28), 0.55);
-        let bg = top_col.lerp(bot_col, horizon);
-
-        // Compute world ray direction for moon placement
-        let rx = (x as f32 - self.half_w) / self.scale_x;
-        let ry = (self.half_h - y as f32) / self.scale_y;
+        // Compute world ray direction so sky, horizon mist, moon, and stars stay rock-solid
+        // in 3D world space and never disappear when crossing between zones.
+        let rx = (x as f32 + 0.5 - self.half_w) / self.scale_x;
+        let ry = (self.half_h - (y as f32 + 0.5)) / self.scale_y;
         let view_ray = Vec3::new(rx, ry, -1.0).normalize();
-        // Inverse rotation of look_at_rh is transpose of upper-left 3x3
         let inv_rot = self.view.transpose();
         let world_ray = inv_rot.transform_vector3(view_ray).normalize_or_zero();
+
+        let top_col = Rgb::new(8, 10, 18);
+        let horizon_col = env.fog_color.lerp(Rgb::new(22, 24, 36), 0.50);
+        let abyss_col = env.fog_color.scale(0.68);
+        let bg = if world_ray.y >= 0.0 {
+            let elev = (world_ray.y * 1.95).clamp(0.0, 1.0);
+            horizon_col.lerp(top_col, elev)
+        } else {
+            let drop = (-world_ray.y * 2.8).clamp(0.0, 1.0);
+            horizon_col.lerp(abyss_col, drop)
+        };
 
         let moon_dot = world_ray.dot(moon_dir);
         if moon_dot > 0.9965 {
@@ -1919,25 +1924,22 @@ impl Renderer3D {
             };
         }
 
-        // Subtle sparse gothic clouds/stars in upper sky
-        if ny_frac < 0.55 {
-            let hash = ((x as u32).wrapping_mul(374761393) ^ (y as u32).wrapping_mul(668265263))
+        // World-space anchored twinkling stars in upper sky dome
+        if world_ray.y > 0.06 && w > 0 && h > 0 {
+            let az = ((world_ray.x.atan2(world_ray.z) + PI) * 48.0).floor() as i32 as u32;
+            let el = (world_ray.y.asin() * 48.0).floor() as i32 as u32;
+            let hash = (az.wrapping_mul(374761393) ^ el.wrapping_mul(668265263))
                 .wrapping_mul(1274126177);
-            if hash % 197 == 0 {
+            if hash % 113 == 0 {
+                let twinkle = 0.65 + 0.35 * (env.time * 2.1 + (hash & 255) as f32).sin();
+                let ch = if (hash & 7) == 0 { '*' } else { '.' };
                 return Cell {
-                    ch: '.',
-                    fg: Rgb::new(74, 78, 96),
-                    bg,
-                    bold: false,
-                };
-            }
-            let drift = ((x as f32 * 0.08 + env.time * 0.15).sin()
-                * (y as f32 * 0.25).cos())
-                .abs();
-            if drift > 0.86 && (x + y) % 3 == 0 && w > 0 && h > 0 {
-                return Cell {
-                    ch: '~',
-                    fg: Rgb::new(28, 30, 42),
+                    ch,
+                    fg: Rgb::new(
+                        (140.0 * twinkle) as u8,
+                        (150.0 * twinkle) as u8,
+                        (182.0 * twinkle) as u8,
+                    ),
                     bg,
                     bold: false,
                 };
@@ -2103,8 +2105,9 @@ fn shade_reflection_hit(
     let mut lg = amb_rgb[1] + hit_emissive;
     let mut lb = amb_rgb[2] + hit_emissive;
 
-    if env.is_outdoor {
-        let sky_hemi = (hit_normal.y * 0.5 + 0.5) * 0.14;
+    let out_f = env.effective_outdoor();
+    if out_f > 0.001 {
+        let sky_hemi = (hit_normal.y * 0.5 + 0.5) * 0.11 * out_f;
         lr += sky_hemi * 0.55;
         lg += sky_hemi * 0.62;
         lb += sky_hemi * 0.82;
@@ -2141,27 +2144,23 @@ fn shade_reflection_hit(
 
 #[inline]
 fn sample_reflection_sky(refl_dir: Vec3, moon_dir: Vec3, env: &RenderEnv) -> (f32, f32, f32) {
-    if !env.is_outdoor {
-        let lift = (env.ambient * 45.0).clamp(0.0, 40.0) * 0.5;
-        return (
-            (env.fog_color.r as f32 + lift).min(255.0),
-            (env.fog_color.g as f32 + lift).min(255.0),
-            (env.fog_color.b as f32 + lift).min(255.0),
-        );
-    }
-
+    let out_scale = 0.45 + 0.55 * env.effective_outdoor();
     let moon_dot = refl_dir.dot(moon_dir);
     if moon_dot > 0.994 {
-        return (210.0, 198.0, 178.0);
+        return (210.0 * out_scale, 198.0 * out_scale, 178.0 * out_scale);
     }
-    let horizon = (0.5 - refl_dir.y * 0.65).clamp(0.0, 1.0);
-    let top_col = Rgb::new(7, 8, 15);
-    let bot_col = env.fog_color.lerp(Rgb::new(22, 20, 28), 0.55);
+    let horizon = (1.0 - refl_dir.y.max(0.0) * 1.65).clamp(0.0, 1.0);
+    let top_col = Rgb::new(8, 10, 18);
+    let bot_col = env.fog_color.lerp(Rgb::new(22, 24, 36), 0.50);
     let bg = top_col.lerp(bot_col, horizon);
     if moon_dot > 0.985 {
-        return (98.0, 92.0, 108.0);
+        return (98.0 * out_scale, 92.0 * out_scale, 108.0 * out_scale);
     }
-    (bg.r as f32, bg.g as f32, bg.b as f32)
+    (
+        bg.r as f32 * out_scale,
+        bg.g as f32 * out_scale,
+        bg.b as f32 * out_scale,
+    )
 }
 
 #[cfg(test)]

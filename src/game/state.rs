@@ -189,8 +189,12 @@ pub struct GameState {
     pub gamepad_name: String,
     pub quit_requested: bool,
 
-    // Reusable per-frame lights scratch buffer
+    // Reusable per-frame lights scratch buffer & smooth eye-adaptation atmosphere state
     pub lights_scratch: Vec<PointLight>,
+    pub cur_ambient: f32,
+    pub cur_fog_rgb: [f32; 3],
+    pub cur_fog_density: f32,
+    pub cur_outdoor_factor: f32,
     pub last_ambient_luminance: f32,
     pub last_flash_intensity: f32,
     pub pending_rumbles: Vec<RumbleKind>,
@@ -252,6 +256,8 @@ impl GameState {
         }
         let collected_pickups = save_data.collected_pickups.clone();
 
+        let init_zone = player.zone;
+        let init_fog = init_zone.fog_color();
         Self {
             app_state: AppState::Title,
             save_path: path,
@@ -320,7 +326,11 @@ impl GameState {
             gamepad_name: String::new(),
             quit_requested: false,
             lights_scratch: Vec::with_capacity(48),
-            last_ambient_luminance: ZoneId::AshenSanctuary.base_ambient(),
+            cur_ambient: init_zone.base_ambient(),
+            cur_fog_rgb: [init_fog.r as f32, init_fog.g as f32, init_fog.b as f32],
+            cur_fog_density: init_zone.fog_density(),
+            cur_outdoor_factor: if init_zone.is_outdoor() { 1.0 } else { 0.0 },
+            last_ambient_luminance: init_zone.base_ambient(),
             last_flash_intensity: 0.0,
             pending_rumbles: Vec::new(),
             gpu_adapter_label: None,
@@ -329,6 +339,47 @@ impl GameState {
             water_ripple_count: 0,
             water_step_timer: 0.0,
         }
+    }
+
+    fn atmosphere_target_zone(&self) -> ZoneId {
+        if matches!(
+            self.app_state,
+            AppState::Title | AppState::ProfileSelect | AppState::CharacterCreation
+        ) {
+            ZoneId::AshenSanctuary
+        } else {
+            self.player.zone
+        }
+    }
+
+    /// Immediately aligns smoothed atmosphere (ambient, fog, sky fill) to the active zone
+    /// on teleports, tomb warps, respawns, or save loads.
+    pub fn snap_atmosphere_to_zone(&mut self) {
+        let z = self.atmosphere_target_zone();
+        let fc = z.fog_color();
+        self.cur_ambient = z.base_ambient();
+        self.cur_fog_rgb = [fc.r as f32, fc.g as f32, fc.b as f32];
+        self.cur_fog_density = z.fog_density();
+        self.cur_outdoor_factor = if z.is_outdoor() { 1.0 } else { 0.0 };
+        self.last_ambient_luminance = self.cur_ambient;
+    }
+
+    fn update_smooth_atmosphere(&mut self, dt: f32) {
+        let z = self.atmosphere_target_zone();
+        let target_amb = z.base_ambient();
+        let fc = z.fog_color();
+        let target_fog_rgb = [fc.r as f32, fc.g as f32, fc.b as f32];
+        let target_fog_den = z.fog_density();
+        let target_out = if z.is_outdoor() { 1.0 } else { 0.0 };
+        // Smooth eye-adaptation time constant (~0.9s) so walking across any zone seam
+        // never causes a harsh single-frame brightness flash or fog pop.
+        let alpha = (1.0 - (-dt.max(0.0) * 2.4).exp()).clamp(0.0, 1.0);
+        self.cur_ambient += (target_amb - self.cur_ambient) * alpha;
+        for c in 0..3 {
+            self.cur_fog_rgb[c] += (target_fog_rgb[c] - self.cur_fog_rgb[c]) * alpha;
+        }
+        self.cur_fog_density += (target_fog_den - self.cur_fog_density) * alpha;
+        self.cur_outdoor_factor += (target_out - self.cur_outdoor_factor) * alpha;
     }
 
     pub fn emit_water_ripple(&mut self, pos: Vec3, amp: f32) {
@@ -445,6 +496,7 @@ impl GameState {
         self.particles.clear_decals();
         self.active_boss_idx = None;
         self.locked_target_idx = None;
+        self.snap_atmosphere_to_zone();
     }
 
     pub fn start_new_game(&mut self) {
@@ -482,6 +534,7 @@ impl GameState {
         self.active_boss_idx = None;
         self.locked_target_idx = None;
         self.app_state = AppState::Playing;
+        self.snap_atmosphere_to_zone();
         self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.2));
         self.push_event("Awakened at Ashen Sanctuary");
         self.auto_save();
@@ -489,6 +542,7 @@ impl GameState {
 
     pub fn continue_game(&mut self) {
         self.app_state = AppState::Playing;
+        self.snap_atmosphere_to_zone();
         self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.0));
         self.push_event(format!("Returned to {}", self.player.zone.display_name()));
     }
@@ -502,6 +556,7 @@ impl GameState {
     ) {
         self.ticks_simulated += 1;
         self.time += dt;
+        self.update_smooth_atmosphere(dt);
         self.using_gamepad = input.using_gamepad;
         if input.gamepad_connected {
             self.gamepad_name = input.gamepad_name.clone();
@@ -1007,12 +1062,13 @@ impl GameState {
         self.at_tomb_index = Some(target_tomb);
         self.last_tomb = target_tomb;
         self.world.tomb_lid_close[target_tomb] = 1.0;
-        let dest = &self.world.tombs[target_tomb];
-        self.player.pos = dest.pos;
-        self.player.zone = dest.zone;
+        let (dest_pos, dest_zone) = (self.world.tombs[target_tomb].pos, self.world.tombs[target_tomb].zone);
+        self.player.pos = dest_pos;
+        self.player.zone = dest_zone;
+        self.snap_atmosphere_to_zone();
         self.tomb_warp_result = TombWarpResult::Warped;
-        self.last_interaction_message = format!("Warped to {}", dest.zone.code_name());
-        self.push_event(format!("Tomb Warp -> {}", dest.zone.code_name()));
+        self.last_interaction_message = format!("Warped to {}", dest_zone.code_name());
+        self.push_event(format!("Tomb Warp -> {}", dest_zone.code_name()));
         self.auto_save();
         self.tomb_warp_result
     }
@@ -1400,6 +1456,7 @@ impl GameState {
             e.reset_boss_after_player_death();
         }
         self.app_state = AppState::Playing;
+        self.snap_atmosphere_to_zone();
         self.zone_banner = Some((self.player.zone.display_name().to_string(), 3.0));
         self.auto_save();
     }
@@ -3095,14 +3152,14 @@ impl GameState {
             }
         }
 
-        let zone = if self.app_state == AppState::Title {
-            ZoneId::AshenSanctuary
-        } else {
-            self.player.zone
-        };
-        let eff_ambient = (zone.base_ambient() + fb_amb_boost).clamp(0.03, 1.0);
+        let eff_ambient = (self.cur_ambient + fb_amb_boost).clamp(0.03, 1.0);
         self.last_ambient_luminance = eff_ambient;
         self.last_flash_intensity = fb_intensity;
+        let smooth_fog_col = Rgb::new(
+            self.cur_fog_rgb[0].round().clamp(0.0, 255.0) as u8,
+            self.cur_fog_rgb[1].round().clamp(0.0, 255.0) as u8,
+            self.cur_fog_rgb[2].round().clamp(0.0, 255.0) as u8,
+        );
 
         RenderEnv {
             ambient: eff_ambient,
@@ -3111,9 +3168,10 @@ impl GameState {
             } else {
                 Rgb::new(115, 126, 152)
             },
-            fog_color: zone.fog_color(),
-            fog_density: zone.fog_density() * (1.0 - fb_intensity * 0.55),
-            is_outdoor: zone.is_outdoor(),
+            fog_color: smooth_fog_col,
+            fog_density: self.cur_fog_density * (1.0 - fb_intensity * 0.55),
+            is_outdoor: self.cur_outdoor_factor >= 0.5,
+            sky_blend: Some(self.cur_outdoor_factor),
             flash_tint: self.screen_flash_tint,
             flash_strength: self.screen_flash_strength,
             time: self.time,
@@ -3209,6 +3267,41 @@ mod dungeon_mechanics_tests {
         st.player.pos = trap.pos;
         st.step_dungeon_traps(0.016, &mut out);
         assert!(st.player.hp < hp_before, "Standing on active floor spikes must deal damage");
+        let _ = std::fs::remove_file(tmp);
+    }
+
+    #[test]
+    fn smooth_zone_atmosphere_transitions_avoid_hard_luminance_snaps() {
+        let tmp = std::env::temp_dir().join("ash_iron_test_atmo.json");
+        let mut st = GameState::new(Some(tmp.clone()), Some(RtMode::Off), None, 80, 24);
+        st.start_new_game();
+        let start_amb = st.cur_ambient;
+        assert!((start_amb - ZoneId::AshenSanctuary.base_ambient()).abs() < 1e-4);
+        assert!(ZoneId::TorchProcessional.is_outdoor());
+        assert!(ZoneId::FrostfangAbyss.is_outdoor());
+        assert!(ZoneId::CinderTrench.is_outdoor());
+        assert!(ZoneId::RustCloister.is_outdoor());
+
+        // Cross into dark roofed WeepingCatacombs without teleporting: 1 frame must NOT snap!
+        st.player.zone = ZoneId::WeepingCatacombs;
+        st.update_smooth_atmosphere(1.0 / 60.0);
+        let one_frame_drop = (start_amb - st.cur_ambient).abs();
+        assert!(
+            one_frame_drop < 0.02,
+            "Single-frame ambient jump must be tiny, got {}",
+            one_frame_drop
+        );
+        assert!(st.cur_outdoor_factor > 0.90 && st.cur_outdoor_factor < 1.0);
+
+        // After ~3 seconds of smooth eye adaptation, atmosphere converges smoothly
+        for _ in 0..180 {
+            st.update_smooth_atmosphere(1.0 / 60.0);
+        }
+        assert!(
+            (st.cur_ambient - ZoneId::WeepingCatacombs.base_ambient()).abs() < 0.01,
+            "Atmosphere must converge smoothly to destination zone"
+        );
+        assert!(st.cur_outdoor_factor < 0.02);
         let _ = std::fs::remove_file(tmp);
     }
 }
