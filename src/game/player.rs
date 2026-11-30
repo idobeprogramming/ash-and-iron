@@ -12,8 +12,8 @@ use crate::game::magic::SpellId;
 use crate::game::save::{BloodstainData, SaveData};
 use crate::game::shields::{CatalystId, HandEquipment, ShieldId, SHIELD_COUNT};
 use crate::game::weapons::{
-    apply_temper, compute_weapon_damage, effective_damage, DamageBreakdown, TemperError,
-    WeaponAnimStyle, WeaponArtKind, WeaponId, WEAPON_COUNT,
+    apply_temper_tiered, compute_weapon_damage_infused, DamageBreakdown, TemperError,
+    WeaponAnimStyle, WeaponArtKind, WeaponId, WeaponInfusion, WEAPON_COUNT,
 };
 use crate::game::world3d::ZoneId;
 use glam::{Mat4, Vec3};
@@ -94,6 +94,9 @@ pub struct Player {
     pub bleed_buildup: f32,
     pub ash: u32,
     pub black_iron_shards: u32,
+    pub large_iron_shards: u32,
+    pub black_iron_chunks: u32,
+    pub pale_ash_slabs: u32,
 
     // Equipment & inventory
     pub primary_weapon: WeaponId,
@@ -102,6 +105,7 @@ pub struct Player {
     pub weapon_transformed: bool,
     pub unlocked_weapons: Vec<WeaponId>,
     pub temper_levels: [u8; WEAPON_COUNT],
+    pub weapon_infusions: [WeaponInfusion; WEAPON_COUNT],
     pub left_hand: HandEquipment,
     pub left_hand_alt: HandEquipment,
     pub active_left_slot: u8,
@@ -203,6 +207,9 @@ impl Player {
             bleed_buildup: 0.0,
             ash: save.ash,
             black_iron_shards: save.black_iron_shards,
+            large_iron_shards: save.large_iron_shards,
+            black_iron_chunks: save.black_iron_chunks,
+            pale_ash_slabs: save.pale_ash_slabs,
             primary_weapon: save.primary_weapon,
             secondary_weapon: if save.secondary_unequipped {
                 None
@@ -217,6 +224,7 @@ impl Player {
             weapon_transformed: false,
             unlocked_weapons: unlocked,
             temper_levels: save.temper_levels,
+            weapon_infusions: save.weapon_infusions,
             left_hand: save.left_hand,
             left_hand_alt: save.left_hand_alt,
             active_left_slot: save.active_left_slot.min(1),
@@ -263,6 +271,9 @@ impl Player {
         save.fp = self.fp.clamp(0.0, self.max_fp);
         save.ash = self.ash;
         save.black_iron_shards = self.black_iron_shards;
+        save.large_iron_shards = self.large_iron_shards;
+        save.black_iron_chunks = self.black_iron_chunks;
+        save.pale_ash_slabs = self.pale_ash_slabs;
         save.primary_weapon = self.primary_weapon;
         save.secondary_weapon = self.secondary_weapon.unwrap_or(self.primary_weapon);
         save.secondary_unequipped = self.secondary_weapon.is_none();
@@ -271,6 +282,7 @@ impl Player {
         save.player_pos = Some(self.pos);
         save.unlocked_weapons = self.unlocked_weapons.clone();
         save.temper_levels = self.temper_levels;
+        save.weapon_infusions = self.weapon_infusions;
         save.left_hand = self.left_hand;
         save.left_hand_alt = self.left_hand_alt;
         save.active_left_slot = self.active_left_slot;
@@ -476,12 +488,40 @@ impl Player {
     }
 
     pub fn temper_weapon(&mut self, id: WeaponId) -> Result<u8, TemperError> {
-        apply_temper(
+        apply_temper_tiered(
             &mut self.temper_levels,
-            id,
+            id.index(),
             &mut self.black_iron_shards,
+            &mut self.large_iron_shards,
+            &mut self.black_iron_chunks,
+            &mut self.pale_ash_slabs,
             &mut self.ash,
         )
+    }
+
+    pub fn temper_shield(&mut self, id: ShieldId) -> Result<u8, TemperError> {
+        apply_temper_tiered(
+            &mut self.shield_temper_levels,
+            id.index(),
+            &mut self.black_iron_shards,
+            &mut self.large_iron_shards,
+            &mut self.black_iron_chunks,
+            &mut self.pale_ash_slabs,
+            &mut self.ash,
+        )
+    }
+
+    pub fn infuse_weapon(&mut self, id: WeaponId, infusion: WeaponInfusion) -> Result<(), &'static str> {
+        const INFUSE_COST: u32 = 250;
+        if self.weapon_infusions[id.index()] == infusion {
+            return Err("Weapon already has this infusion");
+        }
+        if self.ash < INFUSE_COST {
+            return Err("Need 250 Ash to Infuse");
+        }
+        self.ash -= INFUSE_COST;
+        self.weapon_infusions[id.index()] = infusion;
+        Ok(())
     }
 
     pub fn unlock_weapon(&mut self, id: WeaponId) -> bool {
@@ -753,22 +793,28 @@ impl Player {
 
     pub fn active_weapon_damage_breakdown(&self) -> DamageBreakdown {
         let w = self.active_weapon();
-        compute_weapon_damage(
+        compute_weapon_damage_infused(
             w,
             self.temper_levels[w.index()],
+            self.weapon_infusions[w.index()],
             self.str_stat,
             self.dex,
+            self.int,
+            self.fth,
             self.arc,
             self.active_resin.as_ref(),
         )
     }
 
     pub fn weapon_damage(&self, id: WeaponId) -> f32 {
-        effective_damage(
+        compute_weapon_damage_infused(
             id,
             self.temper_levels[id.index()],
+            self.weapon_infusions[id.index()],
             self.str_stat,
             self.dex,
+            self.int,
+            self.fth,
             self.arc,
             if id == self.active_weapon() {
                 self.active_resin.as_ref()
@@ -776,6 +822,7 @@ impl Player {
                 None
             },
         )
+        .total
     }
 
     pub fn swap_weapon_slot(&mut self, target_slot: Option<u8>) {

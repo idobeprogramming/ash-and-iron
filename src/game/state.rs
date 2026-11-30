@@ -755,12 +755,13 @@ impl GameState {
     }
 
     fn handle_tomb_menu_input(&mut self, input: &FrameInput) {
+        const MENU_ROWS: usize = 7;
         if input.nav_up {
-            self.tomb_menu_cursor = (self.tomb_menu_cursor + 3) % 4;
+            self.tomb_menu_cursor = (self.tomb_menu_cursor + MENU_ROWS - 1) % MENU_ROWS;
             self.tomb_sub_cursor = 0;
         }
         if input.nav_down {
-            self.tomb_menu_cursor = (self.tomb_menu_cursor + 1) % 4;
+            self.tomb_menu_cursor = (self.tomb_menu_cursor + 1) % MENU_ROWS;
             self.tomb_sub_cursor = 0;
         }
 
@@ -786,7 +787,7 @@ impl GameState {
                 }
             }
             1 => {
-                // Temper Armament (+0..+5)
+                // Temper Weapon (+0..+10 across 4 material tiers!)
                 let count = self.player.unlocked_weapons.len().max(1);
                 if input.nav_left {
                     self.tomb_sub_cursor = (self.tomb_sub_cursor + count - 1) % count;
@@ -806,10 +807,10 @@ impl GameState {
                         Err(err) => {
                             self.last_interaction_message = match err {
                                 crate::game::weapons::TemperError::MaxLevelReached => {
-                                    "Armament already at maximum +5 temper".to_string()
+                                    "Weapon already at maximum +10 temper".to_string()
                                 }
                                 crate::game::weapons::TemperError::InsufficientShards => {
-                                    "Insufficient Black Iron Shards".to_string()
+                                    "Insufficient smithing materials".to_string()
                                 }
                                 crate::game::weapons::TemperError::InsufficientAsh => {
                                     "Insufficient Ash to Temper".to_string()
@@ -820,6 +821,87 @@ impl GameState {
                 }
             }
             2 => {
+                // Infuse Active Weapon (Standard / Heavy / Keen / Pale / Flame / Blood)
+                let infs = crate::game::weapons::WeaponInfusion::ALL;
+                if input.nav_left {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + infs.len() - 1) % infs.len();
+                }
+                if input.nav_right {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % infs.len();
+                }
+                if input.confirm {
+                    let wid = self.player.active_weapon();
+                    let inf = infs[self.tomb_sub_cursor % infs.len()];
+                    match self.player.infuse_weapon(wid, inf) {
+                        Ok(()) => {
+                            let msg = format!("Infused {} with {}", wid.stats().name, inf.label());
+                            self.last_interaction_message = msg.clone();
+                            self.push_event(msg);
+                            self.auto_save();
+                        }
+                        Err(e) => self.last_interaction_message = e.to_string(),
+                    }
+                }
+            }
+            3 => {
+                // Temper Shield (+0..+10!)
+                let scount = self.player.unlocked_shields.len().max(1);
+                if input.nav_left {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + scount - 1) % scount;
+                }
+                if input.nav_right {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % scount;
+                }
+                if input.confirm && !self.player.unlocked_shields.is_empty() {
+                    let sid = self.player.unlocked_shields[self.tomb_sub_cursor % scount];
+                    match self.player.temper_shield(sid) {
+                        Ok(lvl) => {
+                            let msg = format!("Tempered {} to +{}", sid.stats().name, lvl);
+                            self.last_interaction_message = msg.clone();
+                            self.push_event(msg);
+                            self.auto_save();
+                        }
+                        Err(err) => {
+                            self.last_interaction_message = match err {
+                                crate::game::weapons::TemperError::MaxLevelReached => {
+                                    "Shield already at maximum +10".to_string()
+                                }
+                                crate::game::weapons::TemperError::InsufficientShards => {
+                                    "Insufficient smithing materials".to_string()
+                                }
+                                crate::game::weapons::TemperError::InsufficientAsh => {
+                                    "Insufficient Ash".to_string()
+                                }
+                            };
+                        }
+                    }
+                }
+            }
+            4 => {
+                // Attune Magic Spells up to Mind slot limit
+                let sp_count = self.player.unlocked_spells.len().max(1);
+                if input.nav_left {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + sp_count - 1) % sp_count;
+                }
+                if input.nav_right {
+                    self.tomb_sub_cursor = (self.tomb_sub_cursor + 1) % sp_count;
+                }
+                if input.confirm && !self.player.unlocked_spells.is_empty() {
+                    let sp = self.player.unlocked_spells[self.tomb_sub_cursor % sp_count];
+                    match self.player.toggle_attune_spell(sp) {
+                        Ok(added) => {
+                            self.last_interaction_message = if added {
+                                format!("Attuned {}", sp.stats().name)
+                            } else {
+                                format!("Unattuned {}", sp.stats().name)
+                            };
+                            self.auto_save();
+                        }
+                        Err(e) => self.last_interaction_message = e.to_string(),
+                    }
+                }
+            }
+            5 => {
                 // Tomb Warp across all discovered Iron Spike Tombs
                 let tc = self.world.tombs.len().max(1);
                 if input.nav_left {
@@ -831,7 +913,7 @@ impl GameState {
                     self.try_tomb_warp(self.tomb_sub_cursor % tc);
                 }
             }
-            3 => {
+            6 => {
                 // Emerge from Spike Tomb
                 if input.confirm {
                     self.emerge_from_tomb();

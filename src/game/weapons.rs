@@ -13,7 +13,7 @@ use std::f32::consts::PI;
 
 pub const WEAPON_COUNT: usize = 31;
 pub const BASE_WEAPON_COUNT: usize = 12;
-pub const MAX_TEMPER_LEVEL: u8 = 5;
+pub const MAX_TEMPER_LEVEL: u8 = 10;
 
 const GREATSWORD_ARC_RAD: f32 = 165.0 * PI / 180.0;
 
@@ -103,6 +103,88 @@ impl ScalingGrade {
             ScalingGrade::B => "B",
             ScalingGrade::A => "A",
             ScalingGrade::S => "S",
+        }
+    }
+
+    #[inline]
+    pub const fn boost(self, steps: u8) -> Self {
+        let mut cur = self;
+        let mut rem = steps;
+        while rem > 0 {
+            cur = match cur {
+                ScalingGrade::None => ScalingGrade::D,
+                ScalingGrade::E => ScalingGrade::D,
+                ScalingGrade::D => ScalingGrade::C,
+                ScalingGrade::C => ScalingGrade::B,
+                ScalingGrade::B => ScalingGrade::A,
+                ScalingGrade::A | ScalingGrade::S => ScalingGrade::S,
+            };
+            rem -= 1;
+        }
+        cur
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum WeaponInfusion {
+    #[default]
+    Standard = 0,
+    Heavy = 1,
+    Keen = 2,
+    Pale = 3,
+    Flame = 4,
+    Blood = 5,
+}
+
+impl WeaponInfusion {
+    pub const ALL: [Self; 6] = [
+        Self::Standard,
+        Self::Heavy,
+        Self::Keen,
+        Self::Pale,
+        Self::Flame,
+        Self::Blood,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Standard => "Standard",
+            Self::Heavy => "Heavy (STR)",
+            Self::Keen => "Keen (DEX)",
+            Self::Pale => "Pale (INT/Frost)",
+            Self::Flame => "Flame (FTH/Fire)",
+            Self::Blood => "Blood (LCK/Bleed)",
+        }
+    }
+
+    pub const fn next(self) -> Self {
+        match self {
+            Self::Standard => Self::Heavy,
+            Self::Heavy => Self::Keen,
+            Self::Keen => Self::Pale,
+            Self::Pale => Self::Flame,
+            Self::Flame => Self::Blood,
+            Self::Blood => Self::Standard,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SmithingMaterial {
+    IronShard,
+    LargeIronShard,
+    BlackIronChunk,
+    PaleAshSlab,
+}
+
+impl SmithingMaterial {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::IronShard => "Iron Shards",
+            Self::LargeIronShard => "Large Shards",
+            Self::BlackIronChunk => "Iron Chunks",
+            Self::PaleAshSlab => "Pale Ash Slab",
         }
     }
 }
@@ -2171,7 +2253,7 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
     },
 ];
 
-/// Returns the damage multiplier for temper level `0..=5` (`1.00` to `1.60`).
+/// Returns the damage multiplier for temper level `0..=10` (`1.00` to `2.20`).
 #[inline]
 pub fn temper_damage_multiplier(level: u8) -> f32 {
     1.0 + 0.12 * (level.min(MAX_TEMPER_LEVEL) as f32)
@@ -2181,6 +2263,7 @@ pub fn temper_damage_multiplier(level: u8) -> f32 {
 pub struct TemperCost {
     pub shards: u32,
     pub ash: u32,
+    pub material: SmithingMaterial,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2192,16 +2275,21 @@ pub enum TemperError {
 
 pub const fn temper_cost(current_level: u8) -> Option<TemperCost> {
     match current_level {
-        0 => Some(TemperCost { shards: 1, ash: 100 }),
-        1 => Some(TemperCost { shards: 1, ash: 200 }),
-        2 => Some(TemperCost { shards: 1, ash: 300 }),
-        3 => Some(TemperCost { shards: 1, ash: 400 }),
-        4 => Some(TemperCost { shards: 1, ash: 500 }),
+        0 => Some(TemperCost { shards: 1, ash: 100, material: SmithingMaterial::IronShard }),
+        1 => Some(TemperCost { shards: 1, ash: 200, material: SmithingMaterial::IronShard }),
+        2 => Some(TemperCost { shards: 2, ash: 300, material: SmithingMaterial::IronShard }),
+        3 => Some(TemperCost { shards: 1, ash: 450, material: SmithingMaterial::LargeIronShard }),
+        4 => Some(TemperCost { shards: 2, ash: 650, material: SmithingMaterial::LargeIronShard }),
+        5 => Some(TemperCost { shards: 2, ash: 900, material: SmithingMaterial::LargeIronShard }),
+        6 => Some(TemperCost { shards: 1, ash: 1300, material: SmithingMaterial::BlackIronChunk }),
+        7 => Some(TemperCost { shards: 2, ash: 1800, material: SmithingMaterial::BlackIronChunk }),
+        8 => Some(TemperCost { shards: 3, ash: 2400, material: SmithingMaterial::BlackIronChunk }),
+        9 => Some(TemperCost { shards: 1, ash: 4000, material: SmithingMaterial::PaleAshSlab }),
         _ => None,
     }
 }
 
-/// Attempts to temper `weapon` by +1 level, deducting `shards` and `ash` only on success.
+/// Attempts to temper `weapon` by +1 level using a single shard pool (legacy / unit test helper).
 pub fn apply_temper(
     temper_levels: &mut [u8; WEAPON_COUNT],
     weapon: WeaponId,
@@ -2224,6 +2312,41 @@ pub fn apply_temper(
     *ash -= cost.ash;
     let next_level = current + 1;
     temper_levels[idx] = next_level;
+    Ok(next_level)
+}
+
+/// Full 4-tier `+0..+10` smithing helper for both Weapons and Shields.
+#[allow(clippy::too_many_arguments)]
+pub fn apply_temper_tiered(
+    levels: &mut [u8],
+    idx: usize,
+    iron_shards: &mut u32,
+    large_shards: &mut u32,
+    chunks: &mut u32,
+    slabs: &mut u32,
+    ash: &mut u32,
+) -> Result<u8, TemperError> {
+    let current = *levels.get(idx).unwrap_or(&MAX_TEMPER_LEVEL);
+    let cost = match temper_cost(current) {
+        Some(c) if current < MAX_TEMPER_LEVEL => c,
+        _ => return Err(TemperError::MaxLevelReached),
+    };
+    let mat_pool = match cost.material {
+        SmithingMaterial::IronShard => iron_shards,
+        SmithingMaterial::LargeIronShard => large_shards,
+        SmithingMaterial::BlackIronChunk => chunks,
+        SmithingMaterial::PaleAshSlab => slabs,
+    };
+    if *mat_pool < cost.shards {
+        return Err(TemperError::InsufficientShards);
+    }
+    if *ash < cost.ash {
+        return Err(TemperError::InsufficientAsh);
+    }
+    *mat_pool -= cost.shards;
+    *ash -= cost.ash;
+    let next_level = current + 1;
+    levels[idx] = next_level;
     Ok(next_level)
 }
 
@@ -2257,21 +2380,71 @@ pub fn compute_weapon_damage(
     arc: u32,
     resin: Option<&ResinBuff>,
 ) -> DamageBreakdown {
+    compute_weapon_damage_infused(
+        weapon,
+        temper_level,
+        WeaponInfusion::Standard,
+        str_stat,
+        dex,
+        10,
+        10,
+        arc,
+        resin,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn compute_weapon_damage_infused(
+    weapon: WeaponId,
+    temper_level: u8,
+    infusion: WeaponInfusion,
+    str_stat: u32,
+    dex: u32,
+    int_stat: u32,
+    fth_stat: u32,
+    arc: u32,
+    resin: Option<&ResinBuff>,
+) -> DamageBreakdown {
     let stats = weapon.stats();
-    let tempered_base = stats.base_damage * temper_damage_multiplier(temper_level);
-    let scaling_sum = stats.str_scaling.multiplier() * stat_curve(str_stat)
-        + stats.dex_scaling.multiplier() * stat_curve(dex)
-        + stats.arc_scaling.multiplier() * stat_curve(arc);
+    let base_mult = match infusion {
+        WeaponInfusion::Standard => 1.0,
+        WeaponInfusion::Heavy | WeaponInfusion::Keen => 0.94,
+        WeaponInfusion::Pale | WeaponInfusion::Flame => 0.92,
+        WeaponInfusion::Blood => 0.90,
+    };
+    let tempered_base = stats.base_damage * base_mult * temper_damage_multiplier(temper_level);
+    let (str_g, dex_g, arc_g, int_mult, fth_mult) = match infusion {
+        WeaponInfusion::Standard => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling, 0.0, 0.0),
+        WeaponInfusion::Heavy => (stats.str_scaling.boost(2), ScalingGrade::E, stats.arc_scaling, 0.0, 0.0),
+        WeaponInfusion::Keen => (ScalingGrade::E, stats.dex_scaling.boost(2), stats.arc_scaling, 0.0, 0.0),
+        WeaponInfusion::Pale => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling, 1.25, 0.0),
+        WeaponInfusion::Flame => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling, 0.0, 1.25),
+        WeaponInfusion::Blood => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling.boost(2), 0.0, 0.0),
+    };
+    let scaling_sum = str_g.multiplier() * stat_curve(str_stat)
+        + dex_g.multiplier() * stat_curve(dex)
+        + arc_g.multiplier() * stat_curve(arc)
+        + int_mult * stat_curve(int_stat)
+        + fth_mult * stat_curve(fth_stat);
     let raw = tempered_base * (1.0 + 0.45 * scaling_sum);
 
-    let (mut physical, mut elemental) = if stats.element == ElementKind::Physical {
+    let mut active_element = match infusion {
+        WeaponInfusion::Pale => ElementKind::Frost,
+        WeaponInfusion::Flame => ElementKind::Fire,
+        _ => stats.element,
+    };
+    let (mut physical, mut elemental) = if active_element == ElementKind::Physical {
         (raw, 0.0)
     } else {
-        (raw * 0.65, raw * 0.35)
+        (raw * 0.58, raw * 0.42)
     };
 
-    let mut active_element = stats.element;
-    let mut applied_status = stats.innate_status;
+    let mut applied_status = match infusion {
+        WeaponInfusion::Pale => Some((StatusKind::Frost, 30.0)),
+        WeaponInfusion::Flame => Some((StatusKind::Burn, 32.0)),
+        WeaponInfusion::Blood => Some((StatusKind::Bleed, stats.bleed_buildup + 32.0)),
+        _ => stats.innate_status,
+    };
 
     if let Some(buff) = resin {
         if buff.is_active() {
@@ -2424,9 +2597,9 @@ mod tests {
 
     #[test]
     fn tempering_clamps_bounds_and_handles_errors() {
-        assert!((temper_damage_multiplier(99) - temper_damage_multiplier(5)).abs() < 1e-6);
-        assert_eq!(temper_cost(5), None);
-        assert_eq!(temper_cost(6), None);
+        assert!((temper_damage_multiplier(99) - temper_damage_multiplier(MAX_TEMPER_LEVEL)).abs() < 1e-6);
+        assert_eq!(temper_cost(MAX_TEMPER_LEVEL), None);
+        assert_eq!(temper_cost(MAX_TEMPER_LEVEL + 1), None);
 
         let mut levels = [0u8; WEAPON_COUNT];
         let mut shards = 0u32;
@@ -2450,13 +2623,44 @@ mod tests {
         assert_eq!(ash, 50);
         assert_eq!(levels[WeaponId::ForgottenBlade.index()], 0);
 
-        shards = 50;
-        ash = 5000;
+        // Full +0 -> +10 tiered smithing progression (Iron -> Large -> Chunk -> Pale Ash Slab!)
+        let mut iron = 10u32;
+        let mut large = 10u32;
+        let mut chunks = 10u32;
+        let mut slabs = 2u32;
+        ash = 25_000;
         for expected in 1..=MAX_TEMPER_LEVEL {
-            let res = apply_temper(&mut levels, WeaponId::ForgottenBlade, &mut shards, &mut ash);
+            let res = apply_temper_tiered(
+                &mut levels,
+                WeaponId::ForgottenBlade.index(),
+                &mut iron,
+                &mut large,
+                &mut chunks,
+                &mut slabs,
+                &mut ash,
+            );
             assert_eq!(res, Ok(expected));
         }
         assert_eq!(levels[WeaponId::ForgottenBlade.index()], MAX_TEMPER_LEVEL);
+        assert_eq!(slabs, 1);
+
+        // Infusions meaningfully shift elemental / status / scaling profiles!
+        let heavy = compute_weapon_damage_infused(
+            WeaponId::ForgottenBlade, 5, WeaponInfusion::Heavy, 40, 10, 10, 10, 10, None,
+        );
+        let std_d = compute_weapon_damage_infused(
+            WeaponId::ForgottenBlade, 5, WeaponInfusion::Standard, 40, 10, 10, 10, 10, None,
+        );
+        assert!(heavy.total > std_d.total);
+        let flame = compute_weapon_damage_infused(
+            WeaponId::ForgottenBlade, 5, WeaponInfusion::Flame, 10, 10, 10, 40, 10, None,
+        );
+        assert_eq!(flame.active_element, ElementKind::Fire);
+        assert!(flame.elemental > 20.0);
+        let blood = compute_weapon_damage_infused(
+            WeaponId::ForgottenBlade, 5, WeaponInfusion::Blood, 10, 10, 10, 10, 40, None,
+        );
+        assert_eq!(blood.applied_status.map(|(s, _)| s), Some(StatusKind::Bleed));
 
         let shards_before = shards;
         let ash_before = ash;

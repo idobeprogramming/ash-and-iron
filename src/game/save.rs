@@ -7,7 +7,7 @@ use crate::game::classes::CharacterClass;
 use crate::game::items::ItemBelt;
 use crate::game::magic::SpellId;
 use crate::game::shields::{CatalystId, HandEquipment, ShieldId, SHIELD_COUNT};
-use crate::game::weapons::{WeaponId, MAX_TEMPER_LEVEL, WEAPON_COUNT};
+use crate::game::weapons::{WeaponId, WeaponInfusion, MAX_TEMPER_LEVEL, WEAPON_COUNT};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -119,6 +119,24 @@ fn default_temper_levels() -> [u8; WEAPON_COUNT] {
     [0; WEAPON_COUNT]
 }
 
+fn default_weapon_infusions() -> [WeaponInfusion; WEAPON_COUNT] {
+    [WeaponInfusion::Standard; WEAPON_COUNT]
+}
+
+fn deserialize_infusion_array_compat<'de, D>(
+    deserializer: D,
+) -> Result<[WeaponInfusion; WEAPON_COUNT], D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Vec::<WeaponInfusion>::deserialize(deserializer)?;
+    let mut out = [WeaponInfusion::Standard; WEAPON_COUNT];
+    for (i, inf) in v.into_iter().take(WEAPON_COUNT).enumerate() {
+        out[i] = inf;
+    }
+    Ok(out)
+}
+
 fn default_shield_temper_levels() -> [u8; SHIELD_COUNT] {
     [0; SHIELD_COUNT]
 }
@@ -222,6 +240,12 @@ pub struct SaveData {
     pub max_fp: f32,
     pub ash: u32,
     pub black_iron_shards: u32,
+    #[serde(default)]
+    pub large_iron_shards: u32,
+    #[serde(default)]
+    pub black_iron_chunks: u32,
+    #[serde(default)]
+    pub pale_ash_slabs: u32,
 
     // Equipment & armory
     pub primary_weapon: WeaponId,
@@ -233,6 +257,8 @@ pub struct SaveData {
     pub unlocked_weapons: Vec<WeaponId>,
     #[serde(default = "default_temper_levels", deserialize_with = "deserialize_u8_array_compat")]
     pub temper_levels: [u8; WEAPON_COUNT],
+    #[serde(default = "default_weapon_infusions", deserialize_with = "deserialize_infusion_array_compat")]
+    pub weapon_infusions: [WeaponInfusion; WEAPON_COUNT],
     // Symmetrical Left-Hand equipment (Shield, Weapon, or Catalyst)
     #[serde(default = "default_left_hand")]
     pub left_hand: HandEquipment,
@@ -307,12 +333,16 @@ impl Default for SaveData {
             max_fp: 60.0,
             ash: 0,
             black_iron_shards: 5,
+            large_iron_shards: 0,
+            black_iron_chunks: 0,
+            pale_ash_slabs: 0,
             primary_weapon: WeaponId::ForgottenBlade,
             secondary_weapon: WeaponId::RustedClaymore,
             secondary_unequipped: false,
             active_weapon_slot: 0,
             unlocked_weapons: vec![WeaponId::ForgottenBlade, WeaponId::RustedClaymore],
             temper_levels: [0; WEAPON_COUNT],
+            weapon_infusions: [WeaponInfusion::Standard; WEAPON_COUNT],
             left_hand: default_left_hand(),
             left_hand_alt: default_left_hand_alt(),
             active_left_slot: 0,

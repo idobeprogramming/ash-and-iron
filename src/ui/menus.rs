@@ -262,8 +262,8 @@ fn draw_tomb_ritual_overlay(state: &GameState, term: &mut TerminalBuffer) {
 fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     let w = term.width;
     let h = term.height;
-    let box_w = 78usize.min(w.saturating_sub(2));
-    let box_h = 19usize.min(h.saturating_sub(2));
+    let box_w = 84usize.min(w.saturating_sub(2));
+    let box_h = 23usize.min(h.saturating_sub(2));
     let bx = w.saturating_sub(box_w) / 2;
     let by = h.saturating_sub(box_h) / 2;
 
@@ -293,22 +293,22 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     term.draw_text(bx + 2, by + 2, &sclip, Rgb::GOLD, PANEL_BG, false);
 
     let derived = format!(
-        "HP:{:.0} FP:{:.0} STM:{:.0} LOAD:{:.1}/{:.0} SLOTS:{} DISC:{}",
-        state.player.max_hp,
-        state.player.max_fp,
-        state.player.max_stamina,
-        state.player.current_equip_load(),
-        state.player.max_equip_load(),
+        "MATS: Iron:{} Large:{} Chunk:{} Slab:{} | SLOTS:{}/{} DISC:{}",
+        state.player.black_iron_shards,
+        state.player.large_iron_shards,
+        state.player.black_iron_chunks,
+        state.player.pale_ash_slabs,
+        state.player.attuned_spells.len(),
         crate::game::player::Player::calc_attunement_slots(state.player.mnd),
         state.player.item_discovery()
     );
     let dclip: String = derived.chars().take(box_w.saturating_sub(4)).collect();
     term.draw_text(bx + 2, by + 3, &dclip, Rgb::PALE_FLAME, PANEL_BG, false);
 
-    // Build dynamic option labels with live Souls-like level-up preview
+    // Build dynamic option labels
     let chosen_stat = crate::game::player::Player::STAT_NAMES[state.tomb_sub_cursor % 8];
     let ascend_line = format!(
-        "Ascend             < {} >  ({} Ash) [{}]",
+        "Ascend           < {} > ({} Ash) [{}]",
         chosen_stat,
         state.player.ascend_cost(),
         state.player.ascend_preview(state.tomb_sub_cursor)
@@ -319,19 +319,51 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     let w_lvl = state.player.temper_levels[chosen_w.index()];
     let temper_line = if let Some(cost) = temper_cost(w_lvl) {
         format!(
-            "Temper Armament    < {} +{} > ({} Shards, {} Ash)",
+            "Temper Weapon    < {} +{} > ({} {}, {} Ash)",
             chosen_w.stats().name,
             w_lvl,
             cost.shards,
+            cost.material.label(),
             cost.ash
         )
     } else {
-        format!(
-            "Temper Armament    < {} +{} > (MAX +{})",
-            chosen_w.stats().name,
-            w_lvl,
-            MAX_TEMPER_LEVEL
-        )
+        format!("Temper Weapon    < {} +{} > (MAX +{})", chosen_w.stats().name, w_lvl, MAX_TEMPER_LEVEL)
+    };
+
+    let infs = crate::game::weapons::WeaponInfusion::ALL;
+    let cur_inf = state.player.weapon_infusions[state.player.active_weapon().index()];
+    let pick_inf = infs[state.tomb_sub_cursor % infs.len()];
+    let infuse_line = format!(
+        "Infuse Weapon    < {} > [Now: {}] (250 Ash)",
+        pick_inf.label(),
+        cur_inf.label()
+    );
+
+    let shield_line = if state.player.unlocked_shields.is_empty() {
+        "Temper Shield    (No shields unlocked)".to_string()
+    } else {
+        let sid = state.player.unlocked_shields[state.tomb_sub_cursor % state.player.unlocked_shields.len()];
+        let slvl = state.player.shield_temper_levels[sid.index()];
+        if let Some(cost) = temper_cost(slvl) {
+            format!(
+                "Temper Shield    < {} +{} > ({} {}, {} Ash)",
+                sid.stats().name,
+                slvl,
+                cost.shards,
+                cost.material.label(),
+                cost.ash
+            )
+        } else {
+            format!("Temper Shield    < {} +{} > (MAX)", sid.stats().name, slvl)
+        }
+    };
+
+    let spell_line = if state.player.unlocked_spells.is_empty() {
+        "Attune Spells    (Discover spells in world or from Selen)".to_string()
+    } else {
+        let sp = state.player.unlocked_spells[state.tomb_sub_cursor % state.player.unlocked_spells.len()];
+        let att = if state.player.attuned_spells.contains(&sp) { "ATTUNED" } else { "READY" };
+        format!("Attune Spells    < {} [{}] > ({:.0} FP)", sp.stats().name, att, sp.stats().fp_cost)
     };
 
     let target_tomb = state.tomb_sub_cursor % tomb_count;
@@ -343,15 +375,18 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
         "UNDISCOVERED"
     };
     let warp_line = format!(
-        "Tomb Warp          < {} [{}] >",
+        "Tomb Warp        < {} [{}] >",
         state.world.tombs[target_tomb].name, warp_status
     );
 
     let entries = [
         ascend_line,
         temper_line,
+        infuse_line,
+        shield_line,
+        spell_line,
         warp_line,
-        "Emerge             (Unseal Spike Tomb and return to world)".to_string(),
+        "Emerge           (Unseal Spike Tomb and return to world)".to_string(),
     ];
 
     for (i, line) in entries.iter().enumerate() {
@@ -363,7 +398,11 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
         let prefix = if sel { ">> " } else { "   " };
         let fg = if sel { Rgb::GOLD } else { Rgb::ASH };
         let bg = if sel { SELECT_BG } else { PANEL_BG };
-        term.draw_text(bx + 2, y, &format!("{}{}", prefix, line), fg, bg, sel);
+        let clip: String = format!("{}{}", prefix, line)
+            .chars()
+            .take(box_w.saturating_sub(4))
+            .collect();
+        term.draw_text(bx + 2, y, &clip, fg, bg, sel);
     }
 
     if !state.last_interaction_message.is_empty() {
