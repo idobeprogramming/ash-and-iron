@@ -2362,7 +2362,7 @@ impl GameState {
         }
     }
 
-    /// Triggers & manifests 5 Dark Spirit Invading NPCs out of swirling dark smoke vortexes!
+    /// Triggers & manifests 8 Dark Spirit Invading NPCs out of swirling dark smoke vortexes!
     fn step_invaders(&mut self, dt: f32, out: &mut CombatOutcomes) {
         // 1. Check if any undefeated invader is triggered in the current zone
         if self.pending_invader.is_none() {

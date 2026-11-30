@@ -3917,10 +3917,11 @@ mod tests {
             );
         }
 
-        // 6. All 22 Treasure Chests stand cleanly on walkable floors and never clip inside walls!
+        // 6. All 32 Treasure Chests (including secret illusory-wall vaults!) stand cleanly on walkable floors and never clip inside walls!
+        let broken_walls = [true; DESTROYABLE_WALL_COUNT];
         assert_eq!(world.chests.len(), crate::game::loot::CHEST_COUNT);
         for ch in &world.chests {
-            let g = world.sample_ground_full(ch.pos.x, ch.pos.y, ch.pos.z, &locked, &intact_walls);
+            let g = world.sample_ground_full(ch.pos.x, ch.pos.y, ch.pos.z, &locked, &broken_walls);
             assert!(g.is_some(), "Chest #{} ({}) at {:?} has no walkable floor!", ch.id, ch.name, ch.pos);
             assert!(
                 (g.unwrap().0 - ch.pos.y).abs() <= 0.35,
@@ -3928,13 +3929,30 @@ mod tests {
                 ch.id, ch.name, ch.pos.y, g.unwrap().0
             );
             assert!(
-                !world.point_intersects_solid_wall(ch.pos, 0.45, &locked, &alive_bosses, &intact_walls),
+                !world.point_intersects_solid_wall(ch.pos, 0.45, &locked, &alive_bosses, &broken_walls),
                 "Chest #{} ({}) at {:?} clips inside a solid wall!",
                 ch.id, ch.name, ch.pos
             );
         }
 
-        // 7. All 5 Physical 3D NPCs stand cleanly on walkable ground and never clip inside walls!
+        // 7. All 8 Smoke-Spawning Dark Spirit Invaders stand cleanly on walkable ground and never clip inside walls!
+        assert_eq!(crate::game::enemies::INVADER_TRIGGERS.len(), crate::game::enemies::INVADER_COUNT);
+        for inv in crate::game::enemies::INVADER_TRIGGERS {
+            let g = world.sample_ground_full(inv.spawn_pos.x, inv.spawn_pos.y, inv.spawn_pos.z, &locked, &intact_walls);
+            assert!(g.is_some(), "Invader #{} ({}) at {:?} has no walkable floor!", inv.index, inv.name, inv.spawn_pos);
+            assert!(
+                (g.unwrap().0 - inv.spawn_pos.y).abs() <= 0.35,
+                "Invader #{} ({}) Y mismatch: inv={} floor={}",
+                inv.index, inv.name, inv.spawn_pos.y, g.unwrap().0
+            );
+            assert!(
+                !world.point_intersects_solid_wall(inv.spawn_pos, 0.45, &locked, &alive_bosses, &intact_walls),
+                "Invader #{} ({}) at {:?} clips inside a solid wall!",
+                inv.index, inv.name, inv.spawn_pos
+            );
+        }
+
+        // 8. All 5 Physical 3D NPCs stand cleanly on walkable ground and never clip inside walls!
         assert_eq!(world.npcs.len(), crate::game::npcs::NPC_COUNT);
         for npc in &world.npcs {
             let g = world.sample_ground_full(npc.pos.x, npc.pos.y, npc.pos.z, &locked, &intact_walls);

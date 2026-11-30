@@ -1,4 +1,4 @@
-//! 22 Physical 3D Treasure Chests across all 19 open-world zones and
+//! 32 Physical 3D Treasure Chests across all 19 open-world zones and
 //! rarity-tiered Enemy Loot Drop tables (`Common / Uncommon / Rare / Ultra-Rare`)
 //! scaled by the player's Luck (`LCK`) Item Discovery rating.
 
@@ -12,7 +12,7 @@ use crate::game::weapons::{SmithingMaterial, WeaponId};
 use crate::game::world3d::ZoneId;
 use glam::Vec3;
 
-pub const CHEST_COUNT: usize = 22;
+pub const CHEST_COUNT: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LootRarity {
@@ -340,6 +340,116 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Cape(CapeId::OblivionVoid),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1)),
         },
+        // 22: Pantheon East Trial Gauntlet Hall (past the 3 early explorer traps!)
+        WorldChest {
+            id: 22,
+            zone: ZoneId::AshenSanctuary,
+            pos: Vec3::new(38.0, 28.0, -34.2),
+            yaw: 0.0,
+            name: "Trial Gauntlet Reliquary",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Shield(ShieldId::AshwoodRoundShield),
+            bonus_reward: Some(LootReward::AshBundle(600)),
+        },
+        // 23: Frostpeak West High Watchtower Peak
+        WorldChest {
+            id: 23,
+            zone: ZoneId::FrostpeakOverlook,
+            pos: Vec3::new(-74.0, 34.0, 114.0),
+            yaw: 1.57,
+            name: "Watchtower Lookout Coffer",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Catalyst(CatalystId::EmberAshTalisman),
+            bonus_reward: Some(LootReward::Spell(SpellId::SacredHeal)),
+        },
+        // 24: Windswept Graveyard Hidden Crypt Cellar
+        WorldChest {
+            id: 24,
+            zone: ZoneId::WindsweptGraveyard,
+            pos: Vec3::new(-45.5, 6.0, 131.8),
+            yaw: 0.0,
+            name: "Cellar Ossuary Coffer",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Spell(SpellId::FlameCombustion),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 4)),
+        },
+        // 25: Sunken Basin West Bell-Tower Island Summit
+        WorldChest {
+            id: 25,
+            zone: ZoneId::SunkenBasin,
+            pos: Vec3::new(-197.5, 8.0, 196.0),
+            yaw: 1.57,
+            name: "Bell-Tower Sovereign Chest",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Spell(SpellId::IronFleshVow),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3)),
+        },
+        // 26: Weeping Catacombs Secret Deep Ossuary Reliquary (behind Illusory Wall #6!)
+        WorldChest {
+            id: 26,
+            zone: ZoneId::WeepingCatacombs,
+            pos: Vec3::new(160.0, -4.0, 259.0),
+            yaw: -1.57,
+            name: "Sealed Ossuary Reliquary",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Weapon(WeaponId::ObsidianKris),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3)),
+        },
+        // 27: Blighted Hollow Secret Toxic Alchemist Vault (behind Illusory Wall #7!)
+        WorldChest {
+            id: 27,
+            zone: ZoneId::BlightedHollow,
+            pos: Vec3::new(67.0, -2.0, 321.0),
+            yaw: 3.14,
+            name: "Venom Alchemist Vault",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Weapon(WeaponId::PaleAbyssalLash),
+            bonus_reward: Some(LootReward::Item(ItemId::BloodResin, 3)),
+        },
+        // 28: Rust Cloister Upper East Belfry Catwalk
+        WorldChest {
+            id: 28,
+            zone: ZoneId::RustCloister,
+            pos: Vec3::new(-48.0, 18.0, 282.5),
+            yaw: -2.4,
+            name: "Belfry Armory Strongbox",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3),
+            bonus_reward: Some(LootReward::AshBundle(2500)),
+        },
+        // 29: Drowned Archive Secret Forbidden Grimoire Vault (behind Illusory Wall #8!)
+        WorldChest {
+            id: 29,
+            zone: ZoneId::SunkenVaults,
+            pos: Vec3::new(226.0, 2.0, 187.0),
+            yaw: -1.57,
+            name: "Forbidden Grimoire Vault",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Spell(SpellId::HomingCrystalOrbs),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3)),
+        },
+        // 30: Ashcrown Volcano Citadel Secret Forgemaster Vault (behind Illusory Wall #9!)
+        WorldChest {
+            id: 30,
+            zone: ZoneId::CalderaCastle,
+            pos: Vec3::new(-56.0, 0.0, -25.0),
+            yaw: -1.57,
+            name: "Forgemaster's Caldera Vault",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Spell(SpellId::ChaosLavaSurge),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1)),
+        },
+        // 31: Abyssal Gaol Upper Warden's Catwalk overlooking Executioner's Deep Pit
+        WorldChest {
+            id: 31,
+            zone: ZoneId::AbyssalGaol,
+            pos: Vec3::new(-206.0, 4.0, 244.0),
+            yaw: -1.57,
+            name: "Executioner's Warden Chest",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1),
+            bonus_reward: Some(LootReward::AshBundle(8000)),
+        },
     ]
 }
 
@@ -452,7 +562,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_22_chests_are_valid_ascii_and_cover_legendary_capes() {
+    fn all_32_chests_are_valid_ascii_and_cover_legendary_capes() {
         let chests = build_world_chests();
         assert_eq!(chests.len(), CHEST_COUNT);
         let mut capes = Vec::new();
