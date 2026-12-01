@@ -1,7 +1,7 @@
 use crate::engine::renderer3d::{Triangle3D, MAT_FOG_GATE, MAT_WATER, MAT_WEAPON_TRAIL};
 use crate::engine::terminal::Rgb;
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec3, Vec3A};
 use serde::{Deserialize, Serialize};
 
 const T_MIN: f32 = 1e-4;
@@ -160,10 +160,7 @@ pub struct RtScene {
     dyn_nodes: Vec<BvhNode>,
     dyn_tris: Vec<RtTri>,
     dyn_ordered: Vec<RtTri>,
-    dyn_centroids: Vec<Vec3>,
-    dyn_mins: Vec<Vec3>,
-    dyn_maxs: Vec<Vec3>,
-    dyn_indices: Vec<u32>,
+    dyn_prims: Vec<DynPrim>,
 }
 
 impl RtScene {
@@ -217,10 +214,7 @@ impl RtScene {
             dyn_nodes: Vec::with_capacity(512),
             dyn_tris: Vec::with_capacity(512),
             dyn_ordered: Vec::with_capacity(512),
-            dyn_centroids: Vec::with_capacity(512),
-            dyn_mins: Vec::with_capacity(512),
-            dyn_maxs: Vec::with_capacity(512),
-            dyn_indices: Vec::with_capacity(512),
+            dyn_prims: Vec::with_capacity(512),
         }
     }
 
@@ -274,42 +268,37 @@ impl RtScene {
             return;
         }
 
-        self.dyn_centroids.clear();
-        self.dyn_mins.clear();
-        self.dyn_maxs.clear();
-        self.dyn_indices.clear();
+        self.dyn_prims.clear();
         self.dyn_ordered.clear();
-
         let n = self.dyn_tris.len();
-        self.dyn_centroids.reserve(n);
-        self.dyn_mins.reserve(n);
-        self.dyn_maxs.reserve(n);
-        self.dyn_indices.reserve(n);
+        self.dyn_prims.reserve(n);
         self.dyn_ordered.reserve(n);
 
+        let mut bounds = DynBounds::empty();
+        let mut cent2 = DynBounds::empty();
         for (i, tri) in self.dyn_tris.iter().enumerate() {
-            let v0 = tri.v0;
-            let v1 = tri.v0 + tri.e1;
-            let v2 = tri.v0 + tri.e2;
-            let bmin = v0.min(v1).min(v2);
-            let bmax = v0.max(v1).max(v2);
-            self.dyn_centroids.push((v0 + v1 + v2) * (1.0 / 3.0));
-            self.dyn_mins.push(bmin);
-            self.dyn_maxs.push(bmax);
-            self.dyn_indices.push(i as u32);
+            let v0 = Vec3A::from(tri.v0);
+            let v1 = v0 + Vec3A::from(tri.e1);
+            let v2 = v0 + Vec3A::from(tri.e2);
+            let min = v0.min(v1).min(v2);
+            let max = v0.max(v1).max(v2);
+            bounds.grow(min, max);
+            cent2.grow_point(min + max);
+            self.dyn_prims.push(DynPrim {
+                min,
+                max,
+                idx: i as u32,
+            });
         }
 
         self.dyn_nodes.push(BvhNode::default());
         build_dynamic_midpoint(
             0,
-            0,
-            n,
+            &mut self.dyn_prims,
+            bounds,
+            cent2,
             0,
             &self.dyn_tris,
-            &self.dyn_centroids,
-            &self.dyn_mins,
-            &self.dyn_maxs,
-            &mut self.dyn_indices,
             &mut self.dyn_nodes,
             &mut self.dyn_ordered,
         );
@@ -708,44 +697,75 @@ fn build_static_sah(
     );
 }
 
+/// Per-triangle build record for the per-frame dynamic BVH: SIMD-friendly bounds plus the
+/// index of the source triangle. Primitives are partitioned in place (no index indirection).
+#[derive(Clone, Copy)]
+struct DynPrim {
+    min: Vec3A,
+    max: Vec3A,
+    idx: u32,
+}
+
+#[derive(Clone, Copy)]
+struct DynBounds {
+    min: Vec3A,
+    max: Vec3A,
+}
+
+impl DynBounds {
+    #[inline]
+    fn empty() -> Self {
+        Self {
+            min: Vec3A::splat(f32::INFINITY),
+            max: Vec3A::splat(f32::NEG_INFINITY),
+        }
+    }
+
+    #[inline]
+    fn grow(&mut self, min: Vec3A, max: Vec3A) {
+        self.min = self.min.min(min);
+        self.max = self.max.max(max);
+    }
+
+    #[inline]
+    fn grow_point(&mut self, p: Vec3A) {
+        self.min = self.min.min(p);
+        self.max = self.max.max(p);
+    }
+}
+
+/// Spatial-midpoint BVH build for the per-frame dynamic geometry (enemies, player, FX).
+///
+/// One pass per level: the partition that splits a node also accumulates both children's
+/// node bounds and (doubled) centroid bounds, so children never re-scan their primitives.
+/// `cent2` holds bounds of `min + max` (= 2 x AABB centroid) to skip a multiply per prim.
 #[allow(clippy::too_many_arguments)]
 fn build_dynamic_midpoint(
     node_idx: usize,
-    start: usize,
-    end: usize,
+    prims: &mut [DynPrim],
+    bounds: DynBounds,
+    cent2: DynBounds,
     depth: usize,
     raw_tris: &[RtTri],
-    centroids: &[Vec3],
-    mins: &[Vec3],
-    maxs: &[Vec3],
-    indices: &mut [u32],
     nodes: &mut Vec<BvhNode>,
     ordered: &mut Vec<RtTri>,
 ) {
-    let mut node_bounds = Aabb::empty();
-    let mut cent_bounds = Aabb::empty();
-    for &idx in &indices[start..end] {
-        let i = idx as usize;
-        node_bounds.grow_aabb(mins[i], maxs[i]);
-        cent_bounds.grow_point(centroids[i]);
-    }
-
-    let count = end - start;
+    let count = prims.len();
     if count <= 4 || depth >= MAX_BVH_DEPTH {
         let first = ordered.len() as u32;
-        for &idx in &indices[start..end] {
-            ordered.push(raw_tris[idx as usize]);
+        for p in prims.iter() {
+            ordered.push(raw_tris[p.idx as usize]);
         }
         nodes[node_idx] = BvhNode {
-            aabb_min: node_bounds.min.into(),
+            aabb_min: bounds.min.to_array(),
             left_or_first: first,
-            aabb_max: node_bounds.max.into(),
+            aabb_max: bounds.max.to_array(),
             count: count as u32,
         };
         return;
     }
 
-    let extent = cent_bounds.max - cent_bounds.min;
+    let extent = cent2.max - cent2.min;
     let axis = if extent.x >= extent.y && extent.x >= extent.z {
         0
     } else if extent.y >= extent.z {
@@ -754,57 +774,59 @@ fn build_dynamic_midpoint(
         2
     };
 
-    let mid = if extent[axis] > 1e-6 {
-        let split_val = 0.5 * (cent_bounds.min[axis] + cent_bounds.max[axis]);
-        let p = partition_indices(&mut indices[start..end], |idx| {
-            centroids[idx as usize][axis] < split_val
-        });
-        if p > 0 && p < count {
-            start + p
-        } else {
-            start + count / 2
+    let mut lb = DynBounds::empty();
+    let mut lc = DynBounds::empty();
+    let mut rb = DynBounds::empty();
+    let mut rc = DynBounds::empty();
+    let mut mid = 0usize;
+    if extent[axis] > 2e-6 {
+        let split = 0.5 * (cent2.min[axis] + cent2.max[axis]);
+        let mut j = count;
+        while mid < j {
+            let p = prims[mid];
+            let c = p.min + p.max;
+            if c[axis] < split {
+                lb.grow(p.min, p.max);
+                lc.grow_point(c);
+                mid += 1;
+            } else {
+                rb.grow(p.min, p.max);
+                rc.grow_point(c);
+                j -= 1;
+                prims.swap(mid, j);
+            }
         }
-    } else {
-        start + count / 2
-    };
+    }
+    if mid == 0 || mid == count {
+        // Degenerate (all centroids coincide on the axis): split the range in half.
+        mid = count / 2;
+        lb = DynBounds::empty();
+        lc = DynBounds::empty();
+        rb = DynBounds::empty();
+        rc = DynBounds::empty();
+        for p in &prims[..mid] {
+            lb.grow(p.min, p.max);
+            lc.grow_point(p.min + p.max);
+        }
+        for p in &prims[mid..] {
+            rb.grow(p.min, p.max);
+            rc.grow_point(p.min + p.max);
+        }
+    }
 
     let left_child = nodes.len();
     nodes.push(BvhNode::default());
     nodes.push(BvhNode::default());
-
     nodes[node_idx] = BvhNode {
-        aabb_min: node_bounds.min.into(),
+        aabb_min: bounds.min.to_array(),
         left_or_first: left_child as u32,
-        aabb_max: node_bounds.max.into(),
+        aabb_max: bounds.max.to_array(),
         count: 0,
     };
 
-    build_dynamic_midpoint(
-        left_child,
-        start,
-        mid,
-        depth + 1,
-        raw_tris,
-        centroids,
-        mins,
-        maxs,
-        indices,
-        nodes,
-        ordered,
-    );
-    build_dynamic_midpoint(
-        left_child + 1,
-        mid,
-        end,
-        depth + 1,
-        raw_tris,
-        centroids,
-        mins,
-        maxs,
-        indices,
-        nodes,
-        ordered,
-    );
+    let (left, right) = prims.split_at_mut(mid);
+    build_dynamic_midpoint(left_child, left, lb, lc, depth + 1, raw_tris, nodes, ordered);
+    build_dynamic_midpoint(left_child + 1, right, rb, rc, depth + 1, raw_tris, nodes, ordered);
 }
 
 #[inline]

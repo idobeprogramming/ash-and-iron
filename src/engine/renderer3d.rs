@@ -493,6 +493,38 @@ impl Renderer3D {
         true
     }
 
+    /// Strict view-frustum test (near/far + the 4 side planes) for a bounding sphere.
+    /// Unlike [`Self::is_sphere_visible`] (a forward half-space check), this rejects
+    /// everything left/right/above/below the screen. Pass a padded radius when the object
+    /// can still matter off-screen (shadows, reflections).
+    pub fn is_sphere_in_frustum(&self, center: Vec3, radius: f32) -> bool {
+        if self.scale_x <= 0.0 || self.scale_y <= 0.0 {
+            return true;
+        }
+        let v = self.view.transform_point3(center);
+        let depth = -v.z;
+        if depth < -radius || depth > FAR_Z + radius {
+            return false;
+        }
+        let tx = self.half_w / self.scale_x;
+        let ty = self.half_h / self.scale_y;
+        if v.x.abs() - depth * tx > radius * (1.0 + tx * tx).sqrt() {
+            return false;
+        }
+        if v.y.abs() - depth * ty > radius * (1.0 + ty * ty).sqrt() {
+            return false;
+        }
+        true
+    }
+
+    /// Approximate on-screen radius, in character rows, of a sphere at `center`.
+    /// Used for distance LOD: anything well under one cell is invisible to a 1-ray-per-cell
+    /// tracer anyway (it only flickers in and out between frames).
+    pub fn projected_radius_rows(&self, center: Vec3, radius: f32) -> f32 {
+        let depth = (center - self.cam_pos).dot(self.cam_forward).max(NEAR_Z);
+        radius * self.scale_y / depth
+    }
+
     /// Projects a 3D world point onto screen coordinates `(x, y, depth)` if in front of the camera.
     pub fn project_world_point(&self, world: Vec3) -> Option<(usize, usize, f32)> {
         let v = self.view.transform_point3(world);

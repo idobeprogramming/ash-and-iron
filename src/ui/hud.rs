@@ -143,13 +143,16 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
         CameraMode::ThirdPerson => "3P",
         CameraMode::FirstPerson => "1P",
     };
+    // Flag debug builds: they run the CPU scene prep without full optimizations.
+    let build_tag = if cfg!(debug_assertions) { " | DEBUG" } else { "" };
     let perf = format!(
-        "FPS: {:>5.1} ({:.1}ms) | RT: {}/{} | {}",
+        "FPS: {:>5.1} ({:.1}ms) | RT: {}/{} | {}{}",
         state.fps_smoothed,
         state.frame_ms_smoothed,
         rt_mode_label(state.rt_config.mode),
         rt_quality_label(state.rt_config.quality),
-        cam_lbl
+        cam_lbl,
+        build_tag
     );
     let px = w.saturating_sub(perf.len() + 1);
     term.draw_text(px, 0, &perf, Rgb::PALE_FLAME, HUD_BG, true);

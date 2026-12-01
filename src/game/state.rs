@@ -108,6 +108,15 @@ pub struct PendingInvader {
     pub zone: ZoneId,
 }
 
+/// Bounding radius used to cull enemy meshes (covers big weapons and wide stances).
+const ENEMY_CULL_RADIUS: f32 = 3.2;
+/// Extra frustum padding so dynamic meshes just off-screen still cast shadows into view.
+const ENEMY_SHADOW_PAD: f32 = 4.0;
+/// Enemies whose projected body radius is below this many character rows are not meshed.
+const ENEMY_LOD_MIN_ROWS: f32 = 0.3;
+/// Optical depth (density x distance) past which distance fog hides a body: ln(1/0.08) = 92% fog.
+const ENEMY_FOG_CULL_OPTICAL_DEPTH: f32 = 2.53;
+
 pub struct GameState {
     pub app_state: AppState,
     pub save_path: PathBuf,
@@ -3113,11 +3122,27 @@ impl GameState {
         }
 
         // 4. Alive enemies & 3 Bosses
+        // Culling matters a lot here: the open world keeps every zone's enemies alive, and each
+        // animated mesh (~180 tris) is rebuilt and re-inserted into the dynamic BVH every frame.
+        //  - strict frustum test (padded so off-screen bodies still cast shadows into view);
+        //  - size LOD: a body smaller than ~0.6 of a character row can't be resolved by a
+        //    1-ray-per-cell tracer, it would only flicker. Scales with the resolution preset;
+        //  - fog: past ~92% distance fog the body is invisible (matters in dense dungeons).
+        let fog_den = (self.cur_fog_density * (1.0 - self.last_flash_intensity * 0.55)).max(1e-4);
+        let fog_cull_dist = ENEMY_FOG_CULL_OPTICAL_DEPTH / fog_den;
         for e in &self.enemies {
             if !e.alive {
                 continue;
             }
-            if !self.renderer.is_sphere_visible(e.pos + Vec3::Y, 3.2) {
+            let center = e.pos + Vec3::Y;
+            if !self.renderer.is_sphere_in_frustum(center, ENEMY_CULL_RADIUS + ENEMY_SHADOW_PAD) {
+                continue;
+            }
+            let body_r = if e.archetype.boss_mesh_kind().is_some() { 3.0 } else { 1.1 };
+            if self.renderer.projected_radius_rows(center, body_r) < ENEMY_LOD_MIN_ROWS {
+                continue;
+            }
+            if (center - self.camera.pos).length() - body_r > fog_cull_dist {
                 continue;
             }
             // Shadow Stalker is concealed in pitch darkness unless illuminated
@@ -3167,7 +3192,7 @@ impl GameState {
 
         // 4b. In-flight projectiles & spells: real 3D meshes + glowing motion ribbons
         for p in &self.projectiles {
-            if !self.renderer.is_sphere_visible(p.pos, 2.0) {
+            if !self.renderer.is_sphere_in_frustum(p.pos, 2.0 + ENEMY_SHADOW_PAD) {
                 continue;
             }
             let tris = projectile_fx::build_projectile_mesh(p, self.time);
@@ -3188,7 +3213,7 @@ impl GameState {
 
         // 5. Bloodstain 3D crimson beacon
         if let Some(bs) = self.player.bloodstain {
-            if self.renderer.is_sphere_visible(bs.pos + Vec3::Y, 1.5) {
+            if self.renderer.is_sphere_in_frustum(bs.pos + Vec3::Y, 1.5) {
                 let mut marker = build_wall_block(0.28, 1.15, 0.28, Rgb::BLOOD, MAT_EMISSIVE);
                 for t in &mut marker {
                     t.emissive = 1.25;
@@ -3205,7 +3230,7 @@ impl GameState {
 
         // 5b. Dynamic glowing rarity-tiered Enemy Loot Drop Orbs
         for (di, drop) in self.world_drops.iter().enumerate() {
-            if self.renderer.is_sphere_visible(drop.pos + Vec3::Y * 0.5, 1.2) {
+            if self.renderer.is_sphere_in_frustum(drop.pos + Vec3::Y * 0.5, 1.2 + ENEMY_SHADOW_PAD) {
                 let orb = build_loot_drop_orb(drop.rarity.orb_color(), self.time * 3.4 + di as f32);
                 let mat = Mat4::from_translation(drop.pos + Vec3::new(0.0, 0.55, 0.0));
                 if submit_cpu_raster {
