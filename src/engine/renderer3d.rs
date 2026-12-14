@@ -1,5 +1,5 @@
 use crate::engine::particles3d::ParticleSystem3D;
-use crate::engine::raytracer::{RtConfig, RtMode, RtQuality, RtScene, RtStats};
+use crate::engine::raytracer::{AsciiStyle, RtConfig, RtMode, RtQuality, RtScene, RtStats};
 use crate::engine::terminal::{Cell, Rgb, TerminalBuffer};
 use glam::{Mat3, Mat4, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -22,6 +22,20 @@ pub const MAT_WATER: u8 = 10;
 pub const MAT_SNOW: u8 = 11;
 pub const MAT_POLISHED_METAL: u8 = 12;
 pub const MAT_VOID: u8 = 13;
+pub const MAT_WOOD: u8 = 14;
+pub const MAT_FOLIAGE: u8 = 15;
+pub const MAT_GRASS: u8 = 16;
+pub const MAT_LAVA: u8 = 17;
+pub const MAT_GLASS: u8 = 18;
+pub const MAT_CLOTH: u8 = 19;
+pub const MAT_DIRT_PATH: u8 = 20;
+pub const MAT_CRACKED_STONE: u8 = 21;
+pub const MAT_MOSSY_STONE: u8 = 22;
+pub const MAT_CARVED_MARBLE: u8 = 23;
+pub const MAT_VOLCANIC_BASALT: u8 = 24;
+pub const MAT_RUSTED_IRON: u8 = 25;
+pub const MAT_SCORCHED_STONE: u8 = 26;
+pub const MAT_COBBLE_ROAD: u8 = 27;
 
 pub const MAX_WATER_RIPPLES: usize = 16;
 
@@ -90,8 +104,349 @@ pub fn eval_water_wave(
     (if nrm.length_squared() > 0.5 { nrm } else { Vec3::Y }, crest.clamp(0.0, 1.5))
 }
 
-/// Pure ASCII luminance ramp from deep shadow to blinding light.
+/// Pure ASCII luminance ramp from deep shadow to blinding light (Style 0: Classic Detailed).
 const ASCII_RAMP: &[u8] = b" .'`^\",:;Il!i~+_-?][}{1)(|/tfjrxnuvczXYUJCLQ0OZmwqpdbkhao*#MW&8%B@$";
+/// Style 1: Ink Crosshatch / Dark Fantasy Woodcut (14 steps).
+const INK_RAMP: &[u8] = b" .,:;-=+*x#%@#";
+/// Style 2: Chunky Retro / Bayer-Dithered Geometric Density (10 steps).
+const RETRO_RAMP: &[u8] = b" .:-=+*#%@";
+/// Style 3: Phosphor Noir CRT Terminal (12 steps).
+const NOIR_RAMP: &[u8] = b" .,:;+=xX$&@";
+/// Style 4: Matrix Green Code Terminal (12 steps).
+const MATRIX_RAMP: &[u8] = b" .,:;01|+*%@";
+
+const CPU_BAYER4: [f32; 16] = [
+    0.0, 8.0, 2.0, 10.0,
+    12.0, 4.0, 14.0, 6.0,
+    3.0, 11.0, 1.0, 9.0,
+    15.0, 7.0, 13.0, 5.0,
+];
+
+/// Applies the chosen `AsciiStyle` color grading, glyph ramp, background fill, and bolding
+/// consistently across CPU raster and CPU ray-traced paths (matching `RT_COMPUTE_WGSL`).
+#[inline]
+#[allow(clippy::too_many_arguments)]
+fn apply_ascii_style_cell(
+    style: AsciiStyle,
+    x: usize,
+    y: usize,
+    mut r: f32,
+    mut g: f32,
+    mut b: f32,
+    mat: u8,
+    emissive: f32,
+    water_crest: f32,
+    wp: Vec3,
+    edge_char: Option<char>,
+    env: &RenderEnv,
+) -> Cell {
+    let raw_lum0 = ((0.299 * r + 0.587 * g + 0.114 * b) / 255.0).clamp(0.0, 1.0);
+    let bayer = CPU_BAYER4[(y & 3) * 4 + (x & 3)] / 16.0 - 0.5;
+    match style {
+        AsciiStyle::Classic => {}
+        AsciiStyle::InkCrosshatch => {
+            let lum0 = raw_lum0 * 255.0;
+            let dr = r + (lum0 * 1.04 - r) * 0.38;
+            let dg = g + (lum0 * 0.99 - g) * 0.38;
+            let db = b + (lum0 * 0.92 - b) * 0.38;
+            r = ((dr - 18.0) * 1.24).clamp(0.0, 255.0);
+            g = ((dg - 18.0) * 1.24).clamp(0.0, 255.0);
+            b = ((db - 18.0) * 1.24).clamp(0.0, 255.0);
+        }
+        AsciiStyle::ChunkyRetro => {
+            let lum0 = raw_lum0 * 255.0;
+            r = ((lum0 + (r - lum0) * 1.28) * 1.08).clamp(0.0, 255.0);
+            g = ((lum0 + (g - lum0) * 1.28) * 1.08).clamp(0.0, 255.0);
+            b = ((lum0 + (b - lum0) * 1.28) * 1.08).clamp(0.0, 255.0);
+        }
+        AsciiStyle::PhosphorNoir => {
+            let boosted = raw_lum0.powf(0.85) * 255.0;
+            let mut pr = boosted * 1.06;
+            let mut pg = boosted * 0.72;
+            let mut pb = boosted * 0.24;
+            let warmth = (r - b) / 255.0;
+            let coolness = (b - r) / 255.0;
+            if emissive > 0.35 && warmth > 0.22 {
+                pr += (255.0 - pr) * 0.72;
+                pg += (95.0 - pg) * 0.72;
+                pb += (32.0 - pb) * 0.72;
+            } else if (emissive > 0.35 || mat == MAT_ICE) && coolness > 0.18 {
+                pr += (110.0 - pr) * 0.65;
+                pg += (235.0 - pg) * 0.65;
+                pb += (255.0 - pb) * 0.65;
+            }
+            let scan = if (y & 1) == 1 { 0.84 } else { 1.0 };
+            r = (pr * scan).clamp(0.0, 255.0);
+            g = (pg * scan).clamp(0.0, 255.0);
+            b = (pb * scan).clamp(0.0, 255.0);
+        }
+        AsciiStyle::MatrixGreen => {
+            let boosted = raw_lum0.powf(0.80) * 255.0;
+            let shimmer = 0.88 + 0.12 * (x as f32 * 0.7 + y as f32 * 0.25 + env.time * 4.0).sin();
+            let scan = if (y & 1) == 1 { 0.85 } else { 1.0 };
+            let mut mr = boosted * 0.18 * shimmer * scan;
+            let mut mg = boosted * 1.08 * shimmer * scan;
+            let mut mb = boosted * 0.32 * shimmer * scan;
+            if emissive > 0.55 {
+                mr += (215.0 - mr) * 0.55;
+                mg += (255.0 - mg) * 0.55;
+                mb += (225.0 - mb) * 0.55;
+            }
+            r = mr.clamp(0.0, 255.0);
+            g = mg.clamp(0.0, 255.0);
+            b = mb.clamp(0.0, 255.0);
+        }
+        AsciiStyle::ParchmentScroll => {
+            let inv = 1.0 - raw_lum0.powf(0.88);
+            let warmth = (r - b) / 255.0;
+            if emissive > 0.30 && warmth > 0.20 {
+                r = 188.0; g = 38.0; b = 24.0;
+            } else if emissive > 0.30 {
+                r = 165.0; g = 122.0; b = 22.0;
+            } else {
+                r = (46.0 + (1.0 - inv) * 72.0).clamp(0.0, 255.0);
+                g = (32.0 + (1.0 - inv) * 58.0).clamp(0.0, 255.0);
+                b = (20.0 + (1.0 - inv) * 42.0).clamp(0.0, 255.0);
+            }
+        }
+        AsciiStyle::BloodMoon => {
+            let c_lum = ((raw_lum0 - 0.08) * 1.32).clamp(0.0, 1.0) * 255.0;
+            let redness = (r - g.max(b)) / 255.0;
+            let mut gr = c_lum * 0.96;
+            let mut gg = c_lum * 0.92;
+            let mut gb = c_lum * 0.98;
+            if emissive > 0.28 || redness > 0.16 {
+                gr += (245.0 - gr) * 0.82;
+                gg += (24.0 - gg) * 0.82;
+                gb += (36.0 - gb) * 0.82;
+            }
+            r = gr.clamp(0.0, 255.0);
+            g = gg.clamp(0.0, 255.0);
+            b = gb.clamp(0.0, 255.0);
+        }
+        AsciiStyle::BlueprintDraft => {
+            let bp = raw_lum0.powf(0.78);
+            if edge_char.is_some() {
+                r = 245.0; g = 252.0; b = 255.0;
+            } else {
+                r = (38.0 + (225.0 - 38.0) * bp).clamp(0.0, 255.0);
+                g = (108.0 + (246.0 - 108.0) * bp).clamp(0.0, 255.0);
+                b = (195.0 + (255.0 - 195.0) * bp).clamp(0.0, 255.0);
+            }
+        }
+        AsciiStyle::ThermalVision => {
+            let heat = (raw_lum0 * 0.82 + emissive * 0.55 + if mat == MAT_FLESH { 0.25 } else { 0.0 }).clamp(0.0, 1.0);
+            let (tr, tg, tb) = if heat < 0.25 {
+                let t = heat * 4.0;
+                (14.0 + 18.0 * t, 8.0 + 44.0 * t, 58.0 + 137.0 * t)
+            } else if heat < 0.55 {
+                let t = (heat - 0.25) / 0.30;
+                (32.0 + 183.0 * t, 52.0 - 20.0 * t, 195.0 - 40.0 * t)
+            } else if heat < 0.82 {
+                let t = (heat - 0.55) / 0.27;
+                (215.0 + 40.0 * t, 32.0 + 113.0 * t, 155.0 - 137.0 * t)
+            } else {
+                let t = (heat - 0.82) / 0.18;
+                (255.0, 145.0 + 107.0 * t, 18.0 + 192.0 * t)
+            };
+            r = tr.clamp(0.0, 255.0);
+            g = tg.clamp(0.0, 255.0);
+            b = tb.clamp(0.0, 255.0);
+        }
+        AsciiStyle::CyberNeon => {
+            let warmth = ((r - b) / 255.0 + 0.5).clamp(0.0, 1.0);
+            let t = (warmth * 1.15 + emissive * 0.45).clamp(0.0, 1.0);
+            let boost = (raw_lum0.powf(0.76) * 1.18).clamp(0.08, 1.0);
+            r = ((40.0 + (255.0 - 40.0) * t) * boost).clamp(0.0, 255.0);
+            g = ((235.0 + (48.0 - 235.0) * t) * boost).clamp(0.0, 255.0);
+            b = ((255.0 + (195.0 - 255.0) * t) * boost).clamp(0.0, 255.0);
+        }
+        AsciiStyle::GameBoyPocket => {
+            let d = (raw_lum0 + bayer * 0.18).clamp(0.0, 1.0);
+            let (gr, gg, gb) = if d < 0.25 {
+                (15.0, 56.0, 15.0)
+            } else if d < 0.50 {
+                (48.0, 98.0, 48.0)
+            } else if d < 0.75 {
+                (139.0, 172.0, 15.0)
+            } else {
+                (155.0, 188.0, 15.0)
+            };
+            r = gr; g = gg; b = gb;
+        }
+        AsciiStyle::ChalkCharcoal => {
+            let ck = (raw_lum0.powf(0.86) * 238.0 + 18.0).clamp(0.0, 255.0);
+            let mut cr = ck * 0.96;
+            let mut cg = ck * 0.97;
+            let mut cb = ck;
+            if emissive > 0.30 {
+                cr += (242.0 - cr) * 0.60;
+                cg += (192.0 - cg) * 0.60;
+                cb += (118.0 - cb) * 0.60;
+            }
+            r = cr.clamp(0.0, 255.0);
+            g = cg.clamp(0.0, 255.0);
+            b = cb.clamp(0.0, 255.0);
+        }
+        AsciiStyle::StainedGlass => {
+            let lum0 = raw_lum0 * 255.0;
+            if edge_char.is_some() {
+                r = 22.0; g = 20.0; b = 28.0;
+            } else {
+                r = ((lum0 + (r - lum0) * 1.65) * 1.15).clamp(0.0, 255.0);
+                g = ((lum0 + (g - lum0) * 1.65) * 1.15).clamp(0.0, 255.0);
+                b = ((lum0 + (b - lum0) * 1.65) * 1.15).clamp(0.0, 255.0);
+            }
+        }
+        AsciiStyle::MicroHalftone => {
+            let lum0 = raw_lum0 * 255.0;
+            let sr = lum0 + (r - lum0) * 1.18;
+            let sg = lum0 + (g - lum0) * 1.18;
+            let sb = lum0 + (b - lum0) * 1.18;
+            r = ((sr - 8.0) * 1.14).clamp(0.0, 255.0);
+            g = ((sg - 8.0) * 1.14).clamp(0.0, 255.0);
+            b = ((sb - 8.0) * 1.14).clamp(0.0, 255.0);
+        }
+    }
+
+    let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+    let ch = if mat == MAT_FOG_GATE {
+        let wave = ((wp.x * 2.3 + wp.y * 1.7 + env.time * 3.8).sin() * 0.5 + 0.5) as f32;
+        if wave > 0.65 {
+            '%'
+        } else if wave > 0.35 {
+            ':'
+        } else {
+            '~'
+        }
+    } else if mat == MAT_WEAPON_TRAIL {
+        '/'
+    } else if mat == MAT_WATER && water_crest > 0.22 {
+        if water_crest > 0.62 { '=' } else { '~' }
+    } else if mat == MAT_VOID {
+        if lum > 0.35 {
+            '@'
+        } else if lum > 0.16 {
+            '~'
+        } else {
+            ' '
+        }
+    } else if let Some(ec) = edge_char {
+        if lum > 0.08
+            || matches!(
+                style,
+                AsciiStyle::InkCrosshatch
+                    | AsciiStyle::ParchmentScroll
+                    | AsciiStyle::BlueprintDraft
+                    | AsciiStyle::StainedGlass
+            )
+        {
+            ec
+        } else {
+            '.'
+        }
+    } else {
+        match style {
+            AsciiStyle::Classic => {
+                let ramp_max = (ASCII_RAMP.len() - 1) as f32;
+                let idx_c = (lum.max(0.0).powf(0.82) * ramp_max).clamp(0.0, ramp_max) as usize;
+                ASCII_RAMP[idx_c] as char
+            }
+            AsciiStyle::InkCrosshatch | AsciiStyle::BloodMoon | AsciiStyle::ChalkCharcoal => {
+                let ramp_max = (INK_RAMP.len() - 1) as f32;
+                let idx_c = (lum.max(0.0).powf(0.92) * ramp_max).clamp(0.0, ramp_max) as usize;
+                INK_RAMP[idx_c] as char
+            }
+            AsciiStyle::ChunkyRetro | AsciiStyle::GameBoyPocket | AsciiStyle::StainedGlass => {
+                let dither_lum = (lum.max(0.0).powf(0.80) + bayer * 0.11).clamp(0.0, 1.0);
+                let ramp_max = (RETRO_RAMP.len() - 1) as f32;
+                let idx_c = (dither_lum * ramp_max).clamp(0.0, ramp_max) as usize;
+                RETRO_RAMP[idx_c] as char
+            }
+            AsciiStyle::PhosphorNoir | AsciiStyle::ThermalVision | AsciiStyle::CyberNeon => {
+                let ramp_max = (NOIR_RAMP.len() - 1) as f32;
+                let idx_c = (lum.max(0.0).powf(0.84) * ramp_max).clamp(0.0, ramp_max) as usize;
+                NOIR_RAMP[idx_c] as char
+            }
+            AsciiStyle::MatrixGreen => {
+                let ramp_max = (MATRIX_RAMP.len() - 1) as f32;
+                let idx_c = (lum.max(0.0).powf(0.84) * ramp_max).clamp(0.0, ramp_max) as usize;
+                MATRIX_RAMP[idx_c] as char
+            }
+            AsciiStyle::ParchmentScroll => {
+                let inv_lum = (1.0 - raw_lum0).clamp(0.0, 1.0);
+                let ramp_max = (INK_RAMP.len() - 1) as f32;
+                let idx_c = (inv_lum.powf(0.90) * ramp_max).clamp(0.0, ramp_max) as usize;
+                INK_RAMP[idx_c] as char
+            }
+            AsciiStyle::BlueprintDraft => {
+                let ramp_max = (ASCII_RAMP.len() - 1) as f32;
+                let idx_c = (lum.max(0.0).powf(0.82) * ramp_max).clamp(0.0, ramp_max) as usize;
+                ASCII_RAMP[idx_c] as char
+            }
+            AsciiStyle::MicroHalftone => {
+                let fine_lum = (lum.max(0.0).powf(0.86) + bayer * 0.045).clamp(0.0, 1.0);
+                let ramp_max = (ASCII_RAMP.len() - 1) as f32;
+                let idx_c = (fine_lum * ramp_max).clamp(0.0, ramp_max) as usize;
+                ASCII_RAMP[idx_c] as char
+            }
+        }
+    };
+
+    let fg = quantize_rgb4(r, g, b);
+    let bg = if mat == MAT_VOID {
+        Rgb::new(2, 0, 5)
+    } else {
+        match style {
+            AsciiStyle::Classic => quantize_rgb4(
+                r * 0.13 + env.fog_color.r as f32 * 0.87,
+                g * 0.13 + env.fog_color.g as f32 * 0.87,
+                b * 0.13 + env.fog_color.b as f32 * 0.87,
+            ),
+            AsciiStyle::InkCrosshatch => quantize_rgb4(r * 0.04 + 6.0, g * 0.04 + 5.0, b * 0.04 + 7.0),
+            AsciiStyle::ChunkyRetro => quantize_rgb4(
+                r * 0.32 + env.fog_color.r as f32 * 0.68,
+                g * 0.32 + env.fog_color.g as f32 * 0.68,
+                b * 0.32 + env.fog_color.b as f32 * 0.68,
+            ),
+            AsciiStyle::PhosphorNoir => {
+                let scan_bg = if (y & 1) == 1 { 0.72 } else { 1.0 };
+                quantize_rgb4((r * 0.09 + 6.0) * scan_bg, (g * 0.09 + 4.0) * scan_bg, (b * 0.09 + 1.0) * scan_bg)
+            }
+            AsciiStyle::MatrixGreen => {
+                let scan_bg = if (y & 1) == 1 { 0.74 } else { 1.0 };
+                quantize_rgb4((r * 0.07 + 1.0) * scan_bg, (g * 0.07 + 7.0) * scan_bg, (b * 0.07 + 2.0) * scan_bg)
+            }
+            AsciiStyle::ParchmentScroll => {
+                let shade = 18.0 * (1.0 - raw_lum0);
+                quantize_rgb4(228.0 - shade, 212.0 - shade, 178.0 - shade)
+            }
+            AsciiStyle::BloodMoon => quantize_rgb4(r * 0.05 + 5.0, g * 0.05 + 2.0, b * 0.05 + 3.0),
+            AsciiStyle::BlueprintDraft => quantize_rgb4(10.0 + r * 0.06, 28.0 + g * 0.06, 68.0 + b * 0.06),
+            AsciiStyle::ThermalVision => quantize_rgb4(r * 0.24 + 6.0, g * 0.24 + 3.0, b * 0.24 + 22.0),
+            AsciiStyle::CyberNeon => quantize_rgb4(r * 0.10 + 12.0, g * 0.10 + 4.0, b * 0.10 + 24.0),
+            AsciiStyle::GameBoyPocket => Rgb::new(15, 56, 15),
+            AsciiStyle::ChalkCharcoal => quantize_rgb4(28.0 + r * 0.06, 31.0 + g * 0.06, 36.0 + b * 0.06),
+            AsciiStyle::StainedGlass => quantize_rgb4(r * 0.45 + 6.0, g * 0.45 + 6.0, b * 0.45 + 10.0),
+            AsciiStyle::MicroHalftone => quantize_rgb4(
+                r * 0.22 + env.fog_color.r as f32 * 0.78,
+                g * 0.22 + env.fog_color.g as f32 * 0.78,
+                b * 0.22 + env.fog_color.b as f32 * 0.78,
+            ),
+        }
+    };
+
+    Cell {
+        ch,
+        fg,
+        bg,
+        bold: emissive > 0.45
+            || mat == MAT_WEAPON_TRAIL
+            || (mat == MAT_WATER && water_crest > 0.45)
+            || (style == AsciiStyle::InkCrosshatch && edge_char.is_some())
+            || (style == AsciiStyle::ChunkyRetro && ch == '@'),
+    }
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct Triangle3D {
@@ -134,7 +489,7 @@ pub struct PointLight {
     pub intensity: f32,
     /// Dynamic RT triangle mask bits ignored for shadow rays cast toward this light
     /// (for example `RT_MASK_PLAYER_BODY` on the player's own belt lantern).
-    pub shadow_ignore_mask: u32,
+    pub shadow_ignore_mask: u64,
 }
 
 impl PointLight {
@@ -150,7 +505,7 @@ impl PointLight {
     }
 
     #[inline]
-    pub const fn with_shadow_ignore_mask(mut self, mask: u32) -> Self {
+    pub const fn with_shadow_ignore_mask(mut self, mask: u64) -> Self {
         self.shadow_ignore_mask = mask;
         self
     }
@@ -162,6 +517,11 @@ pub struct RenderEnv {
     pub ambient_color: Rgb,
     pub fog_color: Rgb,
     pub fog_density: f32,
+    /// Layered volumetric height fog (valley mist, swamp miasma, volcano heat haze).
+    pub height_fog_base_y: f32,
+    pub height_fog_falloff: f32,
+    pub height_fog_density: f32,
+    pub height_fog_color: Rgb,
     pub is_outdoor: bool,
     /// Continuous smooth outdoor sky-fill factor in `[0.0, 1.0]`.
     /// When `None`, falls back to `1.0` if `is_outdoor` else `0.0`.
@@ -171,6 +531,17 @@ pub struct RenderEnv {
     pub time: f32,
     pub water_ripples: [WaterRipple; MAX_WATER_RIPPLES],
     pub water_ripple_count: u32,
+    /// Maximum view distance in metres (`0.0` = engine default far plane). Primary rays stop
+    /// here and geometry fades into the fog over the last ~28% so streamed tiles never pop.
+    pub render_distance: f32,
+    /// Day/night: 0 = night (moon, stars), 1 = full day (sun light and blue sky).
+    pub daylight: f32,
+    /// Unit direction toward the sun (or the moon at night).
+    pub sun_dir: glam::Vec3,
+    /// Cloud cover `[0, 1]` (rain): grey sky, no sun disc or stars, weak sunlight.
+    pub overcast: f32,
+    /// Lightning flash `[0, 1]` lighting up the sky.
+    pub lightning: f32,
 }
 
 impl RenderEnv {
@@ -190,6 +561,10 @@ impl Default for RenderEnv {
             ambient_color: Rgb::new(110, 122, 145),
             fog_color: Rgb::new(7, 8, 12),
             fog_density: 0.048,
+            height_fog_base_y: 0.0,
+            height_fog_falloff: 0.14,
+            height_fog_density: 0.0,
+            height_fog_color: Rgb::new(26, 30, 42),
             is_outdoor: true,
             sky_blend: None,
             flash_tint: Rgb::BLACK,
@@ -197,6 +572,11 @@ impl Default for RenderEnv {
             time: 0.0,
             water_ripples: [WaterRipple::default(); MAX_WATER_RIPPLES],
             water_ripple_count: 0,
+            render_distance: 0.0,
+            daylight: 0.0,
+            sun_dir: glam::Vec3::new(-0.32, 0.34, -0.88),
+            overcast: 0.0,
+            lightning: 0.0,
         }
     }
 }
@@ -214,7 +594,7 @@ struct PreparedLight {
     radius: f32,
     radius_sq: f32,
     intensity: f32,
-    shadow_ignore_mask: u32,
+    shadow_ignore_mask: u64,
 }
 
 /// Wrapper allowing workers to write to strictly disjoint row bands of a slice.
@@ -477,6 +857,14 @@ impl Renderer3D {
         self.scale_x = self.scale_y / CHAR_ASPECT;
     }
 
+    /// Conservative bounding-sphere frustum + view-distance check for fast chunk culling.
+    #[inline]
+    pub fn is_sphere_visible_within(&self, center: Vec3, radius: f32, max_dist: f32) -> bool {
+        let diff = center - self.cam_pos;
+        let lim = max_dist + radius;
+        diff.length_squared() <= lim * lim && self.is_sphere_in_frustum(center, radius)
+    }
+
     /// Quick bounding sphere frustum/distance cull before submitting large static meshes.
     #[inline]
     pub fn is_sphere_visible(&self, center: Vec3, radius: f32) -> bool {
@@ -523,6 +911,18 @@ impl Renderer3D {
     pub fn projected_radius_rows(&self, center: Vec3, radius: f32) -> f32 {
         let depth = (center - self.cam_pos).dot(self.cam_forward).max(NEAR_Z);
         radius * self.scale_y / depth
+    }
+
+    /// Projects a world point into another character grid of `cols x rows` covering the same
+    /// screen (e.g. the HUD grid when UI scale differs from the 3D render resolution).
+    pub fn project_world_point_to_grid(&self, world: Vec3, cols: usize, rows: usize) -> Option<(usize, usize, f32)> {
+        let (sx, sy, depth) = self.project_world_point(world)?;
+        if self.width == 0 || self.height == 0 {
+            return None;
+        }
+        let gx = ((sx as f32 + 0.5) * cols as f32 / self.width as f32) as usize;
+        let gy = ((sy as f32 + 0.5) * rows as f32 / self.height as f32) as usize;
+        (gx < cols && gy < rows).then_some((gx, gy, depth))
     }
 
     /// Projects a 3D world point onto screen coordinates `(x, y, depth)` if in front of the camera.
@@ -799,7 +1199,7 @@ impl Renderer3D {
             Some(ref vec) => vec.as_slice(),
             None => &stack_lights[..count],
         };
-        self.shade_to_terminal_prepared(active_slice, term, particles, env);
+        self.shade_to_terminal_prepared(active_slice, term, particles, env, AsciiStyle::Classic);
     }
 
     fn shade_to_terminal_prepared(
@@ -808,13 +1208,13 @@ impl Renderer3D {
         term: &mut TerminalBuffer,
         particles: &ParticleSystem3D,
         env: &RenderEnv,
+        ascii_style: AsciiStyle,
     ) {
         let w = self.width.min(term.width);
         let h = self.height.min(term.height);
         if w == 0 || h == 0 {
             return;
         }
-        let ramp_max = (ASCII_RAMP.len() - 1) as f32;
 
         let amb_rgb = [
             env.ambient_color.r as f32 / 255.0 * env.ambient,
@@ -981,45 +1381,20 @@ impl Renderer3D {
                         }
                     }
 
-                    // Special animated fog gate shimmer
-                    let ch = if mat == MAT_FOG_GATE {
-                        let wave = ((wp.x * 2.3 + wp.y * 1.7 + env.time * 3.8).sin() * 0.5 + 0.5) as f32;
-                        if wave > 0.65 {
-                            '%'
-                        } else if wave > 0.35 {
-                            ':'
-                        } else {
-                            '~'
-                        }
-                    } else if mat == MAT_WEAPON_TRAIL {
-                        '/'
-                    } else {
-                        let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-                        if let Some(ec) = edge_char {
-                            if lum > 0.08 {
-                                ec
-                            } else {
-                                '.'
-                            }
-                        } else {
-                            let idx_c = (lum.powf(0.82) * ramp_max).clamp(0.0, ramp_max) as usize;
-                            ASCII_RAMP[idx_c] as char
-                        }
-                    };
-
-                    let fg = quantize_rgb4(r, g, b);
-                    let bg = quantize_rgb4(
-                        r * 0.13 + env.fog_color.r as f32 * 0.87,
-                        g * 0.13 + env.fog_color.g as f32 * 0.87,
-                        b * 0.13 + env.fog_color.b as f32 * 0.87,
-                    );
-
-                    Cell {
-                        ch,
-                        fg,
-                        bg,
-                        bold: emissive > 0.45 || mat == MAT_WEAPON_TRAIL,
-                    }
+                    apply_ascii_style_cell(
+                        ascii_style,
+                        x,
+                        y,
+                        r,
+                        g,
+                        b,
+                        mat,
+                        emissive,
+                        0.0,
+                        wp,
+                        edge_char,
+                        env,
+                    )
                 };
 
                 // Screen-wide flash tint (Flashbang detonation or Spike Tomb crimson flash)
@@ -1096,7 +1471,13 @@ impl Renderer3D {
         Self::prepare_lights(lights, self.cam_pos, &mut self.active_lights_scratch);
 
         if cfg.mode == RtMode::Off {
-            self.shade_to_terminal_prepared(&self.active_lights_scratch, term, particles, env);
+            self.shade_to_terminal_prepared(
+                &self.active_lights_scratch,
+                term,
+                particles,
+                env,
+                cfg.ascii_style,
+            );
             return RtStats::default();
         }
 
@@ -1292,7 +1673,6 @@ impl Renderer3D {
         cfg: &RtConfig,
         term_chunk: &mut [Cell],
     ) -> (u64, u64, u64) {
-        let ramp_max = (ASCII_RAMP.len() - 1) as f32;
         let amb_rgb = [
             env.ambient_color.r as f32 / 255.0 * env.ambient,
             env.ambient_color.g as f32 / 255.0 * env.ambient,
@@ -1651,6 +2031,14 @@ impl Renderer3D {
                                     let half_v = (ldir + view_dir).normalize_or_zero();
                                     let spec = normal.dot(half_v).max(0.0).powi(18) * 0.42;
                                     contrib += atten * spec * vis;
+                                } else if mat == MAT_CARVED_MARBLE {
+                                    let half_v = (ldir + view_dir).normalize_or_zero();
+                                    let spec = normal.dot(half_v).max(0.0).powi(22) * 0.48;
+                                    contrib += atten * spec * vis;
+                                } else if mat == MAT_RUSTED_IRON {
+                                    let half_v = (ldir + view_dir).normalize_or_zero();
+                                    let spec = normal.dot(half_v).max(0.0).powi(8) * 0.32;
+                                    contrib += atten * spec * vis;
                                 }
                             }
 
@@ -1796,6 +2184,112 @@ impl Renderer3D {
                             r = (3.0 + rim * swirl * 155.0).clamp(0.0, 255.0);
                             g = (1.0 + rim * swirl * 62.0).clamp(0.0, 255.0);
                             b = (7.0 + rim * swirl * 235.0).clamp(0.0, 255.0);
+                        } else if mat == MAT_LAVA {
+                            let flow = ((wp.x * 0.65 + env.time * 0.75).sin()
+                                * (wp.z * 0.55 - env.time * 0.6).cos()
+                                * 0.5
+                                + 0.5)
+                                .clamp(0.0, 1.0);
+                            let crust = flow * flow;
+                            r = (145.0 + crust * 110.0).min(255.0);
+                            g = (32.0 + crust * 140.0).min(255.0);
+                            b = (8.0 + crust * 42.0).min(255.0);
+                        } else if mat == MAT_WOOD {
+                            let grain = ((wp.x * 5.2 + wp.y * 2.1 + wp.z * 5.2).sin() * 0.10) + 1.0;
+                            r = (r * grain).min(255.0);
+                            g = (g * grain).min(255.0);
+                            b = (b * grain).min(255.0);
+                        } else if mat == MAT_FOLIAGE {
+                            let dapple = ((wp.x * 3.1 + wp.y * 4.3 + wp.z * 2.9 + env.time * 1.1).sin() * 0.14) + 1.0;
+                            r = (r * dapple).min(255.0);
+                            g = (g * dapple * 1.04).min(255.0);
+                            b = (b * dapple).min(255.0);
+                        } else if mat == MAT_GRASS {
+                            let sway = ((wp.x * 1.4 + env.time * 2.1 + wp.z * 0.9).sin() * 0.12) + 1.0;
+                            r = (r * sway).min(255.0);
+                            g = (g * sway * 1.05).min(255.0);
+                            b = (b * sway).min(255.0);
+                        } else if mat == MAT_GLASS {
+                            let glow = 0.85 + 0.15 * (env.time * 2.6 + wp.x * 0.8).sin();
+                            r = (r * glow + 32.0).min(255.0);
+                            g = (g * glow + 22.0).min(255.0);
+                            b = (b * glow + 8.0).min(255.0);
+                        } else if mat == MAT_CLOTH {
+                            let wave = 0.94 + 0.08 * (wp.y * 2.4 + env.time * 2.2 + wp.x).sin();
+                            r = (r * wave).min(255.0);
+                            g = (g * wave).min(255.0);
+                            b = (b * wave).min(255.0);
+                        } else if mat == MAT_DIRT_PATH {
+                            let speck = ((wp.x * 7.3).sin() * (wp.z * 7.1).cos() * 0.10) + 1.0;
+                            r = (r * speck).min(255.0);
+                            g = (g * speck).min(255.0);
+                            b = (b * speck).min(255.0);
+                        } else if mat == MAT_STONE {
+                            let bx = (wp.x * 0.65).fract().abs();
+                            let by = (wp.y * 1.15).fract().abs();
+                            let bz = (wp.z * 0.65).fract().abs();
+                            let seam = if bx < 0.06 || by < 0.06 || bz < 0.06 { 0.80 } else { 1.0 };
+                            let grit = 0.94 + 0.08 * (wp.x * 2.7 + wp.z * 3.1).sin();
+                            let mod_f = seam * grit;
+                            r = (r * mod_f).min(255.0);
+                            g = (g * mod_f).min(255.0);
+                            b = (b * mod_f).min(255.0);
+                        } else if mat == MAT_CRACKED_STONE {
+                            let f1 = (wp.x * 3.4 + wp.y * 2.9 - wp.z * 3.1).sin();
+                            let f2 = (wp.x * 5.7 - wp.z * 4.3).cos();
+                            let crack = if f1.abs() < 0.16 && f2 > 0.0 { 0.34 } else { 0.96 };
+                            r = (r * crack).min(255.0);
+                            g = (g * crack).min(255.0);
+                            b = (b * crack).min(255.0);
+                        } else if mat == MAT_MOSSY_STONE {
+                            let patch = ((wp.x * 0.55).sin() * (wp.z * 0.62).cos() * 0.5 + 0.5).clamp(0.0, 1.0);
+                            let moss_w = if normal.y > 0.4 && patch > 0.55 { 0.45 } else { patch * 0.2 };
+                            r = (r * (1.0 - moss_w) + 34.0 * moss_w).min(255.0);
+                            g = (g * (1.0 - moss_w * 0.5) + 64.0 * moss_w).min(255.0);
+                            b = (b * (1.0 - moss_w) + 28.0 * moss_w).min(255.0);
+                        } else if mat == MAT_CARVED_MARBLE {
+                            let vein = ((wp.x * 1.9 + wp.z * 1.5 + (wp.y * 2.2).sin()).sin().abs()).powf(6.0);
+                            let m_tint = 0.94 + vein * 0.14;
+                            r = (r * m_tint + vein * 12.0).min(255.0);
+                            g = (g * m_tint + vein * 10.0).min(255.0);
+                            b = (b * m_tint + vein * 4.0).min(255.0);
+                        } else if mat == MAT_VOLCANIC_BASALT {
+                            let hex = ((wp.x * 2.3).sin() * (wp.z * 2.3).sin()).abs();
+                            let shade = if hex < 0.14 { 0.62 } else { 0.92 + 0.08 * (wp.y * 3.1).sin() };
+                            r = (r * shade).min(255.0);
+                            g = (g * shade * 0.96).min(255.0);
+                            b = (b * shade * 0.98).min(255.0);
+                        } else if mat == MAT_RUSTED_IRON {
+                            let rust = ((wp.x * 2.1 + wp.y * 1.7).sin() * (wp.z * 2.4).cos() * 0.5 + 0.5).clamp(0.0, 1.0);
+                            let rw = rust * 0.42;
+                            r = (r * (1.0 - rw * 0.4) + 125.0 * rw).min(255.0);
+                            g = (g * (1.0 - rw * 0.6) + 52.0 * rw).min(255.0);
+                            b = (b * (1.0 - rw * 0.85) + 18.0 * rw).min(255.0);
+                        } else if mat == MAT_SCORCHED_STONE {
+                            let soot = 0.52 + 0.42 * ((wp.x * 1.8).sin() * (wp.z * 1.9).cos() * 0.5 + 0.5);
+                            let ember_fleck = if ((wp.x * 7.1).sin() * (wp.z * 6.9).cos()) > 0.92 { 1.0 } else { 0.0 };
+                            r = (r * soot + ember_fleck * 90.0).min(255.0);
+                            g = (g * soot * 0.92 + ember_fleck * 28.0).min(255.0);
+                            b = (b * soot * 0.88).min(255.0);
+                        } else if mat == MAT_COBBLE_ROAD {
+                            let u = (wp.x * 1.35 + (wp.z * 0.67).floor() * 0.5).fract().abs() - 0.5;
+                            let v = (wp.z * 1.35).fract().abs() - 0.5;
+                            let rad2 = u * u + v * v;
+                            let mod_c = if rad2 > 0.19 { 0.68 } else { 1.05 - rad2 * 0.6 };
+                            r = (r * mod_c).min(255.0);
+                            g = (g * mod_c).min(255.0);
+                            b = (b * mod_c).min(255.0);
+                        }
+
+                        // Layered volumetric height fog (valley mist / swamp miasma / volcano heat haze)
+                        if env.height_fog_density > 0.0001 {
+                            let h0 = (self.cam_pos.y - env.height_fog_base_y).max(0.0);
+                            let h1 = (wp.y - env.height_fog_base_y).max(0.0);
+                            let h_avg = 0.5 * (h0 + h1);
+                            let hf = (1.0 - (-depth * env.height_fog_density * (-h_avg * env.height_fog_falloff).exp()).exp()).clamp(0.0, 0.82);
+                            r = r * (1.0 - hf) + env.height_fog_color.r as f32 * hf;
+                            g = g * (1.0 - hf) + env.height_fog_color.g as f32 * hf;
+                            b = b * (1.0 - hf) + env.height_fog_color.b as f32 * hf;
                         }
 
                         // Abyssal depth fog
@@ -1832,65 +2326,20 @@ impl Renderer3D {
                             }
                         }
 
-                        let ch = if mat == MAT_FOG_GATE {
-                            let wave = ((wp.x * 2.3 + wp.y * 1.7 + env.time * 3.8).sin() * 0.5 + 0.5) as f32;
-                            if wave > 0.65 {
-                                '%'
-                            } else if wave > 0.35 {
-                                ':'
-                            } else {
-                                '~'
-                            }
-                        } else if mat == MAT_WEAPON_TRAIL {
-                            '/'
-                        } else if mat == MAT_WATER && water_crest > 0.22 {
-                            if water_crest > 0.62 {
-                                '='
-                            } else {
-                                '~'
-                            }
-                        } else if mat == MAT_VOID {
-                            let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-                            if lum > 0.35 {
-                                '@'
-                            } else if lum > 0.16 {
-                                '~'
-                            } else {
-                                ' '
-                            }
-                        } else {
-                            let lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
-                            if let Some(ec) = edge_char {
-                                if lum > 0.08 {
-                                    ec
-                                } else {
-                                    '.'
-                                }
-                            } else {
-                                let idx_c = (lum.powf(0.82) * ramp_max).clamp(0.0, ramp_max) as usize;
-                                ASCII_RAMP[idx_c] as char
-                            }
-                        };
-
-                        let fg = quantize_rgb4(r, g, b);
-                        let bg = if mat == MAT_VOID {
-                            Rgb::new(2, 0, 5)
-                        } else {
-                            quantize_rgb4(
-                                r * 0.13 + env.fog_color.r as f32 * 0.87,
-                                g * 0.13 + env.fog_color.g as f32 * 0.87,
-                                b * 0.13 + env.fog_color.b as f32 * 0.87,
-                            )
-                        };
-
-                        Cell {
-                            ch,
-                            fg,
-                            bg,
-                            bold: emissive > 0.45
-                                || mat == MAT_WEAPON_TRAIL
-                                || (mat == MAT_WATER && water_crest > 0.45),
-                        }
+                        apply_ascii_style_cell(
+                            cfg.ascii_style,
+                            x,
+                            y,
+                            r,
+                            g,
+                            b,
+                            mat,
+                            emissive,
+                            water_crest,
+                            wp,
+                            edge_char,
+                            env,
+                        )
                     }
                 };
 
@@ -2351,7 +2800,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Off, quality: RtQuality::Low, threads: 1 },
+            &RtConfig { mode: RtMode::Off, quality: RtQuality::Low, threads: 1, ..RtConfig::default() },
             &mut t_off,
         );
         assert_eq!(st_off.shadow_rays, 0);
@@ -2366,7 +2815,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 2 },
+            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 2, ..RtConfig::default() },
             &mut t_hyb,
         );
         assert!(st_hyb.shadow_rays > 0);
@@ -2380,7 +2829,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Full, quality: RtQuality::Medium, threads: 2 },
+            &RtConfig { mode: RtMode::Full, quality: RtQuality::Medium, threads: 2, ..RtConfig::default() },
             &mut t_full,
         );
         assert!(st_full.shadow_rays > 0);
@@ -2468,7 +2917,7 @@ mod tests {
             &flash_light,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 1 },
+            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 1, ..RtConfig::default() },
             &mut t1,
         );
 
@@ -2481,7 +2930,7 @@ mod tests {
             &flash_light,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 1 },
+            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 1, ..RtConfig::default() },
             &mut t2,
         );
 
@@ -2534,7 +2983,7 @@ mod tests {
                 &[],
                 &particles,
                 &env,
-                &RtConfig { mode: RtMode::Off, quality: RtQuality::Medium, threads: 1 },
+                &RtConfig { mode: RtMode::Off, quality: RtQuality::Medium, threads: 1, ..RtConfig::default() },
                 &mut t_off,
             );
 
@@ -2547,7 +2996,7 @@ mod tests {
                 &[],
                 &particles,
                 &env,
-                &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::High, threads: 1 },
+                &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::High, threads: 1, ..RtConfig::default() },
                 &mut t_hyb,
             );
             assert!(st.reflection_rays > 0, "mat {mat} should trace reflection rays");
@@ -2578,7 +3027,7 @@ mod tests {
             &[],
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 1 },
+            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 1, ..RtConfig::default() },
             &mut t_sky,
         );
         assert!(st_sky.reflection_rays > 0);
@@ -2618,7 +3067,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 2 },
+            &RtConfig { mode: RtMode::Hybrid, quality: RtQuality::Medium, threads: 2, ..RtConfig::default() },
             &mut t_hyb,
         );
 
@@ -2630,7 +3079,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Full, quality: RtQuality::Medium, threads: 2 },
+            &RtConfig { mode: RtMode::Full, quality: RtQuality::Medium, threads: 2, ..RtConfig::default() },
             &mut t_full,
         );
         assert_eq!(st_full.primary_rays, (w * h) as u64);
@@ -2678,7 +3127,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Full, quality: RtQuality::High, threads: 1 },
+            &RtConfig { mode: RtMode::Full, quality: RtQuality::High, threads: 1, ..RtConfig::default() },
             &mut t1,
         );
 
@@ -2690,7 +3139,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Full, quality: RtQuality::High, threads: 4 },
+            &RtConfig { mode: RtMode::Full, quality: RtQuality::High, threads: 4, ..RtConfig::default() },
             &mut t4,
         );
 
@@ -2749,7 +3198,7 @@ mod tests {
             &lights,
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Off, quality: RtQuality::High, threads: 4 },
+            &RtConfig { mode: RtMode::Off, quality: RtQuality::High, threads: 4, ..RtConfig::default() },
             &mut t_rt,
         );
 
@@ -2775,7 +3224,7 @@ mod tests {
             &[],
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Full, quality: RtQuality::Low, threads: 0 },
+            &RtConfig { mode: RtMode::Full, quality: RtQuality::Low, threads: 0, ..RtConfig::default() },
             &mut term,
         );
         assert_eq!(st_zero.primary_rays, 0);
@@ -2797,7 +3246,7 @@ mod tests {
             &[],
             &particles,
             &env,
-            &RtConfig { mode: RtMode::Full, quality: RtQuality::High, threads: 2 },
+            &RtConfig { mode: RtMode::Full, quality: RtQuality::High, threads: 2, ..RtConfig::default() },
             &mut term,
         );
         assert_eq!(st_full.primary_rays, (40 * 16) as u64);
@@ -2855,7 +3304,7 @@ mod tests {
         let cfg = RtConfig {
             mode: RtMode::Hybrid,
             quality: RtQuality::High,
-            threads: 1,
+            threads: 1, ..RtConfig::default()
         };
 
         let render_with = |extra: &[Triangle3D]| -> (Renderer3D, TerminalBuffer) {
@@ -2941,7 +3390,7 @@ mod tests {
                 &RtConfig {
                     mode: RtMode::Hybrid,
                     quality: q,
-                    threads: 4,
+                    threads: 4, ..RtConfig::default()
                 },
                 &mut term,
             );
@@ -3003,7 +3452,7 @@ mod tests {
             &RtConfig {
                 mode: RtMode::Hybrid,
                 quality: RtQuality::Low,
-                threads: 1,
+                threads: 1, ..RtConfig::default()
             },
             &mut term,
         );

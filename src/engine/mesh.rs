@@ -1,9 +1,11 @@
 use crate::engine::renderer3d::{
-    Triangle3D, MAT_BLOOD, MAT_EMISSIVE, MAT_FLESH, MAT_FOG_GATE, MAT_ICE, MAT_METAL,
-    MAT_POLISHED_METAL, MAT_SNOW, MAT_STONE, MAT_VOID, MAT_WATER, MAT_WEAPON_TRAIL, MAT_WET_STONE,
+    Triangle3D, MAT_BLOOD, MAT_CLOTH, MAT_CRACKED_STONE, MAT_EMISSIVE, MAT_FLESH, MAT_FOG_GATE,
+    MAT_FOLIAGE, MAT_ICE, MAT_METAL, MAT_POLISHED_METAL, MAT_SNOW, MAT_STONE, MAT_VOID, MAT_WATER,
+    MAT_WEAPON_TRAIL, MAT_WET_STONE, MAT_WOOD,
 };
 use crate::engine::terminal::Rgb;
 use glam::{Mat4, Vec3};
+use crate::engine::two_hand_rig;
 use std::f32::consts::{PI, TAU};
 
 const MIN_TRI_CROSS_SQ: f32 = 1e-8;
@@ -70,7 +72,7 @@ fn sanitize_phase(v: f32) -> f32 {
 }
 
 #[inline]
-fn push_quad(
+pub(crate) fn push_quad(
     out: &mut Vec<Triangle3D>,
     a: Vec3,
     b: Vec3,
@@ -85,7 +87,7 @@ fn push_quad(
     push_tri_checked(out, a, c, d, color, material, emissive, double_sided);
 }
 
-fn push_box_bounds(
+pub(crate) fn push_box_bounds(
     out: &mut Vec<Triangle3D>,
     min: Vec3,
     max: Vec3,
@@ -124,7 +126,7 @@ fn push_box_bounds(
     push_quad(out, p000, p100, p101, p001, color, material, emissive, false);
 }
 
-fn push_box(
+pub(crate) fn push_box(
     out: &mut Vec<Triangle3D>,
     center: Vec3,
     half_extents: Vec3,
@@ -189,7 +191,7 @@ fn push_oriented_box_basis(
     );
 }
 
-fn push_oriented_box(
+pub(crate) fn push_oriented_box(
     out: &mut Vec<Triangle3D>,
     p0: Vec3,
     p1: Vec3,
@@ -209,7 +211,7 @@ fn push_oriented_box(
     push_oriented_box_basis(out, p0, p1, ref_axis, half_w, half_d, color, material, emissive);
 }
 
-fn push_frustum_prism(
+pub(crate) fn push_frustum_prism(
     out: &mut Vec<Triangle3D>,
     base: Vec3,
     top: Vec3,
@@ -285,7 +287,7 @@ fn push_frustum_prism(
     }
 }
 
-fn push_octahedron(
+pub(crate) fn push_octahedron(
     out: &mut Vec<Triangle3D>,
     center: Vec3,
     radius_xz: f32,
@@ -593,44 +595,81 @@ pub fn build_staircase(
     depth: f32,
     steps: usize,
     color: Rgb,
+    material: u8,
 ) -> Vec<Triangle3D> {
     let w = sanitize_dim(width, 0.4, 1000.0, 2.5);
     let h = sanitize_dim(height, 0.2, 1000.0, 3.0);
     let d = sanitize_dim(depth, 0.4, 1000.0, 5.0);
-    let n = steps.max(1).min(48);
-    let mut tris = Vec::with_capacity(n * 12 + 24);
+    let n = steps.max(1).min(96);
+    let mut tris = Vec::with_capacity(n * 24 + 36);
 
     let step_z = d / n as f32;
     let step_y = h / n as f32;
+    let nosing_col = color.lerp(Rgb::WHITE, 0.08);
 
+    // Nosing-aligned steps: step i top sits at y_top = i * step_y so the linear walk plane
+    // touches every front step nosing tangentially (0.000m visual burial everywhere!).
     for i in 0..n {
         let z0 = i as f32 * step_z;
         let z1 = (i + 1) as f32 * step_z;
-        let y_top = (i + 1) as f32 * step_y;
+        let y_top = i as f32 * step_y;
         let step_col = if i % 2 == 0 { color } else { color.scale(0.92) };
-        push_box_bounds(
-            &mut tris,
-            Vec3::new(-w * 0.5, 0.0, z0),
-            Vec3::new(w * 0.5, y_top, z1),
-            step_col,
-            MAT_STONE,
-            0.0,
-        );
+        if i == 0 {
+            push_box_bounds(
+                &mut tris,
+                Vec3::new(-w * 0.5, -0.22, z0),
+                Vec3::new(w * 0.5, 0.0, z1),
+                step_col,
+                material,
+                0.0,
+            );
+        } else {
+            let y_bot = ((i as f32) * step_y - 0.50).max(-0.22);
+            push_box_bounds(
+                &mut tris,
+                Vec3::new(-w * 0.5, y_bot, z0),
+                Vec3::new(w * 0.5, y_top, z1),
+                step_col,
+                material,
+                0.0,
+            );
+            // Crisp overhanging stone nosing lip (top remains strictly <= y_top)
+            let lip_z0 = (z0 - (step_z * 0.14).clamp(0.015, 0.04)).max(0.0);
+            let lip_y0 = (y_top - 0.055).max(y_bot);
+            push_box_bounds(
+                &mut tris,
+                Vec3::new(-w * 0.5 - 0.01, lip_y0, lip_z0),
+                Vec3::new(w * 0.5 + 0.01, y_top, z1),
+                nosing_col,
+                material,
+                0.0,
+            );
+        }
     }
 
-    // Side stringer curbs for crisp silhouette
+    // Sloped masonry underside soffit & stringer curbs matching the walk plane cleanly
+    push_oriented_box(
+        &mut tris,
+        Vec3::new(0.0, -0.26, 0.0),
+        Vec3::new(0.0, h - 0.26, d),
+        w * 0.48,
+        0.22,
+        color.scale(0.76),
+        material,
+        0.0,
+    );
     let curb_w = (w * 0.07).clamp(0.06, 0.18);
     let curb_col = color.lerp(Rgb::DARK_STONE, 0.35);
     for sign in [-1.0f32, 1.0f32] {
         let cx = sign * (w * 0.5 + curb_w * 0.5);
         push_oriented_box(
             &mut tris,
-            Vec3::new(cx, step_y * 0.6, 0.0),
+            Vec3::new(cx, 0.02, 0.0),
             Vec3::new(cx, h + 0.14, d),
             curb_w * 0.5,
-            0.14,
+            0.12,
             curb_col,
-            MAT_STONE,
+            material,
             0.0,
         );
     }
@@ -1499,28 +1538,60 @@ pub fn build_snow_pine(height: f32) -> Vec<Triangle3D> {
     tris
 }
 
-/// Stone parapet railing with merlon crenellations along the longer horizontal axis.
+/// Sculpted gothic stone balustrade railing with open sightlines, carved balusters & coping rail.
 pub fn build_stone_parapet(width: f32, depth: f32, height: f32, color: Rgb) -> Vec<Triangle3D> {
     let w = sanitize_dim(width, 0.3, 200.0, 6.0);
     let d = sanitize_dim(depth, 0.3, 200.0, 0.8);
     let h = sanitize_dim(height, 0.6, 8.0, 1.35);
-    let mut tris = Vec::with_capacity(64);
+    let mut tris = Vec::with_capacity(96);
+    let dark = color.scale(0.84);
+    let cap = color.scale(1.14);
+
+    // Low molded plinth curb (bottom 22% of height)
+    let plinth_h = (h * 0.24).clamp(0.20, 0.36);
     push_box_bounds(
         &mut tris,
         Vec3::new(-w * 0.5, 0.0, -d * 0.5),
-        Vec3::new(w * 0.5, h * 0.78, d * 0.5),
-        color,
+        Vec3::new(w * 0.5, plinth_h, d * 0.5),
+        dark,
         MAT_STONE,
         0.0,
     );
+    // Beveled top coping handrail (top 16% of height)
+    let rail_bot = (h - 0.22).max(plinth_h + 0.25);
     push_box_bounds(
         &mut tris,
-        Vec3::new(-w * 0.5 - 0.04, h * 0.78, -d * 0.5 - 0.04),
-        Vec3::new(w * 0.5 + 0.04, h, d * 0.5 + 0.04),
-        color.scale(1.12),
+        Vec3::new(-w * 0.5 - 0.05, rail_bot, -d * 0.5 - 0.05),
+        Vec3::new(w * 0.5 + 0.05, h, d * 0.5 + 0.05),
+        cap,
         MAT_STONE,
         0.0,
     );
+
+    // Spaced stone balusters & taller end newel posts along the longer horizontal axis
+    let along_x = w >= d;
+    let span = if along_x { w } else { d };
+    let thick = (if along_x { d } else { w }).min(0.65);
+    let post_count = ((span / 1.9).round() as usize).clamp(2, 18);
+    for i in 0..post_count {
+        let t = i as f32 / (post_count - 1).max(1) as f32;
+        let offset = -span * 0.5 + 0.22 + t * (span - 0.44).max(0.0);
+        let is_end = i == 0 || i == post_count - 1;
+        let pw = if is_end { 0.34 } else { 0.20 };
+        let top = if is_end { h + 0.16 } else { rail_bot };
+        let (min_v, max_v) = if along_x {
+            (
+                Vec3::new(offset - pw * 0.5, plinth_h, -thick * 0.38),
+                Vec3::new(offset + pw * 0.5, top, thick * 0.38),
+            )
+        } else {
+            (
+                Vec3::new(-thick * 0.38, plinth_h, offset - pw * 0.5),
+                Vec3::new(thick * 0.38, top, offset + pw * 0.5),
+            )
+        };
+        push_box_bounds(&mut tris, min_v, max_v, if is_end { cap } else { color }, MAT_STONE, 0.0);
+    }
     tris
 }
 
@@ -1921,18 +1992,28 @@ pub fn build_loot_drop_orb(color: Rgb, pulse: f32) -> Vec<Triangle3D> {
 
 /// Fractured masonry wall hinting at a hidden destroyable / illusory passage.
 pub fn build_destroyable_wall(width: f32, height: f32, depth: f32, color: Rgb) -> Vec<Triangle3D> {
-    let mut tris = build_wall_block(width, height, depth, color.scale(0.92), MAT_STONE);
-    // Subtle dark masonry fracture seam visible on both faces
+    let mut tris = build_wall_block(width, height, depth, color.scale(0.92), MAT_CRACKED_STONE);
+    // Recessed dark jagged fissure seam visible from both sides
     let h = sanitize_dim(height, 1.5, 20.0, 4.5);
     let d = sanitize_dim(depth, 0.3, 6.0, 1.2);
     push_oriented_box(
         &mut tris,
-        Vec3::new(-0.35, h * 0.12, 0.0),
-        Vec3::new(0.28, h * 0.84, 0.0),
+        Vec3::new(-0.35, h * 0.10, 0.0),
+        Vec3::new(0.18, h * 0.52, 0.0),
+        0.10,
+        d * 0.54,
+        Rgb::new(18, 15, 20),
+        MAT_CRACKED_STONE,
+        0.0,
+    );
+    push_oriented_box(
+        &mut tris,
+        Vec3::new(0.18, h * 0.52, 0.0),
+        Vec3::new(-0.22, h * 0.88, 0.0),
         0.09,
-        d * 0.53,
-        Rgb::new(22, 18, 24),
-        MAT_STONE,
+        d * 0.54,
+        Rgb::new(18, 15, 20),
+        MAT_CRACKED_STONE,
         0.0,
     );
     tris
@@ -2675,10 +2756,23 @@ pub enum WeaponMeshKind {
     BurialScythe = 28,
     CalderaTwinEdge = 29,
     ThreadedIronCane = 30,
+    StormcallerGlaive = 31,
+    EmberwyrmFang = 32,
+    MirewitchKris = 33,
+    DrownedKingsAnchor = 34,
+    SunpiercerLongbow = 35,
+    GallowsropeLash = 36,
+    WidowsCandleblade = 37,
+    NightfallKatana = 38,
+    GravewardenHalberd = 39,
+    ColossusCleaver = 40,
+    StormbreakerAxe = 41,
+    HollowmereRapier = 42,
+    PhantomCenser = 43,
 }
 
 impl WeaponMeshKind {
-    pub const ALL: [Self; 31] = [
+    pub const ALL: [Self; 44] = [
         Self::ForgottenBlade,
         Self::WatchersSword,
         Self::RustedClaymore,
@@ -2710,7 +2804,40 @@ impl WeaponMeshKind {
         Self::BurialScythe,
         Self::CalderaTwinEdge,
         Self::ThreadedIronCane,
+        Self::StormcallerGlaive,
+        Self::EmberwyrmFang,
+        Self::MirewitchKris,
+        Self::DrownedKingsAnchor,
+        Self::SunpiercerLongbow,
+        Self::GallowsropeLash,
+        Self::WidowsCandleblade,
+        Self::NightfallKatana,
+        Self::GravewardenHalberd,
+        Self::ColossusCleaver,
+        Self::StormbreakerAxe,
+        Self::HollowmereRapier,
+        Self::PhantomCenser,
     ];
+
+    /// Hand-built mesh a unique weapon is forged from (itself for the others).
+    #[inline]
+    pub const fn base_kind(self) -> Self {
+        match self {
+            Self::StormcallerGlaive => Self::CryptSpear,
+            Self::EmberwyrmFang => Self::RustedClaymore,
+            Self::MirewitchKris => Self::BloodlettingDirk,
+            Self::DrownedKingsAnchor => Self::OssuaryMaul,
+            Self::SunpiercerLongbow => Self::FrostpeakLongbow,
+            Self::GallowsropeLash => Self::ThornedBloodWhip,
+            Self::WidowsCandleblade | Self::NightfallKatana => Self::WatchersSword,
+            Self::GravewardenHalberd => Self::CryptSpear,
+            Self::ColossusCleaver => Self::AshCleaver,
+            Self::StormbreakerAxe => Self::OssuaryMaul,
+            Self::HollowmereRapier => Self::ParryingMisericorde,
+            Self::PhantomCenser => Self::CursedCenser,
+            k => k,
+        }
+    }
 
     #[inline]
     pub fn from_index(idx: usize) -> Self {
@@ -2725,7 +2852,7 @@ impl WeaponMeshKind {
     #[inline]
     pub const fn is_forward_crossbow(self) -> bool {
         matches!(
-            self,
+            self.base_kind(),
             Self::BoneCrossbow | Self::RepeatingCrossbow | Self::VolcanicSiegeArbalest
         )
     }
@@ -2740,6 +2867,9 @@ pub fn build_weapon_mesh(kind: WeaponMeshKind) -> Vec<Triangle3D> {
 }
 
 pub fn build_weapon_mesh_transformed(kind: WeaponMeshKind, transformed: bool) -> Vec<Triangle3D> {
+    if kind.base_kind() != kind {
+        return build_unique_weapon_mesh(kind, transformed);
+    }
     let mut tris = Vec::with_capacity(64);
 
     match kind {
@@ -3052,9 +3182,152 @@ pub fn build_weapon_mesh_transformed(kind: WeaponMeshKind, transformed: bool) ->
                 push_frustum_prism(&mut tris, Vec3::new(0.0, 0.10, 0.0), Vec3::new(0.0, 1.04, 0.0), 0.026, 0.016, 6, true, true, Rgb::WHITE, MAT_POLISHED_METAL, 0.0);
             }
         }
+        // Unique weapons are built from their base kind (see `build_unique_weapon_mesh`).
+        _ => {}
     }
 
     tris
+}
+
+/// Unique weapons: their base mesh re-forged in new metal with a glowing inlay and a gem
+/// set where the blade meets the hilt.
+fn build_unique_weapon_mesh(kind: WeaponMeshKind, transformed: bool) -> Vec<Triangle3D> {
+    if let Some(tris) = build_custom_unique_mesh(kind) {
+        return tris;
+    }
+    let base = kind.base_kind();
+    let mut tris = build_weapon_mesh_transformed(base, transformed);
+    let (metal, accent, glow) = match kind {
+        WeaponMeshKind::StormcallerGlaive => (Rgb::new(196, 214, 240), Rgb::new(120, 180, 255), 0.55),
+        WeaponMeshKind::EmberwyrmFang => (Rgb::new(70, 52, 46), Rgb::new(255, 120, 40), 0.75),
+        WeaponMeshKind::MirewitchKris => (Rgb::new(120, 150, 130), Rgb::new(150, 255, 210), 0.5),
+        WeaponMeshKind::DrownedKingsAnchor => (Rgb::new(70, 96, 104), Rgb::new(90, 200, 220), 0.35),
+        WeaponMeshKind::SunpiercerLongbow => (Rgb::new(236, 200, 110), Rgb::new(255, 236, 160), 0.6),
+        WeaponMeshKind::PhantomCenser => (Rgb::new(120, 150, 170), Rgb::new(130, 220, 255), 0.8),
+        _ => (Rgb::new(90, 60, 56), Rgb::new(220, 40, 50), 0.35),
+    };
+    let (b0, tip) = weapon_blade_tip_local(base, transformed);
+    let axis = (tip - b0).normalize_or_zero();
+    let len = (tip - b0).length().max(0.1);
+    for t in &mut tris {
+        let reforged = matches!(t.material, MAT_METAL | MAT_POLISHED_METAL | MAT_ICE)
+            || (kind == WeaponMeshKind::SunpiercerLongbow && t.material == MAT_WOOD);
+        if reforged {
+            // Blade metal takes the new colour; its core along the edge line glows.
+            let c = (t.v[0] + t.v[1] + t.v[2]) / 3.0;
+            let along = (c - b0).dot(axis) / len;
+            let off = (c - b0 - axis * (c - b0).dot(axis)).length();
+            t.color = metal;
+            t.material = MAT_POLISHED_METAL;
+            if along > 0.15 && along < 1.02 && off < 0.035 {
+                t.color = accent;
+                t.emissive = t.emissive.max(glow);
+            }
+        }
+    }
+    push_octahedron(&mut tris, b0 + axis * 0.02, 0.055, 0.07, accent, MAT_EMISSIVE, 1.6);
+    push_octahedron(&mut tris, b0 + axis * (len * 0.55), 0.03, 0.04, accent, MAT_EMISSIVE, 1.2);
+    tris
+}
+
+/// Unique weapons with a shape of their own (they keep their base weapon's moveset, reach
+/// and grip, so their blades stay within the base's hit segment).
+fn build_custom_unique_mesh(kind: WeaponMeshKind) -> Option<Vec<Triangle3D>> {
+    let mut t: Vec<Triangle3D> = Vec::with_capacity(96);
+    let steel = Rgb::new(196, 200, 208);
+    match kind {
+        WeaponMeshKind::NightfallKatana => {
+            // Cord-wrapped grip, round tsuba and a gently curved single-edged blade.
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.30, 0.0), Vec3::new(0.0, 0.06, 0.0), 0.024, 0.024, 6, true, true, Rgb::new(28, 22, 28), MAT_CLOTH, 0.0);
+            for k in 0..5 {
+                let y = -0.25 + k as f32 * 0.065;
+                push_octahedron(&mut t, Vec3::new(0.0, y, 0.0), 0.029, 0.022, Rgb::new(150, 30, 44), MAT_CLOTH, 0.0);
+            }
+            push_octahedron(&mut t, Vec3::new(0.0, -0.32, 0.0), 0.03, 0.025, Rgb::new(60, 52, 44), MAT_METAL, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, 0.06, 0.0), Vec3::new(0.0, 0.085, 0.0), 0.075, 0.075, 10, true, true, Rgb::new(64, 54, 42), MAT_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.022, 0.085, -0.012), Vec3::new(0.022, 0.13, 0.012), Rgb::GOLD, MAT_POLISHED_METAL, 0.0);
+            let n = 8;
+            let p = |u: f32| Vec3::new(0.055 * u * u, 0.12 + 1.0 * u, 0.0);
+            for i in 0..n {
+                let (u0, u1) = (i as f32 / n as f32, (i + 1) as f32 / n as f32);
+                let w = 0.027 * (1.0 - 0.3 * u0);
+                push_oriented_box_basis(&mut t, p(u0), p(u1), Vec3::Z, w, 0.008, steel, MAT_POLISHED_METAL, 0.0);
+                // Tempered edge line (hamon) on the cutting side.
+                let e = Vec3::new(w * 0.85, 0.0, 0.0);
+                push_oriented_box_basis(&mut t, p(u0) + e, p(u1) + e, Vec3::Z, 0.004, 0.009, Rgb::new(240, 240, 250), MAT_POLISHED_METAL, 0.15);
+            }
+            push_frustum_prism(&mut t, p(1.0), p(1.0) + Vec3::new(0.03, 0.07, 0.0), 0.02, 0.0, 4, true, false, steel, MAT_POLISHED_METAL, 0.0);
+        }
+        WeaponMeshKind::GravewardenHalberd => {
+            // Ash haft, axe blade, rear hook and a long top spike.
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.62, 0.0), Vec3::new(0.0, 1.30, 0.0), 0.026, 0.024, 6, true, true, Rgb::new(96, 74, 52), MAT_WOOD, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.62, 0.0), Vec3::new(0.0, -0.76, 0.0), 0.03, 0.0, 4, true, false, Rgb::IRON, MAT_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.04, 1.18, -0.04), Vec3::new(0.04, 1.34, 0.04), Rgb::IRON, MAT_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(0.03, 1.16, -0.012), Vec3::new(0.22, 1.42, 0.012), steel, MAT_POLISHED_METAL, 0.0);
+            push_oriented_box_basis(&mut t, Vec3::new(0.24, 1.08, 0.0), Vec3::new(0.27, 1.50, 0.0), Vec3::Z, 0.025, 0.013, Rgb::new(230, 232, 240), MAT_POLISHED_METAL, 0.0);
+            push_oriented_box_basis(&mut t, Vec3::new(-0.03, 1.32, 0.0), Vec3::new(-0.19, 1.26, 0.0), Vec3::Z, 0.022, 0.012, Rgb::IRON, MAT_METAL, 0.0);
+            push_oriented_box_basis(&mut t, Vec3::new(-0.19, 1.26, 0.0), Vec3::new(-0.21, 1.38, 0.0), Vec3::Z, 0.016, 0.012, Rgb::IRON, MAT_METAL, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, 1.34, 0.0), Vec3::new(0.0, 1.76, 0.0), 0.04, 0.0, 4, true, false, steel, MAT_POLISHED_METAL, 0.0);
+        }
+        WeaponMeshKind::ColossusCleaver => {
+            // A riveted iron slab on a long two-handed grip.
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.40, 0.0), Vec3::new(0.0, 0.10, 0.0), 0.038, 0.04, 6, true, true, Rgb::new(40, 34, 30), MAT_CLOTH, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.40, 0.0), Vec3::new(0.0, -0.47, 0.0), 0.06, 0.06, 8, true, true, Rgb::IRON, MAT_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.17, 0.08, -0.055), Vec3::new(0.24, 0.18, 0.055), Rgb::new(70, 66, 62), MAT_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.11, 0.18, -0.042), Vec3::new(0.25, 1.50, 0.042), Rgb::new(92, 86, 80), MAT_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(0.25, 0.20, -0.02), Vec3::new(0.285, 1.48, 0.02), Rgb::new(210, 206, 198), MAT_POLISHED_METAL, 0.0);
+            for k in 0..5 {
+                let y = 0.32 + k as f32 * 0.25;
+                for z in [-0.046f32, 0.046] {
+                    push_octahedron(&mut t, Vec3::new(0.02, y, z), 0.022, 0.022, Rgb::new(150, 120, 90), MAT_METAL, 0.0);
+                }
+            }
+        }
+        WeaponMeshKind::StormbreakerAxe => {
+            // Crescent greataxe: haft, socket, a planar crescent blade with glowing storm edge.
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.40, 0.0), Vec3::new(0.0, 1.30, 0.0), 0.036, 0.04, 6, true, true, Rgb::new(70, 54, 42), MAT_WOOD, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.06, 0.94, -0.06), Vec3::new(0.06, 1.24, 0.06), Rgb::new(130, 144, 168), MAT_POLISHED_METAL, 0.0);
+            let n = 8;
+            let arc = |a: f32, r: f32| Vec3::new(0.08 + r * a.cos(), 1.09 + r * 1.15 * a.sin(), 0.0);
+            for i in 0..n {
+                let a0 = -1.15 + 2.3 * i as f32 / n as f32;
+                let a1 = -1.15 + 2.3 * (i + 1) as f32 / n as f32;
+                push_quad(&mut t, arc(a0, 0.10), arc(a0, 0.30), arc(a1, 0.30), arc(a1, 0.10), Rgb::new(150, 164, 186), MAT_POLISHED_METAL, 0.0, true);
+                push_oriented_box_basis(&mut t, arc(a0, 0.30), arc(a1, 0.30), Vec3::Z, 0.016, 0.014, Rgb::new(170, 215, 255), MAT_EMISSIVE, 0.7);
+            }
+            push_frustum_prism(&mut t, Vec3::new(-0.05, 1.09, 0.0), Vec3::new(-0.24, 1.09, 0.0), 0.035, 0.0, 4, true, false, Rgb::new(130, 144, 168), MAT_POLISHED_METAL, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, 1.24, 0.0), Vec3::new(0.0, 1.42, 0.0), 0.03, 0.0, 4, true, false, Rgb::new(130, 144, 168), MAT_POLISHED_METAL, 0.0);
+        }
+        WeaponMeshKind::HollowmereRapier => {
+            // Swept-hilt rapier: knuckle bow, ring guard and a long needle blade.
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.13, 0.0), Vec3::new(0.0, 0.07, 0.0), 0.019, 0.02, 6, true, true, Rgb::new(40, 34, 44), MAT_CLOTH, 0.0);
+            push_octahedron(&mut t, Vec3::new(0.0, -0.15, 0.0), 0.032, 0.03, Rgb::new(200, 210, 226), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.11, 0.065, -0.012), Vec3::new(0.11, 0.085, 0.012), Rgb::new(200, 210, 226), MAT_POLISHED_METAL, 0.0);
+            push_oriented_box_basis(&mut t, Vec3::new(0.10, 0.075, 0.0), Vec3::new(0.06, -0.13, 0.0), Vec3::Z, 0.008, 0.008, Rgb::new(200, 210, 226), MAT_POLISHED_METAL, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, 0.085, 0.0), Vec3::new(0.0, 0.10, 0.0), 0.05, 0.05, 10, false, false, Rgb::new(200, 210, 226), MAT_POLISHED_METAL, 0.0);
+            push_frustum_prism(&mut t, Vec3::new(0.0, 0.10, 0.0), Vec3::new(0.0, 1.02, 0.0), 0.016, 0.0, 4, true, false, Rgb::new(214, 236, 250), MAT_POLISHED_METAL, 0.12);
+            push_octahedron(&mut t, Vec3::new(0.0, 0.09, 0.0), 0.022, 0.03, Rgb::new(150, 225, 255), MAT_EMISSIVE, 1.2);
+        }
+        WeaponMeshKind::WidowsCandleblade => {
+            // Black-steel sword with three burning funeral candles on its guard.
+            push_frustum_prism(&mut t, Vec3::new(0.0, -0.16, 0.0), Vec3::new(0.0, 0.09, 0.0), 0.026, 0.03, 6, true, true, Rgb::new(30, 26, 30), MAT_CLOTH, 0.0);
+            push_octahedron(&mut t, Vec3::new(0.0, -0.19, 0.0), 0.045, 0.05, Rgb::new(170, 170, 180), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(&mut t, Vec3::new(-0.18, 0.08, -0.03), Vec3::new(0.18, 0.12, 0.03), Rgb::new(44, 40, 46), MAT_METAL, 0.0);
+            for x in [-0.15f32, 0.0, 0.15] {
+                let z = if x == 0.0 { -0.045 } else { 0.0 };
+                push_frustum_prism(&mut t, Vec3::new(x, 0.12, z), Vec3::new(x, 0.20, z), 0.016, 0.014, 6, true, true, Rgb::new(236, 226, 200), MAT_STONE, 0.0);
+                push_box_bounds(&mut t, Vec3::new(x - 0.008, 0.07, z - 0.006), Vec3::new(x + 0.008, 0.12, z + 0.006), Rgb::new(236, 226, 200), MAT_STONE, 0.0);
+                push_octahedron(&mut t, Vec3::new(x, 0.225, z), 0.012, 0.026, Rgb::new(255, 200, 110), MAT_EMISSIVE, 1.8);
+            }
+            push_box_bounds(&mut t, Vec3::new(-0.045, 0.12, -0.016), Vec3::new(0.045, 0.90, 0.016), Rgb::new(34, 32, 38), MAT_POLISHED_METAL, 0.0);
+            for sx in [-0.047f32, 0.047] {
+                push_box_bounds(&mut t, Vec3::new(sx - 0.004, 0.14, -0.012), Vec3::new(sx + 0.004, 0.88, 0.012), Rgb::new(255, 220, 150), MAT_EMISSIVE, 0.45);
+            }
+            push_frustum_prism(&mut t, Vec3::new(0.0, 0.90, 0.0), Vec3::new(0.0, 1.07, 0.0), 0.048, 0.0, 4, true, false, Rgb::new(34, 32, 38), MAT_POLISHED_METAL, 0.0);
+        }
+        _ => return None,
+    }
+    Some(t)
 }
 
 pub fn build_slash_ribbon(arc_points: &[Vec3], width: f32, color: Rgb) -> Vec<Triangle3D> {
@@ -3166,10 +3439,17 @@ pub enum ArmorMeshStyle {
     PaleScholarRobes = 6,
     FrostfangIceplate = 7,
     CalderaObsidianPlate = 8,
+    WandererLeather = 9,
+    MourningGarb = 10,
+    LanternKeeperCoat = 11,
+    GallowsKnightArmor = 12,
+    StormwardPlate = 13,
+    FenwardenScale = 14,
+    CrownguardGilded = 15,
 }
 
 impl ArmorMeshStyle {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 16] = [
         Self::TatteredShroud,
         Self::AshenKnightPlate,
         Self::WeepingCryptRobes,
@@ -3179,6 +3459,13 @@ impl ArmorMeshStyle {
         Self::PaleScholarRobes,
         Self::FrostfangIceplate,
         Self::CalderaObsidianPlate,
+        Self::WandererLeather,
+        Self::MourningGarb,
+        Self::LanternKeeperCoat,
+        Self::GallowsKnightArmor,
+        Self::StormwardPlate,
+        Self::FenwardenScale,
+        Self::CrownguardGilded,
     ];
 
     #[inline]
@@ -3192,6 +3479,13 @@ impl ArmorMeshStyle {
             5 => Self::SepulcherLordRegalia,
             6 => Self::PaleScholarRobes,
             7 => Self::FrostfangIceplate,
+            9 => Self::WandererLeather,
+            10 => Self::MourningGarb,
+            11 => Self::LanternKeeperCoat,
+            12 => Self::GallowsKnightArmor,
+            13 => Self::StormwardPlate,
+            14 => Self::FenwardenScale,
+            15 => Self::CrownguardGilded,
             _ => Self::CalderaObsidianPlate,
         }
     }
@@ -3275,8 +3569,43 @@ pub struct ActorPose {
     pub boots_style: Option<ArmorMeshStyle>,
     /// Cosmetic Cape style `0..=9` matching `CapeId` (when `None`, renders default cloak for `armor_style`).
     pub cape_style: Option<u8>,
-    /// Continuous world clock in seconds for animated fire/water/magma/void capes.
+    /// Continuous world clock in seconds for animated fire/water/magma/void capes & idle breathing.
     pub anim_time: f32,
+    /// Smoothed `[0.0, 1.0]` locomotion blend (0 = idle, 1 = moving).
+    pub move_blend: f32,
+    /// Smoothed `[0.0, 1.0]` sprint intensity (0 = walk/jog, 1 = full sprint).
+    pub sprint_blend: f32,
+    /// True when the actor is airborne (jumping or falling).
+    pub airborne: bool,
+    /// Vertical velocity (m/s) when airborne for jump tuck vs falling brace.
+    pub vel_y: f32,
+    /// `[0.0, 1.0]` springy knee-bend landing impact squash.
+    pub land_squash: f32,
+    /// Climbing pose mode: `0 = None, 1 = LedgeHang, 2 = PoleClimb, 3 = PoleSlide, 4 = WallClimb`.
+    pub climb_mode: u8,
+    /// Continuous climbing cycle phase (radians) for hand-over-hand & ladder climbing.
+    pub climb_phase: f32,
+    /// `[0.0, 1.0]` item-use animation progress (drinking flask or throwing bomb).
+    pub use_item_t: f32,
+    /// True if the active item-use is an overhand throw (firebomb/flashbang/dagger) vs drinking.
+    pub use_item_is_throw: bool,
+    /// True when the right hand is unequipped (bare-fist unarmed combat).
+    pub unarmed: bool,
+    /// True when the player explicitly toggles Two-Handing (`X`) on any right-hand weapon.
+    pub force_two_handed: bool,
+    /// Per-slot armor unequip flags `[Head, Torso, Gloves, Legs, Boots]`.
+    pub unequipped_slots: [bool; 5],
+    /// Base clothes style index (`0..=5`) shown when Torso/Legs are unequipped.
+    pub clothes_style: u8,
+    /// Sculpted 3D hairstyle index (`0..=7`) shown when Head armor is unequipped.
+    pub hair_style: u8,
+    /// Hair color RGB for the sculpted 3D hairstyle.
+    pub hair_color: Rgb,
+    /// Per-foot ground/stair IK vertical offsets (m) when grounded on steps or slopes.
+    pub left_foot_ik_dy: f32,
+    pub right_foot_ik_dy: f32,
+    /// Hand lantern raised at arm's length in the left hand (lowered while the left hand is busy).
+    pub hand_lantern: bool,
 }
 
 impl Default for ActorPose {
@@ -3312,6 +3641,24 @@ impl Default for ActorPose {
             boots_style: None,
             cape_style: None,
             anim_time: 0.0,
+            move_blend: 0.0,
+            sprint_blend: 0.0,
+            airborne: false,
+            vel_y: 0.0,
+            land_squash: 0.0,
+            climb_mode: 0,
+            climb_phase: 0.0,
+            use_item_t: 0.0,
+            use_item_is_throw: false,
+            unarmed: false,
+            force_two_handed: false,
+            unequipped_slots: [false; 5],
+            clothes_style: 0,
+            hair_style: 1,
+            hair_color: Rgb::new(32, 30, 38),
+            left_foot_ik_dy: 0.0,
+            right_foot_ik_dy: 0.0,
+            hand_lantern: false,
         }
     }
 }
@@ -3455,6 +3802,8 @@ struct PlayerRigPose {
     torso_pitch: f32,
     torso_yaw: f32,
     torso_roll: f32,
+    head_pitch: f32,
+    head_yaw: f32,
     r_pitch: f32,
     r_yaw: f32,
     r_roll: f32,
@@ -3467,8 +3816,84 @@ struct PlayerRigPose {
     l_elbow_bend: f32,
     two_handed: bool,
     offhand_grip_local: Vec3,
-    roll_crouch_y: f32,
+    /// Two-handed melee: right-hand grip & weapon rotation (upper-body frame), arms by IK.
+    two_hand_grip: Option<(Vec3, glam::Quat)>,
+    /// Dodge-roll crouch weight (hips low, knees bent, arms in).
+    roll_crouch: f32,
+    /// Dodge-roll tuck weight (feet off the ground, knees to chest: a ball).
+    roll_tuck: f32,
+    /// Forward somersault angle of the tucked body (0..TAU).
     roll_pitch: f32,
+    /// The hand lantern is held out in front (left arm extended).
+    lantern_held: bool,
+}
+
+/// Timing of the player dodge roll for `roll_t` in `[0, 1]`.
+#[derive(Debug, Clone, Copy, Default)]
+struct RollPhases {
+    crouch: f32,
+    tuck: f32,
+    spin: f32,
+}
+
+fn player_roll_phases(roll_t: f32, roll_tier: u8) -> RollPhases {
+    let t = sanitize_unit(roll_t);
+    if t <= 0.001 {
+        return RollPhases::default();
+    }
+    // Heavier rolls spend longer getting down and back up.
+    let (down, spin_end, rise) = match roll_tier {
+        2 => (0.20, 0.78, 0.22),
+        1 => (0.16, 0.74, 0.24),
+        _ => (0.13, 0.70, 0.26),
+    };
+    let crouch = smoothstep01(t / down) * (1.0 - smoothstep01((t - (1.0 - rise)) / rise));
+    let tuck = smoothstep01((t - down * 0.5) / down) * (1.0 - smoothstep01((t - (spin_end - 0.12)) / 0.16));
+    let spin = smoothstep01((t - down * 0.6) / (spin_end - down * 0.6)) * TAU;
+    RollPhases { crouch, tuck, spin }
+}
+
+/// Somersault transform for the dodge roll: the tucked body spins about its own center and is
+/// kept in contact with the ground (lowest of a few padded body points rests on y = 0), so the
+/// roll neither sinks into the floor nor floats above it.
+fn player_roll_transform(rig: &PlayerRigPose) -> Option<Mat4> {
+    if rig.roll_pitch.abs() <= 1e-4 {
+        return None;
+    }
+    let k = rig.roll_tuck;
+    let c = rig.roll_crouch;
+    let hip_y = (0.86 + rig.hip_drop).max(0.48);
+    let torso = Mat4::from_translation(Vec3::new(0.0, hip_y, rig.step_z))
+        * Mat4::from_rotation_y(rig.torso_yaw)
+        * Mat4::from_rotation_x(rig.torso_pitch)
+        * Mat4::from_rotation_z(rig.torso_roll);
+    let tp = |x: f32, y: f32, z: f32| torso.transform_point3(Vec3::new(x, y, z));
+    let foot = |sx: f32| {
+        Vec3::new(sx * 0.14, 0.04, 0.0)
+            .lerp(Vec3::new(sx * 0.15, 0.04, 0.12), c)
+            .lerp(Vec3::new(sx * 0.13, hip_y - 0.20, 0.30), k)
+    };
+    let knee = |sx: f32| Vec3::new(sx * 0.14, hip_y - 0.42 + 0.50 * c + 0.06 * k, 0.04 + 0.16 * c + 0.18 * k);
+    // (point, padding radius)
+    let pts = [
+        (tp(0.0, 0.0, 0.0), 0.20),
+        (tp(0.0, 0.40, -0.18), 0.08),
+        (tp(0.0, 0.78, 0.02), 0.14),
+        (tp(0.28, 0.50, 0.0), 0.10),
+        (tp(-0.28, 0.50, 0.0), 0.10),
+        (knee(1.0), 0.08),
+        (knee(-1.0), 0.08),
+        (foot(1.0), 0.04),
+        (foot(-1.0), 0.04),
+    ];
+    let center = (pts[0].0 + pts[2].0 + pts[5].0 + pts[6].0) * 0.25;
+    let spin = Mat4::from_rotation_x(rig.roll_pitch);
+    let lowest = pts
+        .iter()
+        .map(|(p, r)| spin.transform_vector3(*p - center).y - r)
+        .fold(f32::INFINITY, f32::min);
+    let world_c = Vec3::new(0.0, -lowest, center.z);
+    Some(Mat4::from_translation(world_c) * spin * Mat4::from_translation(-center))
 }
 
 #[inline]
@@ -4921,11 +5346,92 @@ fn weapon_attack_keyframes(
     }
 }
 
+/// One-handed weapon guard (no shield in hand): blade raised across the body in front of the
+/// chest, edge toward the enemy. Returns `(keyframe, l_pitch, l_roll, l_elbow_bend)`.
+fn one_hand_weapon_guard(kind: WeaponAnimKind, unarmed: bool) -> (SwingKeyframe, f32, f32, f32) {
+    let body = |hip_drop: f32, torso_pitch: f32, torso_yaw: f32| SwingKeyframe {
+        hip_drop,
+        step_z: -0.02,
+        torso_pitch,
+        torso_yaw,
+        torso_roll: 0.0,
+        r_pitch: 0.0,
+        r_yaw: 0.0,
+        r_roll: 0.0,
+        r_elbow: 0.0,
+        w_pitch: 0.0,
+        w_yaw: 0.0,
+        w_roll: 0.0,
+    };
+    if unarmed {
+        // Boxer's guard: both fists up before the chin.
+        let mut k = body(-0.06, 0.10, -0.12);
+        k.r_pitch = -1.05;
+        k.r_yaw = 0.30;
+        k.r_roll = 0.15;
+        k.r_elbow = 1.85;
+        k.w_pitch = 0.4;
+        return (k, -1.05, -0.30, 1.85);
+    }
+    let mut k = body(-0.06, 0.10, -0.16);
+    // Hand before the right chest, forearm up, blade rising up-left past the face.
+    k.r_pitch = -1.02;
+    k.r_yaw = 0.32;
+    k.r_roll = 0.12;
+    k.r_elbow = 1.10;
+    k.w_pitch = 0.18;
+    k.w_yaw = 0.0;
+    k.w_roll = -0.85;
+    match kind {
+        WeaponAnimKind::DaggerFlurry => {
+            // Dagger held high and level, ready to deflect.
+            k.r_pitch = -1.15;
+            k.r_elbow = 1.35;
+            k.w_roll = -1.35;
+            k.w_pitch = 0.05;
+        }
+        WeaponAnimKind::WhipLash | WeaponAnimKind::ArcaneCenser => {
+            k.r_elbow = 1.25;
+            k.w_roll = -1.10;
+        }
+        WeaponAnimKind::BowDraw | WeaponAnimKind::CrossbowAim => {
+            // Frame held across the body.
+            k.r_pitch = -0.95;
+            k.w_roll = -1.30;
+            k.w_pitch = 0.0;
+        }
+        WeaponAnimKind::PolearmThrust | WeaponAnimKind::PolearmReap => {
+            // One-handed haft held upright before the body.
+            k.w_roll = -0.35;
+            k.w_pitch = 0.10;
+        }
+        _ => {}
+    }
+    // Free left arm drawn back for balance.
+    (k, 0.30, 0.32, 0.55)
+}
+
 fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
     let walk_phase = sanitize_phase(pose.walk_phase);
     let stride = walk_phase.sin();
+    let anim_t = if pose.anim_time.is_finite() {
+        pose.anim_time
+    } else {
+        0.0
+    };
+    let move_b = if pose.move_blend > 0.001 {
+        sanitize_unit(pose.move_blend)
+    } else if walk_phase.abs() > 1e-4 {
+        1.0
+    } else {
+        0.0
+    };
+    let sprint_b = sanitize_unit(pose.sprint_blend);
+    let land_sq = sanitize_unit(pose.land_squash);
     let stagger = sanitize_unit(pose.stagger_t);
     let atk = sanitize_unit(pose.attack_t);
+    let breath = (anim_t * 2.55).sin();
+    let sway = (anim_t * 1.15).sin();
     let weight = if pose.weapon_weight.is_finite() {
         pose.weapon_weight.clamp(1.5, 24.0)
     } else {
@@ -4937,6 +5443,7 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
         weapon_idle_keyframe(pose.weapon_anim, weight_norm);
 
     let mut kf = idle_kf;
+    let mut is_idle_loco = false;
     let attack_tag = if pose.attack_kind_tag != 0 {
         pose.attack_kind_tag
     } else {
@@ -5003,17 +5510,52 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
             kf.w_pitch += tremor * 1.4;
         }
     } else {
-        // Subtle natural locomotion counter-swing on idle weapon carry
-        kf.r_pitch += stride * (0.28 - weight_norm * 0.12);
-        kf.torso_pitch += 0.06 * stride.abs();
+        // Fluid idle breathing + smooth walk-to-sprint locomotion counter-swing!
+        is_idle_loco = true;
+        let idle_w = (1.0 - move_b).clamp(0.0, 1.0);
+        kf.hip_drop += breath * 0.012 * idle_w;
+        kf.torso_pitch += breath * 0.025 * idle_w;
+        kf.torso_roll += sway * 0.022 * idle_w;
+        kf.r_pitch += breath * 0.035 * idle_w;
+        kf.r_elbow += breath * 0.030 * idle_w;
+
+        let stride_amp = (0.28 + sprint_b * 0.34 - weight_norm * 0.12).max(0.14);
+        kf.r_pitch += stride * stride_amp * move_b;
+        kf.r_elbow += sprint_b * 0.28 * move_b;
+        kf.torso_pitch += (0.07 * stride.abs() + sprint_b * 0.24) * move_b;
+        kf.torso_yaw -= stride * (0.08 + sprint_b * 0.14) * move_b;
+        kf.torso_roll += stride * (0.04 + sprint_b * 0.05) * move_b;
+        kf.hip_drop -= sprint_b * 0.05 * move_b;
     }
 
-    let mut l_pitch = -stride * 0.35;
-    let mut l_roll = 0.0f32;
-    let mut l_elbow_bend = 0.45f32;
-    let mut two_handed = default_two_handed
-        && !pose.guard
+    // Body motion added by breathing / walking (re-applied on top of two-handed weapon poses).
+    let loco_body = if is_idle_loco {
+        [
+            kf.hip_drop - idle_kf.hip_drop,
+            kf.step_z - idle_kf.step_z,
+            kf.torso_pitch - idle_kf.torso_pitch,
+            kf.torso_yaw - idle_kf.torso_yaw,
+            kf.torso_roll - idle_kf.torso_roll,
+        ]
+    } else {
+        [0.0; 5]
+    };
+    // Guard with the shield only when one is in hand and we are not two-handing; otherwise
+    // the weapon itself blocks.
+    let shield_guard = pose.guard && pose.has_shield && !pose.force_two_handed;
+    let weapon_guard = pose.guard && !shield_guard;
+
+    let mut l_pitch = -stride * (0.35 + sprint_b * 0.38) * move_b + breath * 0.03 * (1.0 - move_b);
+    let mut l_roll = 0.04 * (1.0 - move_b);
+    let mut l_elbow_bend = 0.45 + sprint_b * 0.48 * move_b + breath * 0.03 * (1.0 - move_b);
+    let mut head_pitch = -kf.torso_pitch * 0.55 + breath * 0.02 * (1.0 - move_b);
+    let head_yaw = -kf.torso_yaw * 0.35 + sway * 0.05 * (1.0 - move_b);
+    let mut two_handed = (default_two_handed || pose.force_two_handed)
+        && !pose.unarmed
+        && !shield_guard
         && stagger <= 0.001
+        && pose.climb_mode == 0
+        && pose.use_item_t <= 0.001
         && pose.left_weapon_mesh.is_none()
         && pose.left_attack_t <= 0.001
         && !pose.charge_is_magic;
@@ -5049,7 +5591,28 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
         kf.step_z += 0.16 * arc;
     }
 
-    if pose.guard {
+    // Hand lantern: left arm stretched out in front, lantern hanging from the fist. Lowered
+    // while the left hand guards, bashes, casts, climbs, rolls, uses an item or is staggered,
+    // and during the swings of weapons that need both hands.
+    let lantern_held = pose.hand_lantern
+        && !pose.guard
+        && !pose.force_two_handed
+        && pose.left_attack_t <= 0.001
+        && !(pose.charge_t > 0.001 && pose.charge_is_magic)
+        && pose.climb_mode == 0
+        && pose.roll_t <= 0.001
+        && pose.use_item_t <= 0.001
+        && stagger <= 0.001
+        && !(atk > 0.001 && two_handed);
+    if lantern_held {
+        two_handed = false;
+        let sway = stride * 0.06 * move_b + breath * 0.015 * (1.0 - move_b);
+        l_pitch = -1.30 + sway - sprint_b * 0.12 * move_b;
+        l_roll = -0.04;
+        l_elbow_bend = 0.06;
+    }
+
+    if shield_guard {
         two_handed = false;
         l_pitch = -1.05;
         l_roll = -0.34;
@@ -5058,6 +5621,195 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
             kf.r_pitch = kf.r_pitch.min(-0.22);
         }
         kf.torso_pitch += 0.10;
+    } else if weapon_guard && !two_handed && atk <= 0.001 {
+        // One-handed weapon guard: the blade itself is raised across the body.
+        let (g, lp, lr, le) = one_hand_weapon_guard(pose.weapon_anim, pose.unarmed);
+        kf = g;
+        kf.hip_drop += loco_body[0];
+        kf.torso_yaw += loco_body[3] * 0.5;
+        l_pitch = lp;
+        l_roll = lr;
+        l_elbow_bend = le;
+    }
+
+    // Two-handed melee: pose the weapon itself and let both arms reach its handle.
+    let two_hand_family = if two_handed { two_hand_rig::family(pose.weapon_anim) } else { None };
+    let mut offhand_grip = offhand_grip;
+    let mut two_hand_grip: Option<(Vec3, glam::Quat)> = None;
+    if let Some(fam) = two_hand_family {
+        let idle = two_hand_rig::idle_pose(fam);
+        let gp = if weapon_guard {
+            two_hand_rig::guard_pose(fam)
+        } else if atk > 0.001 {
+            let w_end = if pose.windup_frac.is_finite() { pose.windup_frac.clamp(0.14, 0.52) } else { 0.28 };
+            let a_end = if pose.active_end_frac.is_finite() {
+                pose.active_end_frac.clamp(w_end + 0.12, 0.85)
+            } else {
+                0.65
+            };
+            let keys = two_hand_rig::attack_keys(fam, attack_tag);
+            if atk < w_end {
+                let u = (atk / w_end).clamp(0.0, 1.0);
+                two_hand_rig::blend(&idle, &keys[0], 1.0 - (1.0 - u).powf(1.8 + weight_norm * 1.1))
+            } else if atk < a_end {
+                let u = ((atk - w_end) / (a_end - w_end)).clamp(0.0, 1.0);
+                let snap = u.powf(0.72 - weight_norm * 0.12);
+                if snap < 0.52 {
+                    two_hand_rig::blend(&keys[0], &keys[1], smoothstep01(snap / 0.52))
+                } else {
+                    two_hand_rig::blend(&keys[1], &keys[2], smoothstep01((snap - 0.52) / 0.48))
+                }
+            } else {
+                let u = ((atk - a_end) / (1.0 - a_end).max(0.01)).clamp(0.0, 1.0);
+                let mut g = two_hand_rig::blend(&keys[2], &idle, smoothstep01(u));
+                // Heavier weapons dip and recoil before settling.
+                let overshoot = (u * PI).sin() * (0.04 + 0.14 * weight_norm) * (1.0 - u);
+                g.body[0] -= overshoot * 0.35;
+                g.body[2] += overshoot * 0.55;
+                g
+            }
+        } else if pose.charge_t > 0.001 && !pose.charge_is_magic {
+            let ct = smoothstep01(sanitize_unit(pose.charge_t));
+            let mut g = two_hand_rig::blend(&idle, &two_hand_rig::attack_keys(fam, 3)[0], ct);
+            g.body[0] -= 0.06 * ct;
+            g.grip.y += (sanitize_unit(pose.charge_t) * 38.0).sin() * 0.008 * ct;
+            g
+        } else {
+            let mut g = idle;
+            // Weapon rides the stride: slight bob and sway with each step.
+            g.grip.y += -stride.abs() * 0.03 * move_b + breath * 0.006 * (1.0 - move_b);
+            g.grip.x += stride * 0.02 * move_b;
+            g
+        };
+        offhand_grip = two_hand_rig::offhand_local(fam, pose.weapon_anim);
+        let gp = two_hand_rig::place(gp, offhand_grip);
+        kf.hip_drop = gp.body[0] + loco_body[0];
+        kf.step_z = gp.body[1] + loco_body[1];
+        kf.torso_pitch = gp.body[2] + loco_body[2];
+        kf.torso_yaw = gp.body[3] + loco_body[3];
+        kf.torso_roll = gp.body[4] + loco_body[4];
+        two_hand_grip = Some((gp.grip, gp.rot));
+    }
+
+    // Landing impact squash (springy knee-bend absorb)
+    if land_sq > 0.005 {
+        let sq = smoothstep01(land_sq);
+        kf.hip_drop -= sq * 0.15;
+        kf.torso_pitch += sq * 0.22;
+        head_pitch -= sq * 0.14;
+    }
+
+    // Airborne jump & falling balance posture
+    if pose.airborne && atk <= 0.001 && pose.climb_mode == 0 {
+        let vy = if pose.vel_y.is_finite() { pose.vel_y } else { 0.0 };
+        if vy > 0.5 {
+            // Rising jump: athletic upward momentum
+            kf.torso_pitch += 0.10;
+            l_pitch = lerpf(l_pitch, -0.85, 0.7);
+            l_roll = 0.22;
+            l_elbow_bend = 0.75;
+        } else {
+            // Falling: air-balance arms & braced forward torso
+            kf.torso_pitch += 0.16;
+            l_pitch = lerpf(l_pitch, -1.15, 0.75);
+            l_roll = 0.42;
+            l_elbow_bend = 0.50;
+            kf.r_roll -= 0.24;
+        }
+    }
+
+    // Climbing / Ledge-Hang / Pole-Slide full-body animations
+    if pose.climb_mode != 0 {
+        two_handed = false;
+        let cp = sanitize_phase(pose.climb_phase);
+        let cs = cp.sin();
+        match pose.climb_mode {
+            1 => {
+                // Ledge Hang: both arms reaching straight overhead gripping the ledge
+                kf.torso_pitch = 0.05;
+                kf.torso_yaw = 0.0;
+                kf.torso_roll = sway * 0.03;
+                kf.r_pitch = -2.85;
+                kf.r_yaw = 0.0;
+                kf.r_roll = -0.14;
+                kf.r_elbow = 0.24;
+                l_pitch = -2.85;
+                l_roll = 0.14;
+                l_elbow_bend = 0.24;
+                head_pitch = -0.35;
+            }
+            2 => {
+                // Pole Climb: alternating hand-over-hand reaching
+                kf.torso_pitch = 0.06;
+                kf.torso_yaw = cs * 0.14;
+                kf.torso_roll = cs * 0.06;
+                kf.r_pitch = -2.10 + cs * 0.55;
+                kf.r_yaw = 0.24;
+                kf.r_roll = 0.18;
+                kf.r_elbow = 0.65 - cs * 0.35;
+                l_pitch = -2.10 - cs * 0.55;
+                l_roll = -0.18;
+                l_elbow_bend = 0.65 + cs * 0.35;
+                head_pitch = -0.25;
+            }
+            3 => {
+                // Fast Pole / Ladder Slide: tight braced athletic wrap
+                kf.torso_pitch = -0.08;
+                kf.torso_yaw = 0.0;
+                kf.r_pitch = -1.60;
+                kf.r_yaw = 0.28;
+                kf.r_roll = 0.22;
+                kf.r_elbow = 0.95;
+                l_pitch = -1.60;
+                l_roll = -0.22;
+                l_elbow_bend = 0.95;
+                head_pitch = 0.12;
+            }
+            _ => {
+                // Wall / Ladder Climb: contralateral arm & leg cycle
+                kf.torso_pitch = 0.10;
+                kf.torso_yaw = cs * 0.12;
+                kf.torso_roll = cs * 0.09;
+                kf.r_pitch = -2.15 + cs * 0.62;
+                kf.r_yaw = 0.08;
+                kf.r_roll = -0.10;
+                kf.r_elbow = 0.55 - cs * 0.35;
+                l_pitch = -2.15 - cs * 0.62;
+                l_roll = 0.10;
+                l_elbow_bend = 0.55 + cs * 0.35;
+                head_pitch = -0.28;
+            }
+        }
+    }
+
+    // Drink Ashen Vial / Throw Firebomb item-use animation
+    if pose.use_item_t > 0.001 && pose.climb_mode == 0 {
+        let ut = sanitize_unit(pose.use_item_t);
+        two_handed = false;
+        if pose.use_item_is_throw {
+            // Overhand throw windup -> snap -> follow-through
+            if ut < 0.38 {
+                let u = smoothstep01(ut / 0.38);
+                l_pitch = lerpf(-0.3, -2.55, u);
+                l_roll = lerpf(0.0, 0.35, u);
+                l_elbow_bend = lerpf(0.4, 1.15, u);
+                kf.torso_yaw += u * 0.42;
+            } else {
+                let u = smoothstep01((ut - 0.38) / 0.62);
+                l_pitch = lerpf(-2.55, -0.45, u);
+                l_roll = lerpf(0.35, -0.25, u);
+                l_elbow_bend = lerpf(1.15, 0.18, u);
+                kf.torso_yaw += lerpf(0.42, -0.32, u);
+            }
+        } else {
+            // Drink flask: raise left hand smoothly to helm/visor & tilt head back!
+            let arc = (ut * PI).sin();
+            l_pitch = lerpf(l_pitch, -2.15, arc);
+            l_roll = lerpf(l_roll, -0.48, arc);
+            l_elbow_bend = lerpf(l_elbow_bend, 1.45, arc);
+            head_pitch -= 0.28 * arc;
+            kf.torso_pitch -= 0.06 * arc;
+        }
     }
 
     if stagger > 0.001 {
@@ -5067,19 +5819,32 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
         kf.r_roll -= stagger * 0.65;
         l_pitch -= stagger * 0.55;
         l_roll += stagger * 0.65;
+        head_pitch -= stagger * 0.35;
     }
 
-    let roll_t = sanitize_unit(pose.roll_t);
-    let (roll_crouch_y, roll_pitch) = if roll_t > 0.001 {
-        let (drop_amp, pitch_eased) = match pose.roll_tier {
-            2 => (0.48, smoothstep01(roll_t) * TAU), // Heavy fat roll: deeper slump & sluggish turn
-            1 => (0.40, roll_t * TAU),
-            _ => (0.34, roll_t * TAU),
-        };
-        (-drop_amp * (roll_t * PI).sin(), pitch_eased)
-    } else {
-        (0.0, 0.0)
-    };
+    // Dodge roll: crouch & dive -> tucked ball spinning forward over the ground -> rise.
+    let roll = player_roll_phases(pose.roll_t, pose.roll_tier);
+    if roll.crouch > 0.001 {
+        let c = roll.crouch;
+        let k = roll.tuck;
+        two_handed = false;
+        kf.hip_drop = lerpf(kf.hip_drop, -0.40, c);
+        kf.step_z = lerpf(kf.step_z, 0.0, c);
+        // Spine curls forward (more once tucked), shoulders square, chin tucked to the chest.
+        kf.torso_pitch = lerpf(kf.torso_pitch, 0.62, c) + 0.32 * k;
+        kf.torso_yaw = lerpf(kf.torso_yaw, 0.0, c);
+        kf.torso_roll = lerpf(kf.torso_roll, 0.0, c);
+        head_pitch = lerpf(head_pitch, 0.10, c) + 0.42 * k;
+        // Arms drawn in front of the chest, elbows bent, weapon held close.
+        kf.r_pitch = lerpf(kf.r_pitch, -0.70, c) - 0.25 * k;
+        kf.r_yaw = lerpf(kf.r_yaw, 0.10, c);
+        kf.r_roll = lerpf(kf.r_roll, 0.20, c);
+        kf.r_elbow = lerpf(kf.r_elbow, 1.35, c);
+        kf.w_pitch = lerpf(kf.w_pitch, 0.30, c);
+        l_pitch = lerpf(l_pitch, -0.70, c) - 0.25 * k;
+        l_roll = lerpf(l_roll, -0.20, c);
+        l_elbow_bend = lerpf(l_elbow_bend, 1.45, c);
+    }
 
     PlayerRigPose {
         hip_drop: kf.hip_drop,
@@ -5087,6 +5852,8 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
         torso_pitch: kf.torso_pitch,
         torso_yaw: kf.torso_yaw,
         torso_roll: kf.torso_roll,
+        head_pitch,
+        head_yaw,
         r_pitch: kf.r_pitch,
         r_yaw: kf.r_yaw,
         r_roll: kf.r_roll,
@@ -5099,8 +5866,11 @@ fn compute_player_rig(pose: &ActorPose) -> PlayerRigPose {
         l_elbow_bend,
         two_handed,
         offhand_grip_local: offhand_grip,
-        roll_crouch_y,
-        roll_pitch,
+        two_hand_grip: if two_handed { two_hand_grip } else { None },
+        roll_crouch: roll.crouch,
+        roll_tuck: roll.tuck,
+        roll_pitch: roll.spin,
+        lantern_held,
     }
 }
 
@@ -5121,6 +5891,12 @@ fn compute_player_weapon_transform(
         * Mat4::from_rotation_z(rig.torso_roll);
 
     let r_shoulder = Vec3::new(-0.28, 0.50, 0.0);
+    if let Some((grip, rot)) = rig.two_hand_grip {
+        // Weapon-space two-handed pose: the right arm reaches the grip by IK (elbow out & down).
+        let (r_elbow, r_hand) = solve_two_bone_elbow(r_shoulder, grip, 0.28, 0.27, Vec3::new(-0.85, -0.45, -0.10));
+        let weapon_socket = Mat4::from_translation(r_hand) * Mat4::from_quat(rot);
+        return (torso_mat, r_elbow, r_hand, weapon_socket);
+    }
     let r_upper_rot = Mat4::from_rotation_y(rig.r_yaw)
         * Mat4::from_rotation_x(rig.r_pitch)
         * Mat4::from_rotation_z(rig.r_roll);
@@ -5145,7 +5921,7 @@ fn compute_player_weapon_transform(
 
 #[inline]
 fn weapon_blade_tip_local(weapon: WeaponMeshKind, transformed: bool) -> (Vec3, Vec3) {
-    match weapon {
+    match weapon.base_kind() {
         WeaponMeshKind::BloodlettingDirk
         | WeaponMeshKind::ExecutionersFangs
         | WeaponMeshKind::UmbralStiletto
@@ -5224,6 +6000,8 @@ fn weapon_blade_tip_local(weapon: WeaponMeshKind, transformed: bool) -> (Vec3, V
                 (Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 1.05, 0.0))
             }
         }
+        // Unique weapons resolve to their base kind above.
+        _ => (Vec3::new(0.0, 0.2, 0.0), Vec3::new(0.0, 1.0, 0.0)),
     }
 }
 
@@ -5239,10 +6017,7 @@ pub fn compute_player_weapon_segment_local(
     let full = torso_mat * weapon_socket * Mat4::from_scale(Vec3::splat(0.92));
     let mut base = full.transform_point3(base_l);
     let mut tip = full.transform_point3(tip_l);
-    if rig.roll_pitch.abs() > 1e-4 {
-        let rm = Mat4::from_translation(Vec3::new(0.0, 0.90 + rig.roll_crouch_y, 0.0))
-            * Mat4::from_rotation_x(rig.roll_pitch)
-            * Mat4::from_translation(Vec3::new(0.0, -0.90, 0.0));
+    if let Some(rm) = player_roll_transform(&rig) {
         base = rm.transform_point3(base);
         tip = rm.transform_point3(tip);
     }
@@ -5336,10 +6111,182 @@ fn armor_palette(style: ArmorMeshStyle) -> ArmorPalette {
             torso_col: Rgb::new(38, 28, 32),
             torso_mat: MAT_METAL,
         },
+        ArmorMeshStyle::WandererLeather => ArmorPalette {
+            limb_col: Rgb::new(96, 70, 48),
+            limb_mat: MAT_CLOTH,
+            leg_radius: 0.084,
+            arm_radius: 0.062,
+            torso_col: Rgb::new(112, 80, 54),
+            torso_mat: MAT_CLOTH,
+        },
+        ArmorMeshStyle::MourningGarb => ArmorPalette {
+            limb_col: Rgb::new(30, 26, 34),
+            limb_mat: MAT_CLOTH,
+            leg_radius: 0.090,
+            arm_radius: 0.060,
+            torso_col: Rgb::new(26, 22, 30),
+            torso_mat: MAT_CLOTH,
+        },
+        ArmorMeshStyle::LanternKeeperCoat => ArmorPalette {
+            limb_col: Rgb::new(70, 36, 34),
+            limb_mat: MAT_CLOTH,
+            leg_radius: 0.088,
+            arm_radius: 0.064,
+            torso_col: Rgb::new(92, 40, 36),
+            torso_mat: MAT_CLOTH,
+        },
+        ArmorMeshStyle::GallowsKnightArmor => ArmorPalette {
+            limb_col: Rgb::new(62, 56, 52),
+            limb_mat: MAT_METAL,
+            leg_radius: 0.110,
+            arm_radius: 0.080,
+            torso_col: Rgb::new(56, 50, 46),
+            torso_mat: MAT_METAL,
+        },
+        ArmorMeshStyle::StormwardPlate => ArmorPalette {
+            limb_col: Rgb::new(118, 138, 168),
+            limb_mat: MAT_POLISHED_METAL,
+            leg_radius: 0.096,
+            arm_radius: 0.072,
+            torso_col: Rgb::new(124, 146, 178),
+            torso_mat: MAT_POLISHED_METAL,
+        },
+        ArmorMeshStyle::FenwardenScale => ArmorPalette {
+            limb_col: Rgb::new(78, 92, 60),
+            limb_mat: MAT_METAL,
+            leg_radius: 0.094,
+            arm_radius: 0.068,
+            torso_col: Rgb::new(84, 100, 62),
+            torso_mat: MAT_METAL,
+        },
+        ArmorMeshStyle::CrownguardGilded => ArmorPalette {
+            limb_col: Rgb::new(226, 214, 186),
+            limb_mat: MAT_POLISHED_METAL,
+            leg_radius: 0.104,
+            arm_radius: 0.076,
+            torso_col: Rgb::new(236, 222, 190),
+            torso_mat: MAT_POLISHED_METAL,
+        },
     }
 }
 
-/// Builds the equipped Torso cuirass, pauldrons, and hip belt lantern in torso-local space.
+/// Look of the armor sets added with the haunted manor and the danger zones.
+struct SetLook {
+    trim: Rgb,
+    trim_mat: u8,
+    glow: Option<(Rgb, f32)>,
+    pauldron: f32,
+    robe: bool,
+}
+
+fn set_look(style: ArmorMeshStyle) -> Option<SetLook> {
+    let l = |trim, trim_mat, glow, pauldron, robe| Some(SetLook { trim, trim_mat, glow, pauldron, robe });
+    match style {
+        ArmorMeshStyle::WandererLeather => l(Rgb::new(64, 46, 32), MAT_CLOTH, None, 0.095, false),
+        ArmorMeshStyle::MourningGarb => l(Rgb::new(176, 176, 188), MAT_CLOTH, Some((Rgb::new(120, 230, 255), 0.45)), 0.0, true),
+        ArmorMeshStyle::LanternKeeperCoat => l(Rgb::new(206, 164, 84), MAT_POLISHED_METAL, Some((Rgb::new(255, 190, 90), 0.95)), 0.105, true),
+        ArmorMeshStyle::GallowsKnightArmor => l(Rgb::new(150, 120, 80), MAT_CLOTH, None, 0.150, false),
+        ArmorMeshStyle::StormwardPlate => l(Rgb::new(210, 220, 236), MAT_POLISHED_METAL, Some((Rgb::new(150, 200, 255), 1.1)), 0.135, false),
+        ArmorMeshStyle::FenwardenScale => l(Rgb::new(150, 116, 64), MAT_POLISHED_METAL, None, 0.120, true),
+        ArmorMeshStyle::CrownguardGilded => l(Rgb::GOLD, MAT_POLISHED_METAL, Some((Rgb::new(255, 230, 160), 0.55)), 0.150, false),
+        _ => None,
+    }
+}
+
+fn build_set_torso(upper: &mut Vec<Triangle3D>, pal: &ArmorPalette, look: &SetLook) {
+    push_frustum_prism(upper, Vec3::new(0.0, 0.18, 0.0), Vec3::new(0.0, 0.58, 0.0), 0.20, 0.245, 8, true, true, pal.torso_col, pal.torso_mat, 0.0);
+    // Chest plate / lapels.
+    push_box_bounds(upper, Vec3::new(-0.13, 0.27, 0.13), Vec3::new(0.13, 0.50, 0.19), look.trim.lerp(pal.torso_col, 0.35), look.trim_mat, 0.0);
+    push_box_bounds(upper, Vec3::new(-0.205, 0.20, -0.15), Vec3::new(0.205, 0.26, 0.17), look.trim, look.trim_mat, 0.0);
+    if look.robe {
+        // Long coat / dress skirt flaring below the belt.
+        push_frustum_prism(upper, Vec3::new(0.0, 0.10, 0.0), Vec3::new(0.0, -0.46, -0.02), 0.205, 0.30, 8, false, true, pal.torso_col.lerp(Rgb::ABYSS, 0.12), MAT_CLOTH, 0.0);
+        push_box_bounds(upper, Vec3::new(-0.03, -0.44, 0.17), Vec3::new(0.03, 0.10, 0.26), look.trim, look.trim_mat, 0.0);
+    }
+    if look.pauldron > 0.0 {
+        let r = look.pauldron;
+        for sign in [-1.0f32, 1.0f32] {
+            push_frustum_prism(upper, Vec3::new(sign * 0.26, 0.42, 0.0), Vec3::new(sign * 0.29, 0.62, 0.0), r, r * 0.62, 6, true, true, pal.torso_col.lerp(look.trim, 0.25), pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(sign * 0.275 - r * 0.7, 0.585, -0.05), Vec3::new(sign * 0.275 + r * 0.7, 0.63, 0.05), look.trim, look.trim_mat, 0.0);
+        }
+    }
+    if let Some((gc, ge)) = look.glow {
+        // Glowing seams / brass lamps buttons.
+        for k in 0..3 {
+            let y = 0.30 + k as f32 * 0.07;
+            push_octahedron(upper, Vec3::new(0.0, y, 0.20), 0.022, 0.026, gc, MAT_EMISSIVE, ge);
+        }
+        push_box_bounds(upper, Vec3::new(-0.21, 0.225, 0.165), Vec3::new(0.21, 0.24, 0.18), gc, MAT_EMISSIVE, ge * 0.7);
+    }
+}
+
+fn build_set_head(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle, look: &SetLook) {
+    match style {
+        ArmorMeshStyle::WandererLeather => {
+            // Leather hood and a scarf over the mouth.
+            push_frustum_prism(upper, Vec3::new(0.0, 0.57, -0.02), Vec3::new(0.0, 0.95, -0.07), 0.155, 0.045, 7, true, true, Rgb::new(104, 76, 50), MAT_CLOTH, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.10, 0.62, 0.05), Vec3::new(0.10, 0.70, 0.14), Rgb::new(120, 46, 40), MAT_CLOTH, 0.0);
+        }
+        ArmorMeshStyle::MourningGarb => {
+            // Small black hat and a translucent pale veil, eyes faintly lit.
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.84, 0.0), 0.13, 0.12, 7, true, true, Rgb::new(36, 30, 40), MAT_CLOTH, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.84, 0.0), Vec3::new(0.0, 0.87, 0.0), 0.24, 0.22, 8, true, true, Rgb::new(24, 20, 28), MAT_CLOTH, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.87, 0.0), Vec3::new(0.0, 0.97, 0.0), 0.11, 0.09, 7, true, true, Rgb::new(24, 20, 28), MAT_CLOTH, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.85, 0.02), Vec3::new(0.0, 0.52, 0.06), 0.17, 0.21, 8, false, false, Rgb::new(180, 186, 200), MAT_ICE, 0.18);
+            for sign in [-1.0f32, 1.0] {
+                push_octahedron(upper, Vec3::new(sign * 0.045, 0.73, 0.125), 0.014, 0.012, Rgb::new(150, 235, 255), MAT_EMISSIVE, 1.3);
+            }
+        }
+        ArmorMeshStyle::LanternKeeperCoat => {
+            // Black tricorn with a brass buckle.
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.84, 0.0), 0.13, 0.115, 6, true, true, Rgb::new(150, 112, 90), MAT_FLESH, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.83, 0.0), Vec3::new(0.0, 0.88, 0.0), 0.27, 0.26, 3, true, true, Rgb::new(30, 26, 26), MAT_CLOTH, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.88, 0.0), Vec3::new(0.0, 1.00, 0.0), 0.12, 0.10, 6, true, true, Rgb::new(30, 26, 26), MAT_CLOTH, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.03, 0.88, 0.10), Vec3::new(0.03, 0.93, 0.13), look.trim, MAT_POLISHED_METAL, 0.2);
+        }
+        ArmorMeshStyle::GallowsKnightArmor => {
+            // Bucket greathelm with a narrow slit, swept horns and a noose around the neck.
+            push_box_bounds(upper, Vec3::new(-0.145, 0.58, -0.145), Vec3::new(0.145, 0.93, 0.145), Rgb::new(58, 52, 48), MAT_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.09, 0.745, 0.135), Vec3::new(0.09, 0.765, 0.16), Rgb::ABYSS, MAT_METAL, 0.0);
+            for sign in [-1.0f32, 1.0] {
+                push_frustum_prism(upper, Vec3::new(sign * 0.13, 0.86, -0.02), Vec3::new(sign * 0.30, 1.02, -0.14), 0.04, 0.006, 4, true, true, Rgb::new(200, 190, 170), MAT_STONE, 0.0);
+            }
+            push_frustum_prism(upper, Vec3::new(0.0, 0.55, 0.0), Vec3::new(0.0, 0.59, 0.0), 0.15, 0.15, 8, false, false, look.trim, MAT_CLOTH, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.02, 0.30, 0.15), Vec3::new(0.02, 0.56, 0.18), look.trim, MAT_CLOTH, 0.0);
+        }
+        ArmorMeshStyle::StormwardPlate => {
+            // Crested helm with a lightning-blue plume.
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.90, 0.0), 0.145, 0.12, 6, true, true, Rgb::new(124, 146, 178), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.085, 0.72, 0.10), Vec3::new(0.085, 0.76, 0.155), Rgb::new(150, 200, 255), MAT_EMISSIVE, 0.9);
+            push_box_bounds(upper, Vec3::new(-0.018, 0.86, -0.17), Vec3::new(0.018, 1.04, 0.12), Rgb::new(150, 200, 255), MAT_EMISSIVE, 0.75);
+        }
+        ArmorMeshStyle::FenwardenScale => {
+            // Reed hood: a mossy cowl crowned with reed stalks.
+            push_frustum_prism(upper, Vec3::new(0.0, 0.57, -0.02), Vec3::new(0.0, 0.93, -0.06), 0.16, 0.06, 7, true, true, Rgb::new(70, 86, 50), MAT_CLOTH, 0.0);
+            for k in 0..6 {
+                let a = k as f32 * TAU / 6.0;
+                let (x, z) = (a.cos() * 0.09, a.sin() * 0.09 - 0.04);
+                push_frustum_prism(upper, Vec3::new(x, 0.86, z), Vec3::new(x * 1.6, 1.08 + (k % 2) as f32 * 0.06, z * 1.6 - 0.04), 0.012, 0.003, 4, true, true, Rgb::new(150, 160, 90), MAT_FOLIAGE, 0.0);
+            }
+            push_box_bounds(upper, Vec3::new(-0.07, 0.68, 0.07), Vec3::new(0.07, 0.73, 0.13), Rgb::ABYSS, MAT_STONE, 0.0);
+        }
+        ArmorMeshStyle::CrownguardGilded => {
+            // Mirror-white helm under a gilded crown.
+            push_frustum_prism(upper, Vec3::new(0.0, 0.58, 0.0), Vec3::new(0.0, 0.89, 0.0), 0.145, 0.125, 6, true, true, Rgb::new(236, 222, 190), MAT_POLISHED_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.085, 0.72, 0.10), Vec3::new(0.085, 0.755, 0.155), Rgb::ABYSS, MAT_METAL, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.86, 0.0), Vec3::new(0.0, 0.92, 0.0), 0.15, 0.15, 8, false, false, Rgb::GOLD, MAT_POLISHED_METAL, 0.2);
+            for i in 0..6 {
+                let ang = i as f32 * TAU / 6.0;
+                let (cx, cz) = (ang.cos() * 0.13, ang.sin() * 0.13);
+                push_frustum_prism(upper, Vec3::new(cx, 0.92, cz), Vec3::new(cx * 1.05, 1.03, cz * 1.05), 0.025, 0.004, 4, true, true, Rgb::GOLD, MAT_POLISHED_METAL, 0.25);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Builds the equipped Torso cuirass, anatomical waist/gorget, layered pauldrons,
+/// and hip belt lantern in torso-local space.
 fn build_player_torso(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle) {
     let pal = armor_palette(style);
 
@@ -5354,74 +6301,136 @@ fn build_player_torso(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle) {
         1.15,
     );
 
+    // Anatomical V-tapered waist + armored neck gorget base (shared structural silhouette)
+    let waist_col = pal.torso_col.lerp(Rgb::ABYSS, 0.22);
+    push_frustum_prism(
+        upper,
+        Vec3::new(0.0, -0.02, 0.0),
+        Vec3::new(0.0, 0.24, 0.0),
+        0.165,
+        0.205,
+        8,
+        true,
+        true,
+        waist_col,
+        pal.torso_mat,
+        0.0,
+    );
+    // Cinched waist belt + metallic clasp
+    push_frustum_prism(
+        upper,
+        Vec3::new(0.0, 0.04, 0.0),
+        Vec3::new(0.0, 0.11, 0.0),
+        0.185,
+        0.188,
+        8,
+        true,
+        true,
+        Rgb::new(48, 36, 28),
+        MAT_CLOTH,
+        0.0,
+    );
+    push_box_bounds(
+        upper,
+        Vec3::new(-0.045, 0.045, 0.16),
+        Vec3::new(0.045, 0.105, 0.205),
+        Rgb::GOLD.lerp(Rgb::IRON, 0.35),
+        MAT_POLISHED_METAL,
+        0.0,
+    );
+    // Sculpted neck / armored gorget collar connecting torso cleanly to articulated head
+    push_frustum_prism(
+        upper,
+        Vec3::new(0.0, 0.52, 0.0),
+        Vec3::new(0.0, 0.62, 0.0),
+        0.105,
+        0.075,
+        6,
+        true,
+        true,
+        pal.limb_col,
+        pal.limb_mat,
+        0.0,
+    );
+
+    if let Some(look) = set_look(style) {
+        build_set_torso(upper, &pal, &look);
+        return;
+    }
     match style {
         ArmorMeshStyle::TatteredShroud => {
-            push_box_bounds(upper, Vec3::new(-0.20, 0.0, -0.13), Vec3::new(0.20, 0.55, 0.13), pal.torso_col, pal.torso_mat, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.21, 0.14, -0.14), Vec3::new(0.21, 0.24, 0.14), Rgb::ASH, MAT_STONE, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 0.55, 0.0), 0.18, 0.22, 8, true, true, pal.torso_col, MAT_CLOTH, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.20, 0.16, -0.14), Vec3::new(0.20, 0.25, 0.15), Rgb::ASH, MAT_CLOTH, 0.0);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.22 - 0.08, 0.44, -0.12), Vec3::new(sign * 0.22 + 0.08, 0.56, 0.12), Rgb::DARK_STONE, MAT_STONE, 0.0);
+                push_frustum_prism(upper, Vec3::new(sign * 0.22, 0.44, 0.0), Vec3::new(sign * 0.25, 0.57, 0.0), 0.10, 0.06, 6, true, true, Rgb::DARK_STONE, MAT_CLOTH, 0.0);
             }
         }
         ArmorMeshStyle::AshenKnightPlate => {
-            push_box_bounds(upper, Vec3::new(-0.22, 0.0, -0.14), Vec3::new(0.22, 0.56, 0.14), pal.torso_col, pal.torso_mat, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 0.56, 0.0), 0.19, 0.24, 8, true, true, pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.15, 0.26, 0.08), Vec3::new(0.15, 0.52, 0.18), pal.torso_col.lerp(Rgb::WHITE, 0.12), MAT_POLISHED_METAL, 0.0);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.25 - 0.10, 0.42, -0.13), Vec3::new(sign * 0.25 + 0.10, 0.60, 0.13), Rgb::IRON.lerp(Rgb::WHITE, 0.30), MAT_POLISHED_METAL, 0.0);
+                push_frustum_prism(upper, Vec3::new(sign * 0.25, 0.42, 0.0), Vec3::new(sign * 0.28, 0.60, 0.0), 0.12, 0.075, 6, true, true, Rgb::IRON.lerp(Rgb::WHITE, 0.30), MAT_POLISHED_METAL, 0.0);
             }
         }
         ArmorMeshStyle::WeepingCryptRobes => {
-            push_box_bounds(upper, Vec3::new(-0.21, -0.08, -0.14), Vec3::new(0.21, 0.56, 0.14), pal.torso_col, pal.torso_mat, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.06, -0.16, 0.11), Vec3::new(0.06, 0.52, 0.16), Rgb::ASH, MAT_STONE, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.33, 0.42, -0.16), Vec3::new(0.33, 0.56, 0.15), Rgb::new(76, 56, 108), MAT_STONE, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, -0.08, 0.0), Vec3::new(0.0, 0.56, 0.0), 0.22, 0.21, 8, true, true, pal.torso_col, MAT_CLOTH, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.06, -0.16, 0.12), Vec3::new(0.06, 0.52, 0.18), Rgb::ASH, MAT_CLOTH, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.32, 0.43, -0.15), Vec3::new(0.32, 0.56, 0.15), Rgb::new(76, 56, 108), MAT_CLOTH, 0.0);
         }
         ArmorMeshStyle::RustedSentinelMail => {
-            push_box_bounds(upper, Vec3::new(-0.23, 0.0, -0.15), Vec3::new(0.23, 0.57, 0.15), pal.torso_col, pal.torso_mat, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.24, 0.24, -0.16), Vec3::new(0.24, 0.32, 0.16), Rgb::IRON, MAT_METAL, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.20, 0.0), Vec3::new(0.0, 0.57, 0.0), 0.20, 0.25, 8, true, true, pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.22, 0.24, -0.15), Vec3::new(0.22, 0.32, 0.17), Rgb::IRON, MAT_METAL, 0.0);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.26 - 0.11, 0.42, -0.14), Vec3::new(sign * 0.26 + 0.11, 0.61, 0.14), Rgb::RUST, MAT_METAL, 0.0);
+                push_frustum_prism(upper, Vec3::new(sign * 0.26, 0.42, 0.0), Vec3::new(sign * 0.29, 0.61, 0.0), 0.125, 0.08, 6, true, true, Rgb::RUST, MAT_METAL, 0.0);
                 push_frustum_prism(upper, Vec3::new(sign * 0.29, 0.60, 0.0), Vec3::new(sign * 0.38, 0.74, 0.0), 0.045, 0.008, 4, true, true, Rgb::IRON, MAT_METAL, 0.0);
             }
         }
         ArmorMeshStyle::BlackIronJuggernaut => {
-            push_box_bounds(upper, Vec3::new(-0.27, -0.04, -0.18), Vec3::new(0.27, 0.60, 0.18), pal.torso_col, pal.torso_mat, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.26, -0.18, -0.15), Vec3::new(0.26, 0.02, 0.15), Rgb::DARK_STONE, MAT_METAL, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.16, 0.0), Vec3::new(0.0, 0.60, 0.0), 0.24, 0.29, 8, true, true, pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.25, -0.16, -0.16), Vec3::new(0.25, 0.04, 0.16), Rgb::DARK_STONE, MAT_METAL, 0.0);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.30 - 0.13, 0.40, -0.17), Vec3::new(sign * 0.30 + 0.13, 0.68, 0.17), Rgb::new(66, 70, 82), MAT_METAL, 0.0);
+                push_frustum_prism(upper, Vec3::new(sign * 0.30, 0.40, 0.0), Vec3::new(sign * 0.33, 0.68, 0.0), 0.145, 0.095, 6, true, true, Rgb::new(66, 70, 82), MAT_METAL, 0.0);
             }
         }
         ArmorMeshStyle::SepulcherLordRegalia => {
-            push_box_bounds(upper, Vec3::new(-0.24, 0.0, -0.15), Vec3::new(0.24, 0.58, 0.15), pal.torso_col, pal.torso_mat, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.07, 0.08, 0.11), Vec3::new(0.07, 0.54, 0.17), Rgb::GOLD, MAT_POLISHED_METAL, 0.18);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.18, 0.0), Vec3::new(0.0, 0.58, 0.0), 0.20, 0.25, 8, true, true, pal.torso_col, pal.torso_mat, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.07, 0.08, 0.14), Vec3::new(0.07, 0.54, 0.20), Rgb::GOLD, MAT_POLISHED_METAL, 0.18);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.27 - 0.11, 0.42, -0.15), Vec3::new(sign * 0.27 + 0.11, 0.62, 0.15), Rgb::new(50, 52, 68), MAT_POLISHED_METAL, 0.0);
+                push_frustum_prism(upper, Vec3::new(sign * 0.27, 0.42, 0.0), Vec3::new(sign * 0.30, 0.62, 0.0), 0.13, 0.085, 6, true, true, Rgb::new(50, 52, 68), MAT_POLISHED_METAL, 0.0);
                 push_box_bounds(upper, Vec3::new(sign * 0.28 - 0.10, 0.60, -0.05), Vec3::new(sign * 0.28 + 0.10, 0.66, 0.05), Rgb::GOLD, MAT_POLISHED_METAL, 0.15);
             }
         }
         ArmorMeshStyle::PaleScholarRobes => {
-            push_box_bounds(upper, Vec3::new(-0.20, -0.12, -0.14), Vec3::new(0.20, 0.56, 0.14), pal.torso_col, pal.torso_mat, 0.05);
+            push_frustum_prism(upper, Vec3::new(0.0, -0.10, 0.0), Vec3::new(0.0, 0.56, 0.0), 0.21, 0.21, 8, true, true, pal.torso_col, pal.torso_mat, 0.05);
             push_box_bounds(upper, Vec3::new(-0.24, 0.44, -0.15), Vec3::new(0.24, 0.57, 0.15), Rgb::PALE_FLAME, MAT_ICE, 0.25);
         }
         ArmorMeshStyle::FrostfangIceplate => {
             // Mirror chrome-ice cuirass + jagged crystalline glacier pauldrons
-            push_box_bounds(upper, Vec3::new(-0.24, -0.02, -0.15), Vec3::new(0.24, 0.58, 0.15), pal.torso_col, MAT_POLISHED_METAL, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.18, 0.0), Vec3::new(0.0, 0.58, 0.0), 0.20, 0.25, 8, true, true, pal.torso_col, MAT_POLISHED_METAL, 0.0);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.26 - 0.11, 0.42, -0.14), Vec3::new(sign * 0.26 + 0.11, 0.61, 0.14), Rgb::PALE_FLAME, MAT_POLISHED_METAL, 0.08);
+                push_frustum_prism(upper, Vec3::new(sign * 0.26, 0.42, 0.0), Vec3::new(sign * 0.29, 0.61, 0.0), 0.125, 0.08, 6, true, true, Rgb::PALE_FLAME, MAT_POLISHED_METAL, 0.08);
                 push_frustum_prism(upper, Vec3::new(sign * 0.28, 0.60, 0.0), Vec3::new(sign * 0.42, 0.80, -0.04), 0.055, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_ICE, 0.45);
             }
         }
         ArmorMeshStyle::CalderaObsidianPlate => {
             // Volcanic heavy basalt armor veined with glowing magma cracks!
-            push_box_bounds(upper, Vec3::new(-0.26, -0.04, -0.17), Vec3::new(0.26, 0.60, 0.17), pal.torso_col, MAT_METAL, 0.0);
-            push_box_bounds(upper, Vec3::new(-0.04, 0.06, 0.14), Vec3::new(0.04, 0.54, 0.18), Rgb::EMBER, MAT_EMISSIVE, 1.25);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.16, 0.0), Vec3::new(0.0, 0.60, 0.0), 0.22, 0.27, 8, true, true, pal.torso_col, MAT_METAL, 0.0);
+            push_box_bounds(upper, Vec3::new(-0.04, 0.06, 0.16), Vec3::new(0.04, 0.54, 0.22), Rgb::EMBER, MAT_EMISSIVE, 1.25);
             for sign in [-1.0f32, 1.0f32] {
-                push_box_bounds(upper, Vec3::new(sign * 0.29 - 0.12, 0.42, -0.16), Vec3::new(sign * 0.29 + 0.12, 0.66, 0.16), Rgb::new(48, 34, 38), MAT_METAL, 0.0);
-                push_box_bounds(upper, Vec3::new(sign * 0.29 - 0.10, 0.52, 0.14), Vec3::new(sign * 0.29 + 0.10, 0.57, 0.17), Rgb::EMBER, MAT_EMISSIVE, 1.15);
+                push_frustum_prism(upper, Vec3::new(sign * 0.29, 0.42, 0.0), Vec3::new(sign * 0.32, 0.66, 0.0), 0.135, 0.09, 6, true, true, Rgb::new(48, 34, 38), MAT_METAL, 0.0);
+                push_box_bounds(upper, Vec3::new(sign * 0.29 - 0.10, 0.52, 0.14), Vec3::new(sign * 0.29 + 0.10, 0.57, 0.18), Rgb::EMBER, MAT_EMISSIVE, 1.15);
             }
         }
+        _ => {}
     }
 }
 
 /// Builds the equipped Head armor piece (Helm / Hood / Crown / Hat) in torso-local space.
 fn build_player_head(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle) {
+    if let Some(look) = set_look(style) {
+        build_set_head(upper, style, &look);
+        return;
+    }
     match style {
         ArmorMeshStyle::TatteredShroud => {
             push_frustum_prism(upper, Vec3::new(0.0, 0.56, -0.02), Vec3::new(0.0, 0.92, -0.06), 0.15, 0.05, 6, true, true, Rgb::new(50, 48, 58), MAT_STONE, 0.0);
@@ -5479,6 +6488,54 @@ fn build_player_head(upper: &mut Vec<Triangle3D>, style: ArmorMeshStyle) {
                 push_frustum_prism(upper, Vec3::new(sign * 0.13, 0.86, 0.0), Vec3::new(sign * 0.30, 1.08, 0.06), 0.042, 0.008, 4, true, true, Rgb::EMBER, MAT_EMISSIVE, 0.95);
             }
         }
+        _ => {}
+    }
+}
+
+/// Helper: builds a 4-segment traveling-wave cloth cape strip that ripples smoothly with movement & wind.
+#[allow(clippy::too_many_arguments)]
+fn push_flowing_cape_ribbon(
+    upper: &mut Vec<Triangle3D>,
+    x0_top: f32,
+    x1_top: f32,
+    x0_bot: f32,
+    x1_bot: f32,
+    y_top: f32,
+    y_bot: f32,
+    billow_z: f32,
+    sway_x: f32,
+    t: f32,
+    col_top: Rgb,
+    col_bot: Rgb,
+    mat: u8,
+    emissive: f32,
+) {
+    const SEGS: usize = 4;
+    for r in 0..SEGS {
+        let u0 = r as f32 / SEGS as f32;
+        let u1 = (r + 1) as f32 / SEGS as f32;
+        let y0 = lerpf(y_top, y_bot, u0);
+        let y1 = lerpf(y_top, y_bot, u1);
+        let lx0 = lerpf(x0_top, x0_bot, u0) + sway_x * u0 * u0;
+        let rx0 = lerpf(x1_top, x1_bot, u0) + sway_x * u0 * u0;
+        let lx1 = lerpf(x0_top, x0_bot, u1) + sway_x * u1 * u1;
+        let rx1 = lerpf(x1_top, x1_bot, u1) + sway_x * u1 * u1;
+        let wave0 = (t * 4.4 - u0 * 3.8).sin() * 0.048 * u0;
+        let wave1 = (t * 4.4 - u1 * 3.8).sin() * 0.048 * u1;
+        let z0 = lerpf(-0.16, billow_z, u0.powf(0.85)) + wave0;
+        let z1 = lerpf(-0.16, billow_z, u1.powf(0.85)) + wave1;
+        let c = col_top.lerp(col_bot, (u0 + u1) * 0.5);
+        push_quad(
+            upper,
+            Vec3::new(lx0, y0, z0),
+            Vec3::new(rx0, y0, z0),
+            Vec3::new(rx1, y1, z1),
+            Vec3::new(lx1, y1, z1),
+            c,
+            mat,
+            emissive,
+            true,
+        );
     }
 }
 
@@ -5492,70 +6549,92 @@ pub fn build_player_cape(
     leg_swing_abs: f32,
 ) {
     let t = if anim_time.is_finite() { anim_time } else { 0.0 };
-    let billow = -0.26 - leg_swing_abs * 0.18 - (t * 2.4).sin() * 0.04;
-    let sway_x = (t * 1.9).sin() * 0.035;
+    let wind = leg_swing_abs.clamp(0.0, 1.8);
+    let billow = -0.26 - wind * 0.24 - (t * 2.4).sin() * 0.04;
+    let sway_x = (t * 1.9).sin() * (0.035 + wind * 0.025);
+    let hem_lift = (wind * 0.14).min(0.24);
 
     match cape_style {
         0 => {} // No Cape
         1 => {
-            // Tattered Linen Cloak: twin tattered strips
+            // Tattered Linen Cloak: twin flowing 4-segment tattered strips
             for sign in [-1.0f32, 1.0f32] {
                 let x0 = sign * 0.18;
                 let x1 = sign * 0.03;
                 let (lx, rx) = if x0 < x1 { (x0, x1) } else { (x1, x0) };
-                push_quad(
+                push_flowing_cape_ribbon(
                     upper,
-                    Vec3::new(lx, 0.50, -0.15),
-                    Vec3::new(rx, 0.50, -0.15),
-                    Vec3::new(rx * 1.35 + sway_x, -0.44, billow),
-                    Vec3::new(lx * 1.35 + sway_x, -0.48, billow),
+                    lx,
+                    rx,
+                    lx * 1.38,
+                    rx * 1.38,
+                    0.50,
+                    -0.46 + hem_lift,
+                    billow,
+                    sway_x,
+                    t + sign * 0.6,
                     Rgb::DARK_STONE,
-                    MAT_STONE,
+                    Rgb::DARK_STONE.lerp(Rgb::ABYSS, 0.25),
+                    MAT_CLOTH,
                     0.0,
-                    true,
                 );
             }
         }
         2 => {
-            // Traveler's Wool Cloak
-            push_quad(
+            // Traveler's Wool Cloak (4-segment billowing cloth)
+            push_flowing_cape_ribbon(
                 upper,
-                Vec3::new(-0.22, 0.52, -0.16),
-                Vec3::new(0.22, 0.52, -0.16),
-                Vec3::new(0.30 + sway_x, -0.46, billow),
-                Vec3::new(-0.30 + sway_x, -0.46, billow),
-                Rgb::new(72, 68, 52),
-                MAT_STONE,
+                -0.22,
+                0.22,
+                -0.31,
+                0.31,
+                0.52,
+                -0.46 + hem_lift,
+                billow,
+                sway_x,
+                t,
+                Rgb::new(78, 72, 56),
+                Rgb::new(56, 52, 40),
+                MAT_CLOTH,
                 0.0,
-                true,
             );
         }
         3 => {
-            // Crimson Knight Mantle
-            push_quad(
+            // Crimson Knight Mantle (4-segment billowing mantle)
+            push_flowing_cape_ribbon(
                 upper,
-                Vec3::new(-0.24, 0.53, -0.16),
-                Vec3::new(0.24, 0.53, -0.16),
-                Vec3::new(0.36 + sway_x, -0.52, billow),
-                Vec3::new(-0.36 + sway_x, -0.52, billow),
-                Rgb::DARK_BLOOD.lerp(Rgb::BLOOD, 0.35),
-                MAT_STONE,
+                -0.24,
+                0.24,
+                -0.37,
+                0.37,
+                0.53,
+                -0.52 + hem_lift,
+                billow,
+                sway_x,
+                t,
+                Rgb::DARK_BLOOD.lerp(Rgb::BLOOD, 0.42),
+                Rgb::DARK_BLOOD,
+                MAT_CLOTH,
                 0.0,
-                true,
             );
         }
         4 => {
-            // Frostwoven Summit Fur Cape (glistening MAT_SNOW!)
-            push_quad(
+            // Frostwoven Summit Fur Cape (4-segment glistening MAT_SNOW!)
+            push_flowing_cape_ribbon(
                 upper,
-                Vec3::new(-0.25, 0.54, -0.16),
-                Vec3::new(0.25, 0.54, -0.16),
-                Vec3::new(0.37 + sway_x, -0.50, billow),
-                Vec3::new(-0.37 + sway_x, -0.50, billow),
-                Rgb::new(225, 236, 250),
+                -0.25,
+                0.25,
+                -0.38,
+                0.38,
+                0.54,
+                -0.50 + hem_lift,
+                billow,
+                sway_x,
+                t,
+                Rgb::new(232, 240, 252),
+                Rgb::new(192, 212, 236),
                 MAT_SNOW,
                 0.08,
-                true,
             );
         }
         5 => {
@@ -5711,11 +6790,123 @@ pub fn build_player_cape(
                 );
             }
         }
+        10 => {
+            // MYTHIC: Spectral Shroud - a drifting, pale-blue glowing burial veil.
+            let drift = (t * 1.3).sin() * 0.06;
+            push_flowing_cape_ribbon(upper, -0.24, 0.24, -0.40, 0.40, 0.54, -0.62 + hem_lift, billow - 0.06 + drift, sway_x * 1.6, t * 0.6, Rgb::new(150, 210, 235), Rgb::new(70, 150, 200), MAT_ICE, 0.55);
+            for i in 0..4 {
+                let ph = t * 1.7 + i as f32 * 1.6;
+                let y = -0.2 - ((ph * 0.35).fract()) * 0.5;
+                push_octahedron(upper, Vec3::new(-0.24 + i as f32 * 0.16 + sway_x, y, billow - 0.05), 0.018, 0.026, Rgb::new(170, 235, 255), MAT_EMISSIVE, 1.4);
+            }
+        }
+        11 => {
+            // Royal Ermine Mantle: crimson velvet with a white ermine collar and black-tipped tails.
+            push_flowing_cape_ribbon(upper, -0.25, 0.25, -0.38, 0.38, 0.53, -0.54 + hem_lift, billow, sway_x, t, Rgb::new(150, 24, 36), Rgb::new(110, 16, 28), MAT_CLOTH, 0.0);
+            push_frustum_prism(upper, Vec3::new(0.0, 0.50, -0.02), Vec3::new(0.0, 0.58, -0.02), 0.27, 0.22, 8, true, true, Rgb::new(240, 236, 228), MAT_SNOW, 0.0);
+            for i in 0..5 {
+                let x = -0.26 + i as f32 * 0.13;
+                push_box_bounds(upper, Vec3::new(x - 0.015, 0.47, -0.22), Vec3::new(x + 0.015, 0.52, -0.19), Rgb::new(20, 18, 20), MAT_CLOTH, 0.0);
+            }
+        }
+        12 => {
+            // Stormcloud Cape: thunderhead grey with flickering lightning veins.
+            push_flowing_cape_ribbon(upper, -0.24, 0.24, -0.37, 0.37, 0.53, -0.52 + hem_lift, billow, sway_x, t, Rgb::new(84, 90, 104), Rgb::new(52, 56, 68), MAT_CLOTH, 0.0);
+            let flick = ((t * 7.3).sin() * (t * 3.1).cos()).abs();
+            let em = 0.4 + 1.4 * (flick > 0.55) as u8 as f32;
+            for k in 0..3 {
+                let x = -0.16 + k as f32 * 0.16 + sway_x * 0.5;
+                let z = billow * 0.55 - 0.05;
+                push_oriented_box(upper, Vec3::new(x, 0.40, -0.2), Vec3::new(x + 0.06, 0.05, z), 0.012, 0.012, Rgb::new(170, 215, 255), MAT_EMISSIVE, em);
+                push_oriented_box(upper, Vec3::new(x + 0.06, 0.05, z), Vec3::new(x - 0.02, -0.32, billow - 0.02), 0.012, 0.012, Rgb::new(170, 215, 255), MAT_EMISSIVE, em);
+            }
+        }
+        13 => {
+            // Verdant Moss Cloak: layered moss with reed fringes.
+            push_flowing_cape_ribbon(upper, -0.24, 0.24, -0.36, 0.36, 0.53, -0.48 + hem_lift, billow, sway_x, t, Rgb::new(78, 104, 52), Rgb::new(54, 76, 40), MAT_FOLIAGE, 0.0);
+            for i in 0..7 {
+                let x = -0.30 + i as f32 * 0.1 + sway_x;
+                push_frustum_prism(upper, Vec3::new(x, -0.40 + hem_lift, billow - 0.02), Vec3::new(x + 0.02, -0.60 + hem_lift, billow - 0.05), 0.015, 0.002, 3, false, false, Rgb::new(150, 160, 90), MAT_FOLIAGE, 0.0);
+            }
+        }
+        14 => {
+            // Bloodmoon Cape: black silk with a glowing crimson crescent.
+            push_flowing_cape_ribbon(upper, -0.24, 0.24, -0.38, 0.38, 0.53, -0.54 + hem_lift, billow, sway_x, t, Rgb::new(30, 20, 24), Rgb::new(16, 10, 14), MAT_CLOTH, 0.0);
+            let pulse = 1.0 + 0.4 * (t * 2.2).sin();
+            let c = Vec3::new(sway_x * 0.4, 0.05, billow * 0.45 - 0.09);
+            for i in 0..7 {
+                let a = -1.2 + i as f32 * 0.4;
+                push_octahedron(upper, c + Vec3::new(a.sin() * 0.13, a.cos() * 0.13, -0.01), 0.022, 0.03, Rgb::new(255, 40, 56), MAT_EMISSIVE, 1.2 * pulse);
+            }
+        }
         _ => {}
     }
 }
 
 /// Builds one of 7 distinct 3D Shield meshes (`0..=6` matching `ShieldId`).
+/// Idle carry yaw: shield face turned outward (+X) with a slight forward cant.
+const SHIELD_CARRY_YAW: f32 = 1.40;
+/// Clearance between the forearm surface and the back of the shield board.
+const SHIELD_ARM_GAP: f32 = 0.03;
+/// Inner x of a hip-slung shield (outside the pelvis 0.185 and the thigh at 0.135 + radius).
+const SHIELD_HIP_SLING_X: f32 = 0.31;
+
+/// Torso volume (upper-body frame) the carried shield must stay out of: +X side / +Z front.
+const SHIELD_TORSO_CLEAR_X: f32 = 0.30;
+const SHIELD_TORSO_CLEAR_Z: f32 = 0.30;
+/// Half width of the leg volume (pelvis frame) the carried shield must stay out of.
+const SHIELD_LEG_CLEAR_X: f32 = 0.26;
+
+/// Translates `tris` out of the axis-aligned box `[lo, hi]` if any vertex is inside it, along +X
+/// (or +Z when `allow_forward` and that is the shorter way out). Keeps attached gear (shields)
+/// from sinking into the body whatever the arm animation does.
+fn push_out_of_box(tris: &mut [Triangle3D], lo: Vec3, hi: Vec3, allow_forward: bool) {
+    let mut need_x = 0.0f32;
+    let mut need_z = 0.0f32;
+    for t in tris.iter() {
+        for v in t.v {
+            if v.cmpgt(lo).all() && v.cmplt(hi).all() {
+                need_x = need_x.max(hi.x - v.x);
+                need_z = need_z.max(hi.z - v.z);
+            }
+        }
+    }
+    if need_x <= 0.0 {
+        return;
+    }
+    let shift = if allow_forward && need_z < need_x {
+        Vec3::new(0.0, 0.0, need_z + 0.005)
+    } else {
+        Vec3::new(need_x + 0.005, 0.0, 0.0)
+    };
+    for t in tris.iter_mut() {
+        for v in t.v.iter_mut() {
+            *v += shift;
+        }
+    }
+}
+
+/// Carry dimensions of a shield mesh from `build_shield_mesh` (board half height and the
+/// thickness behind its center plane), used to keep the board off the arm and body.
+#[derive(Debug, Clone, Copy)]
+struct ShieldCarryDims {
+    half_h: f32,
+    back: f32,
+}
+
+fn shield_carry_dims(style: u8) -> ShieldCarryDims {
+    let (half_h, back) = match style {
+        0 => (0.19, 0.025),
+        1 => (0.27, 0.028),
+        3 => (0.30, 0.032),
+        4 => (0.34, 0.034),
+        5 => (0.58, 0.052),
+        6 => (0.62, 0.056),
+        _ => (0.34, 0.035),
+    };
+    ShieldCarryDims { half_h, back }
+}
+
 pub fn build_shield_mesh(style: u8) -> Vec<Triangle3D> {
     let mut tris = Vec::with_capacity(32);
     match style {
@@ -5850,6 +7041,42 @@ pub fn build_npc_mesh(cloak_color: Rgb, role_style: u8, time: f32) -> Vec<Triang
     tris
 }
 
+/// Glass centre of [`build_hand_lantern`] relative to the gripping fist.
+pub const HAND_LANTERN_GLASS: Vec3 = Vec3::new(0.0, -0.27, 0.0);
+
+/// Small iron hand lantern hanging from its bail; origin at the gripping fist.
+pub fn build_hand_lantern() -> Vec<Triangle3D> {
+    let mut t = Vec::with_capacity(48);
+    let iron = Rgb::new(52, 48, 46);
+    let g = HAND_LANTERN_GLASS;
+    // Bail from the fist to the cap.
+    push_oriented_box(&mut t, Vec3::new(0.0, 0.03, 0.0), Vec3::new(0.0, g.y + 0.13, 0.0), 0.011, 0.011, iron, MAT_METAL, 0.0);
+    // Cap, glowing glass, four corner bars and the base.
+    push_box(&mut t, Vec3::new(0.0, g.y + 0.115, 0.0), Vec3::new(0.075, 0.022, 0.075), iron, MAT_METAL, 0.0);
+    push_box(&mut t, Vec3::new(0.0, g.y + 0.145, 0.0), Vec3::new(0.035, 0.018, 0.035), iron, MAT_METAL, 0.0);
+    push_box(&mut t, g, Vec3::new(0.058, 0.092, 0.058), Rgb::new(255, 214, 140), MAT_EMISSIVE, 1.9);
+    for (x, z) in [(-1.0f32, -1.0f32), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+        push_box(&mut t, g + Vec3::new(x * 0.062, 0.0, z * 0.062), Vec3::new(0.009, 0.10, 0.009), iron, MAT_METAL, 0.0);
+    }
+    push_box(&mut t, Vec3::new(0.0, g.y - 0.105, 0.0), Vec3::new(0.072, 0.018, 0.072), iron, MAT_METAL, 0.0);
+    t
+}
+
+/// Where the held hand lantern's glass is, in player-local space (`None` when lowered).
+pub fn player_hand_lantern_local(pose: &ActorPose, weapon: WeaponMeshKind) -> Option<Vec3> {
+    let rig = compute_player_rig(pose);
+    if !rig.lantern_held {
+        return None;
+    }
+    let (torso_mat, _, _, _) = compute_player_weapon_transform(pose, weapon, &rig);
+    let l_shoulder = Vec3::new(0.28, 0.50, 0.0);
+    let upper_rot = Mat4::from_rotation_x(rig.l_pitch) * Mat4::from_rotation_z(rig.l_roll);
+    let elb = l_shoulder + upper_rot.transform_vector3(Vec3::new(0.0, -0.26, 0.05));
+    let fore_rot = Mat4::from_rotation_x(rig.l_pitch - rig.l_elbow_bend) * Mat4::from_rotation_z(rig.l_roll);
+    let hand = elb + fore_rot.transform_vector3(Vec3::new(0.0, -0.24, 0.12));
+    Some(torso_mat.transform_point3(hand + HAND_LANTERN_GLASS))
+}
+
 pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triangle3D> {
     let a = compute_pose_angles(pose);
     let rig = compute_player_rig(pose);
@@ -5868,39 +7095,217 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         ArmorMeshStyle::PaleScholarRobes => 4,
         ArmorMeshStyle::FrostfangIceplate => 4,
         ArmorMeshStyle::CalderaObsidianPlate => 5,
+        ArmorMeshStyle::WandererLeather => 2,
+        ArmorMeshStyle::MourningGarb => 10,
+        ArmorMeshStyle::LanternKeeperCoat => 2,
+        ArmorMeshStyle::GallowsKnightArmor => 1,
+        ArmorMeshStyle::StormwardPlate => 12,
+        ArmorMeshStyle::FenwardenScale => 13,
+        ArmorMeshStyle::CrownguardGilded => 11,
     });
 
-    let pal = armor_palette(torso_style);
-    let gloves_pal = armor_palette(gloves_style);
-    let legs_pal = armor_palette(legs_style);
-    let boots_pal = armor_palette(boots_style);
+    let mut pal = armor_palette(torso_style);
+    let mut gloves_pal = armor_palette(gloves_style);
+    let mut legs_pal = armor_palette(legs_style);
+    let mut boots_pal = armor_palette(boots_style);
+
+    // Override palettes with base clothes / bare skin whenever armor pieces are unequipped!
+    let (shirt_col, pants_col, trim_col) = match pose.clothes_style {
+        1 => (Rgb::new(178, 162, 134), Rgb::new(92, 78, 62), Rgb::new(124, 96, 66)),
+        2 => (Rgb::new(118, 34, 42), Rgb::new(42, 38, 52), Rgb::new(212, 178, 92)),
+        3 => (Rgb::new(168, 112, 48), Rgb::new(98, 62, 32), Rgb::new(214, 172, 98)),
+        4 => (Rgb::new(112, 108, 102), Rgb::new(64, 62, 58), Rgb::new(88, 76, 68)),
+        5 => (Rgb::new(42, 44, 54), Rgb::new(28, 30, 38), Rgb::new(122, 128, 148)),
+        _ => (Rgb::new(138, 126, 112), Rgb::new(72, 64, 56), Rgb::new(108, 82, 58)),
+    };
+    let skin_col = Rgb::new(208, 168, 138);
+    if pose.unequipped_slots[1] {
+        pal.torso_col = shirt_col;
+        pal.limb_col = shirt_col.lerp(trim_col, 0.25);
+        pal.limb_mat = MAT_CLOTH;
+        pal.arm_radius = 0.056;
+    }
+    if pose.unequipped_slots[2] {
+        gloves_pal.limb_col = skin_col;
+        gloves_pal.limb_mat = MAT_FLESH;
+        gloves_pal.arm_radius = 0.050;
+    }
+    if pose.unequipped_slots[3] {
+        legs_pal.limb_col = pants_col;
+        legs_pal.limb_mat = MAT_CLOTH;
+        legs_pal.leg_radius = 0.072;
+    }
+    if pose.unequipped_slots[4] {
+        boots_pal.limb_col = Rgb::new(78, 58, 42);
+        boots_pal.limb_mat = MAT_CLOTH;
+        boots_pal.leg_radius = 0.064;
+    }
     let mut tris = Vec::with_capacity(280);
 
-    let hip_y = (0.86 + a.bob_y + rig.hip_drop).max(0.48);
+    let left_ik = if pose.left_foot_ik_dy.is_finite() {
+        pose.left_foot_ik_dy.clamp(-0.28, 0.28)
+    } else {
+        0.0
+    };
+    let right_ik = if pose.right_foot_ik_dy.is_finite() {
+        pose.right_foot_ik_dy.clamp(-0.28, 0.28)
+    } else {
+        0.0
+    };
+    let ik_hip_drop = if !pose.airborne && pose.climb_mode == 0 && rig.roll_crouch <= 0.001 {
+        left_ik.min(right_ik).clamp(-0.22, 0.0) * 0.78
+    } else {
+        0.0
+    };
+    let hip_y = (0.86 + a.bob_y + rig.hip_drop + ik_hip_drop).max(0.46);
+    let move_b = if pose.move_blend > 0.001 {
+        sanitize_unit(pose.move_blend)
+    } else if sanitize_phase(pose.walk_phase).abs() > 1e-4 {
+        1.0
+    } else {
+        0.0
+    };
+    let sprint_b = sanitize_unit(pose.sprint_blend);
+    let anim_t = if pose.anim_time.is_finite() { pose.anim_time } else { 0.0 };
 
-    // Modular Legs (hip -> knee) + Boots (knee -> foot + armored boot toe)!
-    for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
-        let hip = Vec3::new(sign * 0.14, hip_y, rig.step_z * 0.65);
-        let stride_z = 0.86 * swing.sin() + sign * rig.step_z * 0.55;
-        let foot = Vec3::new(sign * 0.14, (hip_y - 0.86 * swing.cos()).max(0.0), stride_z);
-        let knee = hip.lerp(foot, 0.52);
+    // Sculpted Pelvis / Hip Tassets bridging torso and articulated legs cleanly
+    push_frustum_prism(
+        &mut tris,
+        Vec3::new(0.0, hip_y - 0.08, rig.step_z * 0.65),
+        Vec3::new(0.0, hip_y + 0.06, rig.step_z * 0.65),
+        0.185,
+        0.175,
+        8,
+        true,
+        true,
+        legs_pal.limb_col.lerp(pal.torso_col, 0.35),
+        legs_pal.limb_mat,
+        0.0,
+    );
+
+    // Real 2-Bone IK Articulated Legs (hip -> knee poleyn -> ankle -> armored boot toe)!
+    let thigh_len = 0.44f32;
+    let shin_len = 0.44f32;
+    let walk_p = sanitize_phase(pose.walk_phase);
+    for (idx, (sign, phase_off)) in [(-1.0f32, 0.0f32), (1.0f32, PI)].iter().enumerate() {
+        let lp = walk_p + phase_off;
+        let hip = Vec3::new(sign * 0.135, hip_y, rig.step_z * 0.65);
+
+        let (foot, toe_pitch) = if pose.climb_mode != 0 {
+            let cp = sanitize_phase(pose.climb_phase) + phase_off;
+            match pose.climb_mode {
+                1 => {
+                    // Ledge Hang: legs dangling smoothly with subtle air sway
+                    let sway = (anim_t * 2.1 + phase_off).sin() * 0.07;
+                    (Vec3::new(sign * 0.13, hip_y - 0.78, -0.06 + sway), -0.35)
+                }
+                2 => {
+                    // Pole Climb: alternating high-knee hugging steps
+                    let lift = (cp.sin() * 0.5 + 0.5) * 0.28;
+                    (Vec3::new(sign * 0.11, hip_y - 0.76 + lift, 0.16), 0.15)
+                }
+                3 => {
+                    // Pole / Ladder Slide: braced bent knees gripping tightly
+                    (Vec3::new(sign * 0.12, hip_y - 0.68, 0.14), 0.10)
+                }
+                _ => {
+                    // Wall / Ladder Climb: contralateral climbing footholds
+                    let lift = (cp.sin() * 0.5 + 0.5) * 0.32;
+                    (Vec3::new(sign * 0.14, hip_y - 0.78 + lift, 0.12), 0.15)
+                }
+            }
+        } else if pose.airborne {
+            let vy = if pose.vel_y.is_finite() { pose.vel_y } else { 0.0 };
+            if vy > 0.5 {
+                // Rising jump: front leg tucked athletically, back leg trailing
+                if idx == 0 {
+                    (Vec3::new(sign * 0.14, (hip_y - 0.56).max(0.08), 0.24), -0.25)
+                } else {
+                    (Vec3::new(sign * 0.14, (hip_y - 0.78).max(0.05), -0.22), -0.45)
+                }
+            } else {
+                // Falling: braced staggered landing readiness
+                let z_off = if idx == 0 { 0.14 } else { -0.14 };
+                (Vec3::new(sign * 0.15, (hip_y - 0.72).max(0.05), z_off), -0.15)
+            }
+        } else {
+            // Grounded Idle / Walk / Sprint with realistic foot-lift swing arc & 2-foot stair/slope IK
+            let stride_amp = (0.36 + sprint_b * 0.24) * move_b;
+            let stride_z = lp.sin() * stride_amp + sign * rig.step_z * 0.55;
+            // Swing phase lifts foot off ground (cos > 0 while swinging forward)
+            let lift = (lp.cos()).max(0.0) * (0.14 + sprint_b * 0.14) * move_b;
+            let stance_z = if move_b < 0.05 { sign * 0.06 } else { 0.0 };
+            let ik_dy = if idx == 0 { left_ik } else { right_ik };
+            let stance_w = (1.0 - (lp.cos().max(0.0) * move_b * 1.4)).clamp(0.0, 1.0);
+            let foot_y = (0.04 + ik_dy * stance_w + lift).clamp(-0.26, hip_y - 0.28);
+            (
+                Vec3::new(sign * 0.14, foot_y, stride_z + stance_z),
+                -lp.sin() * 0.28 * move_b,
+            )
+        };
+
+        // Dodge roll: feet planted in a deep crouch, then pulled up to the chest in the tuck.
+        let (foot, toe_pitch) = if rig.roll_crouch > 0.001 {
+            let crouch_foot = Vec3::new(sign * 0.15, 0.04, 0.10 + sign * 0.04);
+            let tuck_foot = Vec3::new(sign * 0.13, hip_y - 0.20, 0.30);
+            let f = foot.lerp(crouch_foot, rig.roll_crouch).lerp(tuck_foot, rig.roll_tuck);
+            (f, lerpf(toe_pitch, -0.6, rig.roll_tuck))
+        } else {
+            (foot, toe_pitch)
+        };
+
+        // 2-bone IK knee solve with forward (+Z) pole vector so knees ALWAYS bend anatomically forward!
+        let (knee, ankle) = solve_two_bone_elbow(
+            hip,
+            foot,
+            thigh_len,
+            shin_len,
+            Vec3::new(sign * 0.12, 0.15, 1.0),
+        );
+
+        // Thigh (Legs armor)
         push_oriented_box(
             &mut tris,
             hip,
             knee,
-            legs_pal.leg_radius,
-            legs_pal.leg_radius,
+            legs_pal.leg_radius * 1.04,
+            legs_pal.leg_radius * 0.94,
             legs_pal.limb_col,
             legs_pal.limb_mat,
             0.0,
         );
+        // Sculpted Knee Poleyn / Guard
+        push_octahedron(
+            &mut tris,
+            knee + Vec3::new(0.0, 0.0, 0.045),
+            legs_pal.leg_radius * 0.92,
+            legs_pal.leg_radius * 0.95,
+            pal.torso_col.lerp(Rgb::WHITE, 0.15),
+            boots_pal.limb_mat,
+            0.0,
+        );
+        // Shin / Greave (Boots armor)
         push_oriented_box(
             &mut tris,
             knee,
-            foot,
-            boots_pal.leg_radius * 0.96,
-            boots_pal.leg_radius * 1.05,
+            ankle,
+            boots_pal.leg_radius * 0.92,
+            boots_pal.leg_radius * 0.86,
             boots_pal.limb_col,
+            boots_pal.limb_mat,
+            0.0,
+        );
+        // Sculpted Armored Boot Foot pointing forward (+Z)
+        let foot_dir = Vec3::new(0.0, toe_pitch.sin() * 0.08, toe_pitch.cos() * 0.20);
+        let heel = ankle + Vec3::new(0.0, -0.02, -0.05);
+        let toe = ankle + Vec3::new(0.0, -0.03, 0.0) + foot_dir;
+        push_oriented_box(
+            &mut tris,
+            heel,
+            toe,
+            boots_pal.leg_radius * 0.88,
+            boots_pal.leg_radius * 0.58,
+            boots_pal.limb_col.lerp(Rgb::ABYSS, 0.15),
             boots_pal.limb_mat,
             0.0,
         );
@@ -5909,21 +7314,62 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
     let (torso_mat, r_elbow, r_hand, weapon_socket) =
         compute_player_weapon_transform(pose, weapon, &rig);
 
-    let mut upper = Vec::with_capacity(180);
-    build_player_torso(&mut upper, torso_style);
-    build_player_head(&mut upper, head_style);
-    build_player_cape(&mut upper, cape_style, pose.anim_time, a.leg_swing.abs());
+    let mut upper = Vec::with_capacity(220);
+    let mut hip_shield: Vec<Triangle3D> = Vec::new();
+    let mut arm_shield: Vec<Triangle3D> = Vec::new();
+    let mut arm_shield_raised = false;
+    if pose.unequipped_slots[1] {
+        // Slim sculpted cloth tunic / doublet / monk robes with belt & collar trim!
+        push_frustum_prism(&mut upper, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.28, 0.0), 0.16, 0.19, 8, true, true, shirt_col, MAT_CLOTH, 0.0);
+        push_frustum_prism(&mut upper, Vec3::new(0.0, 0.28, 0.0), Vec3::new(0.0, 0.56, 0.0), 0.19, 0.215, 8, true, true, shirt_col.lerp(Rgb::WHITE, 0.06), MAT_CLOTH, 0.0);
+        // Waist sash / belt
+        push_frustum_prism(&mut upper, Vec3::new(0.0, 0.04, 0.0), Vec3::new(0.0, 0.11, 0.0), 0.178, 0.178, 8, true, true, trim_col, MAT_CLOTH, 0.0);
+        // Collar V-trim
+        push_box_bounds(&mut upper, Vec3::new(-0.07, 0.44, 0.17), Vec3::new(0.07, 0.55, 0.22), trim_col, MAT_CLOTH, 0.0);
+    } else {
+        build_player_torso(&mut upper, torso_style);
+    }
 
-    // Articulated 2-segment Right Arm (upper arm = Torso, forearm gauntlet = Gloves!)
+    // Independently articulated Head pivoting at neck (0.0, 0.56, 0.0) for counter-stabilized fluidity!
+    let mut head_tris = Vec::with_capacity(80);
+    if pose.unequipped_slots[0] {
+        build_player_bare_head_with_hair(&mut head_tris, pose.hair_style, pose.hair_color, skin_col);
+    } else {
+        build_player_head(&mut head_tris, head_style);
+    }
+    let neck_pivot = Vec3::new(0.0, 0.56, 0.0);
+    let head_mat = Mat4::from_translation(neck_pivot)
+        * Mat4::from_rotation_y(rig.head_yaw)
+        * Mat4::from_rotation_x(rig.head_pitch)
+        * Mat4::from_translation(-neck_pivot);
+    transform_mesh(&mut head_tris, head_mat);
+    upper.extend(head_tris);
+
+    let cape_wind = a.leg_swing.abs()
+        + sprint_b * 0.72 * move_b
+        + if pose.airborne && pose.vel_y < -0.5 { 0.85 } else { 0.0 }
+        + if pose.climb_mode == 3 { 0.95 } else { 0.0 };
+    build_player_cape(&mut upper, cape_style, pose.anim_time, cape_wind);
+
+    // Articulated 2-segment Right Arm (upper arm = Torso, elbow couter + forearm gauntlet + fist = Gloves!)
     let r_shoulder = Vec3::new(-0.28, 0.50, 0.0);
     push_oriented_box(
         &mut upper,
         r_shoulder,
         r_elbow,
         pal.arm_radius,
-        pal.arm_radius,
+        pal.arm_radius * 0.94,
         pal.limb_col,
         pal.limb_mat,
+        0.0,
+    );
+    push_octahedron(
+        &mut upper,
+        r_elbow,
+        gloves_pal.arm_radius * 0.92,
+        gloves_pal.arm_radius * 0.92,
+        pal.torso_col,
+        gloves_pal.limb_mat,
         0.0,
     );
     push_oriented_box(
@@ -5931,20 +7377,31 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         r_elbow,
         r_hand,
         gloves_pal.arm_radius * 0.94,
-        gloves_pal.arm_radius * 0.94,
+        gloves_pal.arm_radius * 0.86,
         gloves_pal.limb_col,
         gloves_pal.limb_mat,
         0.0,
     );
-
-    append_weapon_in_socket_ex(
+    push_octahedron(
         &mut upper,
-        weapon,
-        pose.weapon_transformed,
-        weapon_socket,
-        0.92,
-        pose.resin_color,
+        r_hand,
+        gloves_pal.arm_radius * 0.85,
+        gloves_pal.arm_radius * 0.85,
+        gloves_pal.limb_col.lerp(Rgb::WHITE, 0.08),
+        gloves_pal.limb_mat,
+        0.0,
     );
+
+    if !pose.unarmed {
+        append_weapon_in_socket_ex(
+            &mut upper,
+            weapon,
+            pose.weapon_transformed,
+            weapon_socket,
+            0.92,
+            pose.resin_color,
+        );
+    }
 
     // Articulated 2-segment Left Arm (2-bone IK gripping weapon hilt for heavy/2H weapons,
     // or standard free / raised-shield guard posture)
@@ -5972,9 +7429,18 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         l_shoulder,
         l_elbow,
         pal.arm_radius,
-        pal.arm_radius,
+        pal.arm_radius * 0.94,
         pal.limb_col,
         pal.limb_mat,
+        0.0,
+    );
+    push_octahedron(
+        &mut upper,
+        l_elbow,
+        gloves_pal.arm_radius * 0.92,
+        gloves_pal.arm_radius * 0.92,
+        pal.torso_col,
+        gloves_pal.limb_mat,
         0.0,
     );
     push_oriented_box(
@@ -5982,18 +7448,33 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         l_elbow,
         l_hand,
         gloves_pal.arm_radius * 0.94,
-        gloves_pal.arm_radius * 0.94,
+        gloves_pal.arm_radius * 0.86,
         gloves_pal.limb_col,
         gloves_pal.limb_mat,
         0.0,
     );
+    push_octahedron(
+        &mut upper,
+        l_hand,
+        gloves_pal.arm_radius * 0.85,
+        gloves_pal.arm_radius * 0.85,
+        gloves_pal.limb_col.lerp(Rgb::WHITE, 0.08),
+        gloves_pal.limb_mat,
+        0.0,
+    );
 
-    if let Some(lw) = pose.left_weapon_mesh {
+    if rig.lantern_held {
+        let mut lt = build_hand_lantern();
+        let swing = sanitize_phase(pose.walk_phase).sin() * 0.10 * move_b;
+        transform_mesh(&mut lt, Mat4::from_translation(l_hand) * Mat4::from_rotation_z(swing));
+        upper.extend(lt);
+    }
+    if let Some(lw) = pose.left_weapon_mesh.filter(|_| !rig.lantern_held) {
         // Dual-wielding Left-Hand Weapon!
         let lw_rot = l_arm_rot * Mat4::from_rotation_x(0.82 - pose.left_attack_t * 0.65);
         let lw_socket = Mat4::from_translation(l_hand) * lw_rot;
         append_weapon_in_socket(&mut upper, lw, lw_socket, 0.88, None);
-    } else if let Some(cat_style) = pose.left_catalyst_style {
+    } else if let Some(cat_style) = pose.left_catalyst_style.filter(|_| !rig.lantern_held) {
         // Left-Hand Spell Catalyst (Pale Glint Staff or Ember Ash Talisman)
         let cat_mat = Mat4::from_translation(l_hand) * l_arm_rot * Mat4::from_rotation_x(0.75);
         let mut c_tris = Vec::with_capacity(28);
@@ -6008,22 +7489,57 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
         upper.extend(c_tris);
     } else if pose.has_shield {
         let bash_fwd = (sanitize_unit(pose.left_attack_t) * PI).sin();
-        let shield_rot = if pose.guard || bash_fwd > 0.05 {
-            l_arm_rot * Mat4::from_rotation_x(0.88)
+        let dims = shield_carry_dims(pose.shield_style);
+        // Raised only for a shield guard / bash; while two-handing the shield stays slung.
+        let raised = (pose.guard && !pose.force_two_handed) || bash_fwd > 0.05;
+        let arm_mat = if raised {
+            // Raised guard / bash: face forward in front of the chest.
+            Some(
+                Mat4::from_translation(l_hand + Vec3::new(-0.04, 0.02, 0.10 + bash_fwd * 0.24))
+                    * l_arm_rot
+                    * Mat4::from_rotation_x(0.88),
+            )
+        } else if rig.two_handed || pose.force_two_handed || rig.lantern_held {
+            // Both hands on the weapon (or the lantern in the left hand): the shield is slung on the left hip (pelvis frame, so torso
+            // twists during swings don't drag it into the legs), clear of the two-handed grip.
+            // Top edge under the arm/pauldron, bottom no lower than the ground at full stance.
+            let sling_y = (hip_y + 0.12 - dims.half_h).max(hip_y - 0.91 + dims.half_h);
+            let sling_mat = Mat4::from_translation(Vec3::new(
+                SHIELD_HIP_SLING_X + dims.back,
+                sling_y,
+                rig.step_z * 0.65 - 0.04,
+            )) * Mat4::from_rotation_y(SHIELD_CARRY_YAW)
+                * Mat4::from_rotation_x(-0.10);
+            hip_shield = build_shield_mesh(pose.shield_style);
+            transform_mesh(&mut hip_shield, sling_mat);
+            None
         } else {
-            l_arm_rot * Mat4::from_rotation_y(0.72)
+            // Strapped to the OUTSIDE of the left forearm, face turned outward: the hand grips the
+            // inner handle, so neither the arm nor the torso/legs can pass through the board.
+            // Tall shields hang lower from the handle so their top clears the pauldron.
+            let out = gloves_pal.arm_radius + dims.back + SHIELD_ARM_GAP;
+            let drop = (dims.half_h - 0.34).max(0.0) * 0.8;
+            Some(
+                Mat4::from_translation(l_hand + Vec3::new(out, -drop, 0.02))
+                    * l_arm_rot
+                    * Mat4::from_rotation_y(SHIELD_CARRY_YAW),
+            )
         };
-        let shield_offset = if pose.guard || bash_fwd > 0.05 {
-            Vec3::new(-0.04, 0.02, 0.10 + bash_fwd * 0.24)
-        } else if rig.two_handed {
-            Vec3::new(0.14, -0.04, -0.08)
-        } else {
-            Vec3::new(0.06, 0.02, 0.08)
-        };
-        let shield_mat = Mat4::from_translation(l_hand + shield_offset) * shield_rot;
-        let mut s_tris = build_shield_mesh(pose.shield_style);
-        transform_mesh(&mut s_tris, shield_mat);
-        upper.extend(s_tris);
+        if let Some(m) = arm_mat {
+            arm_shield = build_shield_mesh(pose.shield_style);
+            transform_mesh(&mut arm_shield, m);
+            if !raised {
+                // Arm swings, item use and attack twists can still bring the board against the
+                // chest or head: push it out of the torso volume the short way (out or forward).
+                push_out_of_box(
+                    &mut arm_shield,
+                    Vec3::new(-0.30, -0.20, -0.32),
+                    Vec3::new(SHIELD_TORSO_CLEAR_X, 0.95, SHIELD_TORSO_CLEAR_Z),
+                    true,
+                );
+            }
+            arm_shield_raised = raised;
+        }
     }
 
     // Glowing channeling orb between hands while charging a magic spell!
@@ -6040,15 +7556,90 @@ pub fn build_player_mesh(pose: &ActorPose, weapon: WeaponMeshKind) -> Vec<Triang
 
     transform_mesh(&mut upper, torso_mat);
     tris.extend(upper);
+    if !arm_shield.is_empty() {
+        // Torso twist/lean moves the forearm shield relative to the legs: keep it outside them.
+        transform_mesh(&mut arm_shield, torso_mat);
+        if !arm_shield_raised {
+            push_out_of_box(
+                &mut arm_shield,
+                Vec3::new(-SHIELD_LEG_CLEAR_X, -0.5, -0.8),
+                Vec3::new(SHIELD_LEG_CLEAR_X, hip_y + 0.04, 0.8),
+                false,
+            );
+        }
+        tris.extend(arm_shield);
+    }
+    tris.extend(hip_shield);
 
-    if rig.roll_pitch.abs() > 1e-4 {
-        let m = Mat4::from_translation(Vec3::new(0.0, 0.90 + rig.roll_crouch_y, 0.0))
-            * Mat4::from_rotation_x(rig.roll_pitch)
-            * Mat4::from_translation(Vec3::new(0.0, -0.90, 0.0));
+    if let Some(m) = player_roll_transform(&rig) {
         transform_mesh(&mut tris, m);
     }
     apply_hit_flash(&mut tris, pose.hit_flash);
     tris
+}
+
+/// Sculpted bare human head + 8 distinct 3D hairstyles rendered when Head armor is unequipped.
+fn build_player_bare_head_with_hair(
+    out: &mut Vec<Triangle3D>,
+    hair_style: u8,
+    hair_col: Rgb,
+    skin_col: Rgb,
+) {
+    // Neck + sculpted head cranium
+    push_frustum_prism(out, Vec3::new(0.0, 0.55, 0.0), Vec3::new(0.0, 0.64, 0.0), 0.068, 0.064, 6, true, true, skin_col.scale(0.92), MAT_FLESH, 0.0);
+    push_frustum_prism(out, Vec3::new(0.0, 0.63, 0.0), Vec3::new(0.0, 0.74, 0.01), 0.105, 0.125, 8, true, true, skin_col, MAT_FLESH, 0.0);
+    push_frustum_prism(out, Vec3::new(0.0, 0.74, 0.01), Vec3::new(0.0, 0.85, 0.0), 0.125, 0.095, 8, true, true, skin_col, MAT_FLESH, 0.0);
+    // Subtle dark eye recesses facing +Z
+    push_box_bounds(out, Vec3::new(-0.062, 0.725, 0.108), Vec3::new(-0.025, 0.748, 0.126), Rgb::new(28, 22, 24), MAT_STONE, 0.0);
+    push_box_bounds(out, Vec3::new(0.025, 0.725, 0.108), Vec3::new(0.062, 0.748, 0.126), Rgb::new(28, 22, 24), MAT_STONE, 0.0);
+
+    let hi = hair_col.lerp(Rgb::WHITE, 0.12);
+    match hair_style {
+        0 => {} // Bald / Shaved
+        1 => {
+            // Short Cropped
+            push_frustum_prism(out, Vec3::new(0.0, 0.77, -0.01), Vec3::new(0.0, 0.875, -0.005), 0.132, 0.105, 8, true, true, hair_col, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.115, 0.69, -0.128), Vec3::new(0.115, 0.82, -0.02), hair_col, MAT_CLOTH, 0.0);
+        }
+        2 => {
+            // Long Flowing (sweeping down past the shoulders!)
+            push_frustum_prism(out, Vec3::new(0.0, 0.77, -0.01), Vec3::new(0.0, 0.885, -0.005), 0.138, 0.112, 8, true, true, hair_col, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.135, 0.42, -0.155), Vec3::new(0.135, 0.83, -0.045), hair_col, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.145, 0.56, -0.06), Vec3::new(-0.098, 0.81, 0.04), hi, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(0.098, 0.56, -0.06), Vec3::new(0.145, 0.81, 0.04), hi, MAT_CLOTH, 0.0);
+        }
+        3 => {
+            // Samurai Topknot Bun
+            push_frustum_prism(out, Vec3::new(0.0, 0.78, -0.01), Vec3::new(0.0, 0.87, -0.01), 0.130, 0.102, 8, true, true, hair_col, MAT_CLOTH, 0.0);
+            push_octahedron(out, Vec3::new(0.0, 0.93, -0.055), 0.068, 0.072, hi, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.055, 0.86, -0.09), Vec3::new(0.055, 0.91, -0.02), Rgb::GOLD, MAT_METAL, 0.0);
+        }
+        4 => {
+            // Wild Spiky Mane
+            push_frustum_prism(out, Vec3::new(0.0, 0.77, -0.01), Vec3::new(0.0, 0.875, -0.01), 0.135, 0.115, 8, true, true, hair_col, MAT_CLOTH, 0.0);
+            for (sx, sy, sz) in [(-0.08, 0.94, 0.04), (0.08, 0.94, 0.04), (0.0, 0.97, 0.0), (-0.11, 0.89, -0.06), (0.11, 0.89, -0.06), (0.0, 0.92, -0.10)] {
+                push_octahedron(out, Vec3::new(sx, sy, sz), 0.048, 0.082, hi, MAT_CLOTH, 0.0);
+            }
+        }
+        5 => {
+            // Mohawk Crest
+            push_box_bounds(out, Vec3::new(-0.035, 0.82, -0.14), Vec3::new(0.035, 0.96, 0.095), hi, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.028, 0.67, -0.15), Vec3::new(0.028, 0.84, -0.08), hair_col, MAT_CLOTH, 0.0);
+        }
+        6 => {
+            // Warrior Braided Tail
+            push_frustum_prism(out, Vec3::new(0.0, 0.77, -0.01), Vec3::new(0.0, 0.875, -0.01), 0.132, 0.108, 8, true, true, hair_col, MAT_CLOTH, 0.0);
+            push_frustum_prism(out, Vec3::new(0.0, 0.76, -0.12), Vec3::new(0.0, 0.36, -0.16), 0.052, 0.030, 6, true, true, hi, MAT_CLOTH, 0.0);
+            push_octahedron(out, Vec3::new(0.0, 0.35, -0.16), 0.036, 0.048, Rgb::GOLD, MAT_METAL, 0.0);
+        }
+        _ => {
+            // Shoulder Locks (layered bob framing the face)
+            push_frustum_prism(out, Vec3::new(0.0, 0.77, -0.01), Vec3::new(0.0, 0.88, -0.01), 0.136, 0.110, 8, true, true, hair_col, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.14, 0.58, -0.13), Vec3::new(0.14, 0.82, -0.03), hair_col, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(-0.145, 0.60, -0.04), Vec3::new(-0.10, 0.80, 0.055), hi, MAT_CLOTH, 0.0);
+            push_box_bounds(out, Vec3::new(0.10, 0.60, -0.04), Vec3::new(0.145, 0.80, 0.055), hi, MAT_CLOTH, 0.0);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -6060,16 +7651,32 @@ pub enum EnemyMeshKind {
     BloodFlagellant = 3,
     BlackIronKnight = 4,
     ShadowStalker = 5,
+    RootboundWraith = 6,
+    PlagueAcolyte = 7,
+    ClockworkSentinel = 8,
+    CanopySporeling = 9,
+    ForgeGolem = 10,
+    FrostRevenant = 11,
+    CathedralCantor = 12,
+    AbyssalStarborn = 13,
 }
 
 impl EnemyMeshKind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 14] = [
         Self::HollowHusk,
         Self::AshHound,
         Self::BoneCrossbowman,
         Self::BloodFlagellant,
         Self::BlackIronKnight,
         Self::ShadowStalker,
+        Self::RootboundWraith,
+        Self::PlagueAcolyte,
+        Self::ClockworkSentinel,
+        Self::CanopySporeling,
+        Self::ForgeGolem,
+        Self::FrostRevenant,
+        Self::CathedralCantor,
+        Self::AbyssalStarborn,
     ];
 
     #[inline]
@@ -6092,7 +7699,8 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
             let hip_y = 0.80 + a.bob_y;
             for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
                 let hip = Vec3::new(sign * 0.12, hip_y, 0.0);
-                let foot = hip + Vec3::new(0.0, -0.80 * swing.cos(), 0.80 * swing.sin());
+                let mut foot = hip + Vec3::new(0.0, -0.80 * swing.cos(), 0.80 * swing.sin());
+                foot.y = foot.y.max(0.02);
                 push_oriented_box(&mut tris, hip, foot, 0.06, 0.06, Rgb::ASH.scale(0.8), MAT_FLESH, 0.0);
             }
             let mut upper = Vec::with_capacity(48);
@@ -6133,7 +7741,8 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
                 (Vec3::new(0.16, body_y, -0.38), stride),
             ];
             for (hip, sw) in legs {
-                let paw = hip + Vec3::new(0.0, -body_y * sw.cos(), body_y * sw.sin());
+                let mut paw = hip + Vec3::new(0.0, -body_y * sw.cos(), body_y * sw.sin());
+                paw.y = paw.y.max(0.02);
                 push_oriented_box(&mut tris, hip, paw, 0.045, 0.05, Rgb::DARK_STONE, MAT_FLESH, 0.0);
             }
             push_box_bounds(&mut tris, Vec3::new(-0.19, body_y - 0.12, -0.46), Vec3::new(0.19, body_y + 0.18, 0.48), Rgb::DARK_STONE.lerp(Rgb::ASH, 0.25), MAT_FLESH, 0.0);
@@ -6152,7 +7761,8 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
             let hip_y = 0.82 + a.bob_y;
             for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
                 let hip = Vec3::new(sign * 0.13, hip_y, 0.0);
-                let foot = hip + Vec3::new(0.0, -0.82 * swing.cos(), 0.82 * swing.sin());
+                let mut foot = hip + Vec3::new(0.0, -0.82 * swing.cos(), 0.82 * swing.sin());
+                foot.y = foot.y.max(0.02);
                 push_oriented_box(&mut tris, hip, foot, 0.055, 0.055, Rgb::ASH, MAT_STONE, 0.0);
             }
             let mut upper = Vec::with_capacity(60);
@@ -6179,7 +7789,8 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
             let hip_y = 0.88 + a.bob_y;
             for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
                 let hip = Vec3::new(sign * 0.14, hip_y, 0.0);
-                let foot = hip + Vec3::new(0.0, -0.88 * swing.cos(), 0.88 * swing.sin());
+                let mut foot = hip + Vec3::new(0.0, -0.88 * swing.cos(), 0.88 * swing.sin());
+                foot.y = foot.y.max(0.02);
                 push_oriented_box(&mut tris, hip, foot, 0.075, 0.075, Rgb::DARK_BLOOD, MAT_BLOOD, 0.0);
             }
             let mut upper = Vec::with_capacity(64);
@@ -6227,7 +7838,8 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
             let hip_y = 1.02 + a.bob_y;
             for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
                 let hip = Vec3::new(sign * 0.19, hip_y, 0.0);
-                let foot = hip + Vec3::new(0.0, -1.02 * swing.cos(), 1.02 * swing.sin());
+                let mut foot = hip + Vec3::new(0.0, -1.02 * swing.cos(), 1.02 * swing.sin());
+                foot.y = foot.y.max(0.02);
                 push_oriented_box(&mut tris, hip, foot, 0.115, 0.115, Rgb::DARK_STONE, MAT_METAL, 0.0);
             }
             let mut upper = Vec::with_capacity(80);
@@ -6284,7 +7896,8 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
             let hip_y = 0.72 + a.bob_y;
             for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
                 let hip = Vec3::new(sign * 0.15, hip_y, -0.06);
-                let foot = hip + Vec3::new(0.0, -0.72 * swing.cos(), 0.72 * swing.sin());
+                let mut foot = hip + Vec3::new(0.0, -0.72 * swing.cos(), 0.72 * swing.sin());
+                foot.y = foot.y.max(0.02);
                 push_oriented_box(&mut tris, hip, foot, 0.065, 0.065, Rgb::ABYSS, MAT_STONE, 0.0);
             }
             let mut upper = Vec::with_capacity(64);
@@ -6315,12 +7928,236 @@ pub fn build_enemy_mesh(kind: EnemyMeshKind, pose: &ActorPose) -> Vec<Triangle3D
             );
             tris.extend(upper);
         }
+        EnemyMeshKind::RootboundWraith => {
+            // Gnarled ancient-wood forest wraith with antler branches, moss cloak & thorny scythe
+            let hip_y = 0.90 + a.bob_y;
+            let bark = Rgb::new(66, 52, 36);
+            let moss = Rgb::new(48, 126, 68);
+            let eye = Rgb::new(140, 255, 130);
+            for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
+                let hip = Vec3::new(sign * 0.14, hip_y, 0.0);
+                let mut foot = hip + Vec3::new(0.0, -0.88 * swing.cos(), 0.88 * swing.sin());
+                foot.y = foot.y.max(0.02);
+                push_oriented_box(&mut tris, hip, foot, 0.06, 0.05, bark, MAT_WOOD, 0.0);
+            }
+            let mut upper = Vec::with_capacity(80);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.64, 0.0), 0.17, 0.23, 6, true, true, bark, MAT_WOOD, 0.0);
+            push_box_bounds(&mut upper, Vec3::new(-0.26, 0.44, -0.14), Vec3::new(0.26, 0.62, 0.12), moss, MAT_FOLIAGE, 0.0);
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.64, 0.0), Vec3::new(0.0, 0.94, 0.04), 0.13, 0.07, 6, true, true, bark, MAT_WOOD, 0.0);
+            for sign in [-1.0f32, 1.0f32] {
+                push_frustum_prism(&mut upper, Vec3::new(sign * 0.10, 0.88, 0.0), Vec3::new(sign * 0.34, 1.24, -0.04), 0.032, 0.008, 4, true, false, bark, MAT_WOOD, 0.0);
+                push_octahedron(&mut upper, Vec3::new(sign * 0.05, 0.78, 0.11), 0.024, 0.024, eye, MAT_EMISSIVE, 1.4);
+            }
+            let r_sh = Vec3::new(-0.26, 0.56, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.52, 0.14));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.055, 0.045, bark, MAT_WOOD, 0.0);
+            append_weapon_in_socket(&mut upper, WeaponMeshKind::PenitentsScythe, Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(64f32.to_radians() + a.weapon_pitch), 0.92, Some(eye));
+            let l_sh = Vec3::new(0.26, 0.56, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.50, 0.12));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.055, 0.045, bark, MAT_WOOD, 0.0);
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::PlagueAcolyte => {
+            // Hunched sewer/warren cultist in tattered toxic robes wielding a glowing poison censer
+            let hip_y = 0.76 + a.bob_y;
+            let robe = Rgb::new(46, 62, 48);
+            let venom = Rgb::new(110, 235, 72);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.04, 0.0), Vec3::new(0.0, hip_y + 0.05, 0.0), 0.28, 0.19, 6, true, true, robe, MAT_CLOTH, 0.0);
+            let mut upper = Vec::with_capacity(72);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.54, 0.06), 0.20, 0.22, 6, true, true, robe, MAT_CLOTH, 0.0);
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.52, 0.06), Vec3::new(0.0, 0.92, 0.14), 0.15, 0.03, 6, true, true, robe.lerp(Rgb::ABYSS, 0.2), MAT_CLOTH, 0.0);
+            push_octahedron(&mut upper, Vec3::new(0.0, 0.68, 0.17), 0.04, 0.03, venom, MAT_EMISSIVE, 1.3);
+            let r_sh = Vec3::new(-0.24, 0.48, 0.06);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.46, 0.16));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.06, 0.055, robe, MAT_CLOTH, 0.0);
+            append_weapon_in_socket(&mut upper, WeaponMeshKind::CursedCenser, Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(58f32.to_radians() + a.weapon_pitch), 1.05, Some(venom));
+            let l_sh = Vec3::new(0.24, 0.48, 0.06);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.44, 0.14));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.06, 0.055, robe, MAT_CLOTH, 0.0);
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(0.24 + a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::ClockworkSentinel => {
+            // Riveted brass-and-iron automaton guard with glowing boiler core & heavy maul
+            let hip_y = 0.96 + a.bob_y;
+            let iron = Rgb::new(70, 72, 82);
+            let brass = Rgb::new(190, 146, 70);
+            for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
+                let hip = Vec3::new(sign * 0.19, hip_y, 0.0);
+                let mut foot = hip + Vec3::new(0.0, -0.94 * swing.cos(), 0.94 * swing.sin());
+                foot.y = foot.y.max(0.02);
+                push_oriented_box(&mut tris, hip, foot, 0.095, 0.095, iron, MAT_METAL, 0.0);
+            }
+            let mut upper = Vec::with_capacity(88);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.72, 0.0), 0.26, 0.32, 8, true, true, iron, MAT_POLISHED_METAL, 0.0);
+            push_octahedron(&mut upper, Vec3::new(0.0, 0.40, 0.26), 0.11, 0.14, Rgb::GOLD, MAT_EMISSIVE, 1.45);
+            for sign in [-1.0f32, 1.0f32] {
+                push_frustum_prism(&mut upper, Vec3::new(sign * 0.34, 0.50, 0.0), Vec3::new(sign * 0.38, 0.78, 0.0), 0.14, 0.10, 6, true, true, brass, MAT_POLISHED_METAL, 0.0);
+            }
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.74, 0.0), Vec3::new(0.0, 1.04, 0.0), 0.16, 0.14, 8, true, true, brass, MAT_POLISHED_METAL, 0.0);
+            let r_sh = Vec3::new(-0.34, 0.62, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.54, 0.18));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.085, 0.085, brass, MAT_METAL, 0.0);
+            append_weapon_in_socket(&mut upper, WeaponMeshKind::OssuaryMaul, Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(62f32.to_radians() + a.weapon_pitch), 1.04, Some(Rgb::GOLD));
+            let l_sh = Vec3::new(0.34, 0.62, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.52, 0.14));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.085, 0.085, iron, MAT_METAL, 0.0);
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::CanopySporeling => {
+            // Bioluminescent mushroom-cap forest brute with glowing cyan-emerald gills
+            let hip_y = 0.72 + a.bob_y;
+            let stalk = Rgb::new(196, 188, 166);
+            let cap = Rgb::new(34, 148, 112);
+            let glow = Rgb::new(90, 245, 200);
+            for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
+                let hip = Vec3::new(sign * 0.18, hip_y, 0.0);
+                let mut foot = hip + Vec3::new(0.0, -0.70 * swing.cos(), 0.70 * swing.sin());
+                foot.y = foot.y.max(0.02);
+                push_oriented_box(&mut tris, hip, foot, 0.11, 0.12, stalk, MAT_FLESH, 0.0);
+            }
+            let mut upper = Vec::with_capacity(72);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.66, 0.0), 0.30, 0.24, 8, true, true, stalk, MAT_FLESH, 0.0);
+            // Wide bioluminescent mushroom cap!
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.60, 0.0), Vec3::new(0.0, 0.68, 0.0), 0.44, 0.46, 8, true, true, glow, MAT_EMISSIVE, 1.15);
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.68, 0.0), Vec3::new(0.0, 1.02, 0.0), 0.48, 0.12, 8, true, true, cap, MAT_FOLIAGE, 0.0);
+            for (sign, pitch, roll) in [(-1.0f32, a.r_arm_pitch, a.r_arm_roll), (1.0f32, a.l_arm_pitch, a.l_arm_roll)] {
+                let sh = Vec3::new(sign * 0.32, 0.48, 0.0);
+                let rot = Mat4::from_rotation_x(pitch) * Mat4::from_rotation_z(roll);
+                let hand = sh + rot.transform_vector3(Vec3::new(0.0, -0.52, 0.18));
+                push_oriented_box(&mut upper, sh, hand, 0.10, 0.12, stalk, MAT_FLESH, 0.0);
+            }
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::ForgeGolem => {
+            // Hulking volcanic basalt & molten-magma smelter golem wielding a red-hot hammer
+            let hip_y = 1.06 + a.bob_y;
+            let basalt = Rgb::new(40, 32, 36);
+            let magma = Rgb::new(255, 102, 24);
+            for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
+                let hip = Vec3::new(sign * 0.24, hip_y, 0.0);
+                let mut foot = hip + Vec3::new(0.0, -1.04 * swing.cos(), 1.04 * swing.sin());
+                foot.y = foot.y.max(0.02);
+                push_oriented_box(&mut tris, hip, foot, 0.14, 0.15, basalt, MAT_STONE, 0.0);
+            }
+            let mut upper = Vec::with_capacity(88);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.86, 0.0), 0.34, 0.44, 6, true, true, basalt, MAT_STONE, 0.0);
+            push_box_bounds(&mut upper, Vec3::new(-0.08, 0.16, 0.30), Vec3::new(0.08, 0.72, 0.42), magma, MAT_EMISSIVE, 1.55);
+            push_box_bounds(&mut upper, Vec3::new(-0.18, 0.86, -0.16), Vec3::new(0.18, 1.18, 0.18), basalt, MAT_STONE, 0.0);
+            push_box_bounds(&mut upper, Vec3::new(-0.12, 0.98, 0.15), Vec3::new(0.12, 1.05, 0.20), magma, MAT_EMISSIVE, 1.6);
+            let r_sh = Vec3::new(-0.46, 0.74, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.66, 0.22));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.13, 0.13, basalt, MAT_STONE, 0.0);
+            append_weapon_in_socket(&mut upper, WeaponMeshKind::SepulcherBreaker, Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(60f32.to_radians() + a.weapon_pitch), 1.12, Some(magma));
+            let l_sh = Vec3::new(0.46, 0.74, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.64, 0.20));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.13, 0.13, basalt, MAT_STONE, 0.0);
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::FrostRevenant => {
+            // Tall crystalline glacier-armored wraith crowned with jagged ice shards
+            let hip_y = 0.92 + a.bob_y;
+            let ice_col = Rgb::new(165, 220, 255);
+            let chrome = Rgb::new(205, 232, 250);
+            for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
+                let hip = Vec3::new(sign * 0.15, hip_y, 0.0);
+                let mut foot = hip + Vec3::new(0.0, -0.90 * swing.cos(), 0.90 * swing.sin());
+                foot.y = foot.y.max(0.02);
+                push_oriented_box(&mut tris, hip, foot, 0.07, 0.065, chrome, MAT_ICE, 0.15);
+            }
+            let mut upper = Vec::with_capacity(84);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.66, 0.0), 0.19, 0.26, 6, true, true, chrome, MAT_POLISHED_METAL, 0.08);
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.66, 0.0), Vec3::new(0.0, 0.96, 0.0), 0.14, 0.11, 6, true, true, ice_col, MAT_ICE, 0.22);
+            for sign in [-1.0f32, 0.0, 1.0] {
+                push_frustum_prism(&mut upper, Vec3::new(sign * 0.08, 0.94, 0.0), Vec3::new(sign * 0.16, 1.18, -0.04), 0.032, 0.0, 4, true, false, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.25);
+            }
+            let r_sh = Vec3::new(-0.28, 0.58, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.52, 0.16));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.06, 0.06, ice_col, MAT_ICE, 0.15);
+            append_weapon_in_socket(&mut upper, WeaponMeshKind::RustedClaymore, Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(65f32.to_radians() + a.weapon_pitch), 0.98, Some(Rgb::PALE_FLAME));
+            let l_sh = Vec3::new(0.28, 0.58, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.50, 0.14));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.06, 0.06, ice_col, MAT_ICE, 0.15);
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::CathedralCantor => {
+            // Tall sapphire-and-silver gothic choir caster with mitre & glowing pale-flame chime staff
+            let hip_y = 0.88 + a.bob_y;
+            let robe = Rgb::new(48, 66, 124);
+            let silver = Rgb::new(205, 222, 245);
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.02, 0.0), Vec3::new(0.0, hip_y + 0.04, 0.0), 0.30, 0.19, 8, true, true, robe, MAT_CLOTH, 0.0);
+            let mut upper = Vec::with_capacity(76);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.64, 0.0), 0.19, 0.24, 8, true, true, robe, MAT_CLOTH, 0.0);
+            push_box_bounds(&mut upper, Vec3::new(-0.05, 0.04, 0.16), Vec3::new(0.05, 0.60, 0.24), silver, MAT_POLISHED_METAL, 0.12);
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 0.64, 0.0), Vec3::new(0.0, 1.06, 0.0), 0.14, 0.03, 6, true, true, silver, MAT_POLISHED_METAL, 0.0);
+            let r_sh = Vec3::new(-0.26, 0.56, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.48, 0.18));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.055, 0.055, silver, MAT_POLISHED_METAL, 0.0);
+            push_frustum_prism(&mut upper, r_hand + Vec3::new(0.0, -0.35, 0.0), r_hand + Vec3::new(0.0, 0.72, 0.12), 0.028, 0.024, 6, true, true, silver, MAT_POLISHED_METAL, 0.0);
+            push_octahedron(&mut upper, r_hand + Vec3::new(0.0, 0.80, 0.14), 0.09, 0.13, Rgb::PALE_FLAME, MAT_EMISSIVE, 1.65);
+            let l_sh = Vec3::new(0.26, 0.56, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.46, 0.14));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.055, 0.055, robe, MAT_CLOTH, 0.0);
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
+        EnemyMeshKind::AbyssalStarborn => {
+            // Endgame void-obsidian starry horror with floating constellation halo & twin umbral blades
+            let hip_y = 0.96 + a.bob_y;
+            let void_col = Rgb::new(14, 10, 26);
+            let star = Rgb::new(150, 210, 255);
+            for (sign, swing) in [(-1.0f32, a.leg_swing), (1.0f32, -a.leg_swing)] {
+                let hip = Vec3::new(sign * 0.16, hip_y, 0.0);
+                let mut foot = hip + Vec3::new(0.0, -0.92 * swing.cos(), 0.92 * swing.sin());
+                foot.y = foot.y.max(0.02);
+                push_oriented_box(&mut tris, hip, foot, 0.065, 0.05, void_col, MAT_VOID, 0.0);
+            }
+            let mut upper = Vec::with_capacity(88);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 0.70, 0.0), 0.18, 0.28, 6, true, true, void_col, MAT_VOID, 0.0);
+            push_octahedron(&mut upper, Vec3::new(0.0, 0.42, 0.20), 0.10, 0.14, star, MAT_EMISSIVE, 1.75);
+            push_octahedron(&mut upper, Vec3::new(0.0, 0.88, 0.0), 0.15, 0.20, void_col, MAT_VOID, 0.0);
+            for i in 0..5usize {
+                let ang = i as f32 * (TAU / 5.0);
+                push_octahedron(&mut upper, Vec3::new(ang.cos() * 0.34, 0.96 + ang.sin() * 0.22, -0.14), 0.045, 0.045, star, MAT_EMISSIVE, 1.85);
+            }
+            for (sign, pitch, roll) in [(-1.0f32, a.r_arm_pitch, a.r_arm_roll), (1.0f32, a.l_arm_pitch, a.l_arm_roll)] {
+                let sh = Vec3::new(sign * 0.28, 0.60, 0.0);
+                let rot = Mat4::from_rotation_x(pitch - 0.25) * Mat4::from_rotation_z(roll);
+                let hand = sh + rot.transform_vector3(Vec3::new(0.0, -0.54, 0.18));
+                push_oriented_box(&mut upper, sh, hand, 0.055, 0.05, void_col, MAT_VOID, 0.0);
+                let wp = if sign < 0.0 { a.weapon_pitch } else { 0.0 };
+                append_weapon_in_socket(&mut upper, WeaponMeshKind::UmbralStiletto, Mat4::from_translation(hand) * rot * Mat4::from_rotation_x(72f32.to_radians() + wp), 1.08, Some(star));
+            }
+            transform_mesh(&mut upper, Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0)) * Mat4::from_rotation_y(a.torso_yaw) * Mat4::from_rotation_x(a.torso_pitch));
+            tris.extend(upper);
+        }
     }
 
     wrap_roll_if_needed(&mut tris, &a, 0.90);
     apply_hit_flash(&mut tris, pose.hit_flash);
     tris
 }
+
+/// Sculpted bare human head + 8 distinct 3D hairstyles rendered when Head armor is unequipped.
+#[allow(dead_code)]
+fn _removed_dup1() {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
@@ -6329,10 +8166,19 @@ pub enum BossMeshKind {
     Malakor = 1,
     Vaelor = 2,
     Ignis = 3,
+    Ferrum = 4,
+    Aurelia = 5,
 }
 
 impl BossMeshKind {
-    pub const ALL: [Self; 4] = [Self::Syrith, Self::Malakor, Self::Vaelor, Self::Ignis];
+    pub const ALL: [Self; 6] = [
+        Self::Syrith,
+        Self::Malakor,
+        Self::Vaelor,
+        Self::Ignis,
+        Self::Ferrum,
+        Self::Aurelia,
+    ];
 
     #[inline]
     pub fn from_index(idx: usize) -> Self {
@@ -6620,6 +8466,90 @@ pub fn build_boss_mesh(
             );
             tris.extend(upper);
         }
+        BossMeshKind::Ferrum => {
+            // Boss #4: Arch-Automaton Ferrum (~3.3m brass-and-iron clockwork titan with gear crown & steam boiler!)
+            let hip_y = 1.42 + a.bob_y;
+            let iron = Rgb::new(66, 68, 76);
+            let brass = Rgb::new(192, 148, 72);
+            let core_col = if pose.phase2 { Rgb::EMBER } else { Rgb::GOLD };
+            push_oriented_box(&mut tris, Vec3::new(-0.30, hip_y, 0.0), Vec3::new(-0.32, 0.0, a.leg_swing * 0.42), 0.16, 0.16, iron, MAT_METAL, 0.0);
+            push_oriented_box(&mut tris, Vec3::new(0.30, hip_y, 0.0), Vec3::new(0.32, 0.0, -a.leg_swing * 0.42), 0.16, 0.16, iron, MAT_METAL, 0.0);
+
+            let mut upper = Vec::with_capacity(110);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 1.20, 0.0), 0.44, 0.56, 8, true, true, iron, MAT_POLISHED_METAL, 0.0);
+            push_octahedron(&mut upper, Vec3::new(0.0, 0.68, 0.42), 0.22, 0.28, core_col, MAT_EMISSIVE, if pose.phase2 { 2.1 } else { 1.35 });
+            for sign in [-1.0f32, 1.0f32] {
+                push_frustum_prism(&mut upper, Vec3::new(sign * 0.58, 0.85, 0.0), Vec3::new(sign * 0.64, 1.32, 0.0), 0.24, 0.16, 6, true, true, brass, MAT_POLISHED_METAL, 0.0);
+            }
+            // Clockwork gear-halo head
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 1.22, 0.0), Vec3::new(0.0, 1.66, 0.0), 0.24, 0.22, 8, true, true, brass, MAT_POLISHED_METAL, 0.0);
+            let r_sh = Vec3::new(-0.58, 1.04, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.80, 0.26));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.13, 0.13, brass, MAT_METAL, 0.0);
+            append_weapon_in_socket(
+                &mut upper,
+                WeaponMeshKind::OssuaryGreathammer,
+                Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(58f32.to_radians() + a.weapon_pitch),
+                1.35,
+                Some(core_col),
+            );
+            let l_sh = Vec3::new(0.58, 1.04, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.76, 0.22));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.13, 0.13, iron, MAT_METAL, 0.0);
+            transform_mesh(
+                &mut upper,
+                Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0))
+                    * Mat4::from_rotation_y(a.torso_yaw)
+                    * Mat4::from_rotation_x(a.torso_pitch),
+            );
+            tris.extend(upper);
+        }
+        BossMeshKind::Aurelia => {
+            // Boss #5: Choir-Matriarch Aurelia (~3.1m towering sapphire-and-silver cathedral matriarch!)
+            let hip_y = 1.38 + a.bob_y;
+            let robe = Rgb::new(44, 62, 118);
+            let silver = Rgb::new(205, 222, 245);
+            let glow = if pose.phase2 { Rgb::PALE_FLAME } else { Rgb::new(120, 195, 255) };
+            // Flowing cathedral skirt pedestal
+            push_frustum_prism(&mut tris, Vec3::new(0.0, 0.02, 0.0), Vec3::new(0.0, hip_y + 0.05, 0.0), 0.52, 0.28, 8, true, true, robe, MAT_CLOTH, 0.0);
+
+            let mut upper = Vec::with_capacity(110);
+            push_frustum_prism(&mut upper, Vec3::ZERO, Vec3::new(0.0, 1.12, 0.0), 0.28, 0.36, 8, true, true, robe, MAT_CLOTH, 0.0);
+            push_box_bounds(&mut upper, Vec3::new(-0.08, 0.05, 0.24), Vec3::new(0.08, 1.05, 0.34), silver, MAT_POLISHED_METAL, 0.15);
+            // Mitre crown & radiant stained-glass halo
+            push_frustum_prism(&mut upper, Vec3::new(0.0, 1.14, 0.0), Vec3::new(0.0, 1.72, 0.0), 0.20, 0.04, 6, true, true, silver, MAT_POLISHED_METAL, 0.0);
+            for i in 0..6usize {
+                let ang = i as f32 * (TAU / 6.0);
+                let p0 = Vec3::new(ang.cos() * 0.22, 1.48 + ang.sin() * 0.22, -0.16);
+                let p1 = Vec3::new(ang.cos() * 0.56, 1.48 + ang.sin() * 0.56, -0.18);
+                push_frustum_prism(&mut upper, p0, p1, 0.035, 0.008, 4, true, false, glow, MAT_EMISSIVE, if pose.phase2 { 2.0 } else { 1.35 });
+            }
+            let r_sh = Vec3::new(-0.38, 0.98, 0.0);
+            let r_rot = Mat4::from_rotation_x(a.r_arm_pitch) * Mat4::from_rotation_z(a.r_arm_roll);
+            let r_hand = r_sh + r_rot.transform_vector3(Vec3::new(0.0, -0.72, 0.24));
+            push_oriented_box(&mut upper, r_sh, r_hand, 0.085, 0.085, silver, MAT_POLISHED_METAL, 0.0);
+            append_weapon_in_socket(
+                &mut upper,
+                WeaponMeshKind::BurialScythe,
+                Mat4::from_translation(r_hand) * r_rot * Mat4::from_rotation_x(60f32.to_radians() + a.weapon_pitch),
+                1.32,
+                Some(glow),
+            );
+            let l_sh = Vec3::new(0.38, 0.98, 0.0);
+            let l_rot = Mat4::from_rotation_x(a.l_arm_pitch) * Mat4::from_rotation_z(a.l_arm_roll);
+            let l_hand = l_sh + l_rot.transform_vector3(Vec3::new(0.0, -0.68, 0.20));
+            push_oriented_box(&mut upper, l_sh, l_hand, 0.085, 0.085, silver, MAT_POLISHED_METAL, 0.0);
+            push_octahedron(&mut upper, l_hand + Vec3::new(0.0, 0.08, 0.14), 0.12, 0.16, glow, MAT_EMISSIVE, 1.65);
+            transform_mesh(
+                &mut upper,
+                Mat4::from_translation(Vec3::new(0.0, hip_y, 0.0))
+                    * Mat4::from_rotation_y(a.torso_yaw)
+                    * Mat4::from_rotation_x(a.torso_pitch),
+            );
+            tris.extend(upper);
+        }
     }
 
     wrap_roll_if_needed(&mut tris, &a, 1.35);
@@ -6659,7 +8589,7 @@ mod tests {
                 t.emissive
             );
             assert!(
-                t.material != MAT_SKY && t.material <= crate::engine::renderer3d::MAT_VOID,
+                t.material != MAT_SKY && t.material <= crate::engine::renderer3d::MAT_DIRT_PATH,
                 "{label} tri {i} has invalid material {}",
                 t.material
             );
@@ -6684,7 +8614,7 @@ mod tests {
         assert_valid_mesh(&build_wall_block(1.0, 0.5, 0.5, Rgb::STONE, MAT_WET_STONE), "wall_short");
         assert_valid_mesh(&build_gothic_arch(4.0, 4.5, 1.0, Rgb::STONE), "gothic_arch");
         assert_valid_mesh(&build_pillar(0.5, 4.0, Rgb::STONE), "pillar");
-        assert_valid_mesh(&build_staircase(2.5, 3.0, 5.0, 10, Rgb::STONE), "staircase");
+        assert_valid_mesh(&build_staircase(2.5, 3.0, 5.0, 10, Rgb::STONE, MAT_STONE), "staircase");
         assert_valid_mesh(&build_dead_tree(1.0), "dead_tree");
         for v in 0..3u8 {
             assert_valid_mesh(&build_gravestone(v, 1.0), "gravestone");
@@ -7070,6 +9000,7 @@ mod tests {
                     mode,
                     quality: RtQuality::Low,
                     threads: 1,
+                    ..RtConfig::default()
                 },
                 &mut term,
             );
@@ -7256,7 +9187,7 @@ mod tests {
             assert_valid_mesh(&build_wall_block(bad, bad, bad, Rgb::STONE, MAT_STONE), "wall_bad");
             assert_valid_mesh(&build_gothic_arch(bad, bad, bad, Rgb::STONE), "arch_bad");
             assert_valid_mesh(&build_pillar(bad, bad, Rgb::STONE), "pillar_bad");
-            assert_valid_mesh(&build_staircase(bad, bad, bad, 6, Rgb::STONE), "stair_bad");
+            assert_valid_mesh(&build_staircase(bad, bad, bad, 6, Rgb::STONE, MAT_STONE), "stair_bad");
             assert_valid_mesh(&build_dead_tree(bad), "tree_bad");
             for v in 0..3u8 {
                 assert_valid_mesh(&build_gravestone(v, bad), "grave_bad");
@@ -7342,6 +9273,34 @@ mod tests {
             .closest_hit(Vec3::new(0.0, 2.0, 4.0), Vec3::new(0.0, 0.0, -1.0), 10.0)
             .expect("expected center core hit on cracked Malakor");
         assert_eq!(hit_cracked.material, MAT_EMISSIVE);
+    }
+
+    #[test]
+    fn hand_lantern_is_held_out_in_front_and_lowered_when_busy() {
+        let base = ActorPose { hand_lantern: true, ..ActorPose::default() };
+        for (walk, move_blend, sprint) in [(0.0, 0.0, 0.0), (1.2, 1.0, 0.0), (2.4, 1.0, 1.0)] {
+            let pose = ActorPose { walk_phase: walk, move_blend, sprint_blend: sprint, ..base };
+            let p = player_hand_lantern_local(&pose, WeaponMeshKind::ForgottenBlade).expect("lantern held");
+            assert!(p.z > 0.45, "lantern must be out in front: {p:?}");
+            assert!(p.y > 0.9 && p.y < 1.55, "lantern at chest height: {p:?}");
+            assert!(p.x > 0.05, "lantern in the left hand: {p:?}");
+            // The glowing glass is in the mesh, away from the body.
+            let tris = build_player_mesh(&pose, WeaponMeshKind::ForgottenBlade);
+            assert!(tris.iter().any(|t| t.material == MAT_EMISSIVE && t.emissive > 1.8));
+        }
+        for busy in [
+            ActorPose { guard: true, ..base },
+            ActorPose { roll_t: 0.4, ..base },
+            ActorPose { climb_mode: 2, ..base },
+            ActorPose { use_item_t: 0.5, ..base },
+            ActorPose { force_two_handed: true, ..base },
+            ActorPose { left_attack_t: 0.5, ..base },
+        ] {
+            assert!(player_hand_lantern_local(&busy, WeaponMeshKind::ForgottenBlade).is_none());
+        }
+        // Greatswords are swung one-handed beside the lantern at rest, two-handed in attacks.
+        assert!(player_hand_lantern_local(&base, WeaponMeshKind::RustedClaymore).is_some());
+        assert!(player_hand_lantern_local(&ActorPose { hand_lantern: false, ..base }, WeaponMeshKind::ForgottenBlade).is_none());
     }
 
     #[test]
@@ -7523,4 +9482,73 @@ mod tests {
             tip_sp_m.z
         );
     }
+
+    #[test]
+    fn fluid_player_animations_produce_valid_distinct_meshes() {
+        let cases: [(&str, ActorPose); 10] = [
+            ("idle_breath_a", ActorPose { anim_time: 0.0, ..ActorPose::default() }),
+            ("idle_breath_b", ActorPose { anim_time: 1.2, ..ActorPose::default() }),
+            ("sprint", ActorPose { walk_phase: 1.4, move_blend: 1.0, sprint_blend: 1.0, anim_time: 2.0, ..ActorPose::default() }),
+            ("jump_rise", ActorPose { airborne: true, vel_y: 5.5, ..ActorPose::default() }),
+            ("jump_fall", ActorPose { airborne: true, vel_y: -6.0, ..ActorPose::default() }),
+            ("land_squash", ActorPose { land_squash: 0.9, ..ActorPose::default() }),
+            ("ledge_hang", ActorPose { climb_mode: 1, anim_time: 1.0, ..ActorPose::default() }),
+            ("pole_climb", ActorPose { climb_mode: 2, climb_phase: 1.5, ..ActorPose::default() }),
+            ("pole_slide", ActorPose { climb_mode: 3, ..ActorPose::default() }),
+            ("drink_flask", ActorPose { use_item_t: 0.5, use_item_is_throw: false, ..ActorPose::default() }),
+        ];
+        for (name, pose) in &cases {
+            let tris = build_player_mesh(pose, WeaponMeshKind::ForgottenBlade);
+            assert!(tris.len() >= 180, "{name}: expected sculpted player mesh with >=180 tris, got {}", tris.len());
+            assert_valid_mesh(&tris, name);
+        }
+        // Verify idle breathing actually moves geometry over time
+        let m0 = build_player_mesh(&cases[0].1, WeaponMeshKind::ForgottenBlade);
+        let m1 = build_player_mesh(&cases[1].1, WeaponMeshKind::ForgottenBlade);
+        let max_diff = m0.iter().zip(m1.iter()).map(|(a, b)| (a.v[0] - b.v[0]).length()).fold(0.0f32, f32::max);
+        assert!(max_diff > 0.005, "idle breathing should visibly animate player geometry, max_diff={max_diff}");
+    }
+}
+
+/// Riding horse (`+z` forward, hooves at `y = 0`, back at ~1.55 m). `phase` drives the
+/// gallop cycle and `speed01` in `[0, 1]` its amplitude (0 = standing).
+pub fn build_horse_mesh(phase: f32, speed01: f32, coat: Rgb) -> Vec<Triangle3D> {
+    let mut t = Vec::with_capacity(200);
+    let s = speed01.clamp(0.0, 1.0);
+    let bob = (phase * 2.0).sin().abs() * 0.07 * s;
+    let dark = coat.scale(0.55);
+    let hoof = Rgb::new(40, 34, 30);
+    let mat = MAT_FLESH;
+    let bx = |t: &mut Vec<Triangle3D>, a: Vec3, b: Vec3, c: Rgb| push_box_bounds(t, a.min(b), a.max(b), c, mat, 0.0);
+    // Body, chest, rump.
+    bx(&mut t, Vec3::new(-0.36, 0.98 + bob, -0.92), Vec3::new(0.36, 1.52 + bob, 0.92), coat);
+    bx(&mut t, Vec3::new(-0.32, 0.92 + bob, 0.55), Vec3::new(0.32, 1.48 + bob, 1.05), coat.scale(1.05));
+    bx(&mut t, Vec3::new(-0.34, 1.0 + bob, -1.05), Vec3::new(0.34, 1.56 + bob, -0.6), coat.scale(0.95));
+    // Neck (stepped), head, ears, mane.
+    let nod = (phase * 2.0).sin() * 0.05 * s;
+    bx(&mut t, Vec3::new(-0.2, 1.3 + bob, 0.85), Vec3::new(0.2, 1.85 + bob, 1.2), coat);
+    bx(&mut t, Vec3::new(-0.18, 1.7 + bob + nod, 1.05), Vec3::new(0.18, 2.1 + bob + nod, 1.35), coat);
+    bx(&mut t, Vec3::new(-0.15, 1.8 + bob + nod, 1.25), Vec3::new(0.15, 2.04 + bob + nod, 1.85), coat.scale(1.08));
+    bx(&mut t, Vec3::new(-0.13, 1.78 + bob + nod, 1.72), Vec3::new(0.13, 1.96 + bob + nod, 1.9), dark);
+    for x in [-0.12f32, 0.06] {
+        bx(&mut t, Vec3::new(x, 2.04 + bob + nod, 1.28), Vec3::new(x + 0.06, 2.2 + bob + nod, 1.36), coat);
+    }
+    bx(&mut t, Vec3::new(-0.05, 1.5 + bob, 0.82), Vec3::new(0.05, 2.12 + bob, 1.3), dark);
+    // Tail swaying.
+    let sway = (phase).sin() * 0.12 * (0.3 + s);
+    bx(&mut t, Vec3::new(-0.07 + sway, 0.75 + bob, -1.3), Vec3::new(0.07 + sway, 1.5 + bob, -1.02), dark);
+    // Saddle and blanket.
+    bx(&mut t, Vec3::new(-0.42, 1.5 + bob, -0.38), Vec3::new(0.42, 1.62 + bob, 0.32), Rgb::new(110, 46, 34));
+    bx(&mut t, Vec3::new(-0.08, 1.6 + bob, 0.2), Vec3::new(0.08, 1.74 + bob, 0.3), Rgb::new(80, 56, 36));
+    // Legs: diagonal pairs swing together (trot/gallop).
+    for (lx, lz, off) in [(-0.22f32, 0.7f32, 0.0f32), (0.22, -0.72, 0.0), (0.22, 0.7, std::f32::consts::PI), (-0.22, -0.72, std::f32::consts::PI)] {
+        let sw = (phase + off).sin();
+        let dz = sw * 0.28 * s;
+        let lift = (phase + off).cos().max(0.0) * 0.22 * s;
+        let top = 1.02 + bob;
+        bx(&mut t, Vec3::new(lx - 0.08, 0.5 + lift, lz - 0.08 + dz * 0.5), Vec3::new(lx + 0.08, top, lz + 0.08 + dz * 0.3), coat.scale(0.9));
+        bx(&mut t, Vec3::new(lx - 0.065, 0.1 + lift, lz - 0.065 + dz), Vec3::new(lx + 0.065, 0.52 + lift, lz + 0.065 + dz), coat.scale(0.8));
+        bx(&mut t, Vec3::new(lx - 0.08, lift, lz - 0.08 + dz), Vec3::new(lx + 0.08, 0.12 + lift, lz + 0.09 + dz), hoof);
+    }
+    t
 }

@@ -125,6 +125,12 @@ class TestTier1F12PlayerController(AshAndIronTestCase):
                 {"action": "ApproachLandmark", "target": "HollowHusk"},
                 {"action": "MoveRelative", "direction": "behind_target", "distance": 1.0},
                 {"action": "Press", "button": "RB"},
+                {"action": "ApproachLandmark", "target": "HollowHusk"},
+                {"action": "Press", "button": "DPadRight"},
+                {"action": "Wait", "duration_ms": 800},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 800},
+                {"action": "Press", "button": "RT"},
             ],
             reset_save=True,
         )
@@ -146,6 +152,10 @@ class TestTier1F13StandardEnemies(AshAndIronTestCase):
                 {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
                 {"action": "ApproachLandmark", "target": "HollowHusk"},
                 {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
                 {"action": "Wait", "duration_ms": 600},
             ],
             reset_save=True,
@@ -158,6 +168,8 @@ class TestTier1F13StandardEnemies(AshAndIronTestCase):
             "hound_kill",
             [
                 {"action": "ApproachLandmark", "target": "AshHound"},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
                 {"action": "Press", "button": "RT"},
             ],
             reset_save=False,
@@ -243,7 +255,15 @@ class TestTier1F13StandardEnemies(AshAndIronTestCase):
                 {"action": "Press", "button": "X"},
                 {"action": "ApproachLandmark", "target": "ShadowStalker"},
                 {"action": "Press", "button": "RT"},
-                {"action": "Wait", "duration_ms": 600},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
                 {"action": "Press", "button": "RT"},
             ],
             reset_save=True,
@@ -388,9 +408,9 @@ class TestTier1F15EnglishUiAndSave(AshAndIronTestCase):
         )
         _, p2 = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
         self.assertEqual(p2["player"]["ash"], p1["player"]["ash"])
-        self.assertEqual(p2["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(p2["world"]["discovered_tombs"], [True, False, True] + [False] * 13)
         self.assertEqual(p2["world"]["unlocked_shortcuts"], p1["world"]["unlocked_shortcuts"])
-        self.assertEqual(p2["world"]["defeated_bosses"], [True, False, False, False])
+        self.assertEqual(p2["world"]["defeated_bosses"], [True] + [False] * 5)
         w_p2 = next(w for w in p2["inventory"]["weapons"] if w["id"] == "ForgottenBlade")
         self.assertEqual(w_p2["temper"], 1)
 

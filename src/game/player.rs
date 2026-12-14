@@ -58,15 +58,53 @@ pub enum PlayerAction {
     Staggered { remaining_ms: u32 },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PlayerClimbState {
+    None,
+    LedgeHang {
+        ledge_y: f32,
+        edge_normal: Vec3,
+    },
+    PoleClimb {
+        pole_id: usize,
+        y: f32,
+        angle: f32,
+        sliding: bool,
+    },
+    SurfaceClimb {
+        surface_id: usize,
+        u_offset: f32,
+        y: f32,
+        sliding: bool,
+    },
+}
+
 pub struct Player {
     pub pos: Vec3,
     pub vel_y: f32,
     pub is_grounded: bool,
     pub coyote_timer: f32,
+    pub jump_buffer_timer: f32,
+    pub jump_sprint_boost: f32,
+    pub climb_state: PlayerClimbState,
+    pub climb_cooldown: f32,
+    pub last_safe_pos: Vec3,
+    pub fall_start_y: Option<f32>,
+    pub lava_tick_timer: f32,
+    /// Sliding velocity carried over slippery ice (m/s).
+    pub ice_vel: glam::Vec3,
+    /// Floating in deep water this frame.
+    pub swimming: bool,
+    /// Hand lantern held out in the left hand (N).
+    pub hand_lantern: bool,
     pub jumps_triggered: u32,
     pub yaw: f32,
     pub zone: ZoneId,
     pub walk_phase: f32,
+    pub move_blend: f32,
+    pub sprint_blend: f32,
+    pub land_squash: f32,
+    pub climb_phase: f32,
     pub is_moving: bool,
     pub is_sprinting: bool,
     pub is_guarding: bool,
@@ -103,6 +141,10 @@ pub struct Player {
     pub primary_weapon: WeaponId,
     pub secondary_weapon: Option<WeaponId>,
     pub active_slot: u8, // 0 = primary, 1 = secondary
+    pub right_hand_unarmed: bool,
+    pub two_handing: bool,
+    pub is_aiming_ranged: bool,
+    pub aim_dir: Option<Vec3>,
     pub weapon_transformed: bool,
     pub unlocked_weapons: Vec<WeaponId>,
     pub temper_levels: [u8; WEAPON_COUNT],
@@ -195,10 +237,24 @@ impl Player {
             vel_y: 0.0,
             is_grounded: true,
             coyote_timer: 0.0,
+            jump_buffer_timer: 0.0,
+            jump_sprint_boost: 0.0,
+            climb_state: PlayerClimbState::None,
+            climb_cooldown: 0.0,
+            last_safe_pos: spawn,
+            fall_start_y: None,
+            lava_tick_timer: 0.0,
+            ice_vel: glam::Vec3::ZERO,
+            swimming: false,
+            hand_lantern: false,
             jumps_triggered: 0,
             yaw: 0.0,
             zone: saved_zone,
             walk_phase: 0.0,
+            move_blend: 0.0,
+            sprint_blend: 0.0,
+            land_squash: 0.0,
+            climb_phase: 0.0,
             is_moving: false,
             is_sprinting: false,
             is_guarding: false,
@@ -237,6 +293,10 @@ impl Player {
             } else {
                 save.active_weapon_slot.min(1)
             },
+            right_hand_unarmed: false,
+            two_handing: false,
+            is_aiming_ranged: false,
+            aim_dir: None,
             weapon_transformed: false,
             unlocked_weapons: unlocked,
             temper_levels: save.temper_levels,
@@ -388,11 +448,10 @@ impl Player {
         (phys, magic, fire)
     }
 
-    /// Progressive Souls-like level-up Ash cost curve.
+    /// Elden-Ring-style level-up Ash cost (see [`crate::game::balance::level_up_cost`]).
     #[inline]
     pub fn ascend_cost(&self) -> u32 {
-        let lv = self.level.saturating_sub(1);
-        100 + lv * 55 + (lv * lv) * 4
+        crate::game::balance::level_up_cost(self.level)
     }
 
     pub const STAT_NAMES: [&'static str; 8] = ["VIG", "MND", "END", "STR", "DEX", "INT", "FTH", "LCK"];
@@ -511,6 +570,7 @@ impl Player {
         apply_temper_tiered(
             &mut self.temper_levels,
             id.index(),
+            crate::game::weapons::TemperTrack::of(id),
             &mut self.black_iron_shards,
             &mut self.large_iron_shards,
             &mut self.black_iron_chunks,
@@ -523,6 +583,7 @@ impl Player {
         apply_temper_tiered(
             &mut self.shield_temper_levels,
             id.index(),
+            crate::game::weapons::TemperTrack::Somber,
             &mut self.black_iron_shards,
             &mut self.large_iron_shards,
             &mut self.black_iron_chunks,
@@ -568,7 +629,13 @@ impl Player {
         }
         self.equipped_armor = id;
         let cape = self.armor_loadout.cape;
+        let clothes = self.armor_loadout.clothes;
+        let hair = self.armor_loadout.hair;
+        let hair_color = self.armor_loadout.hair_color;
         self.armor_loadout = ArmorLoadout::from_full_set(id, cape);
+        self.armor_loadout.clothes = clothes;
+        self.armor_loadout.hair = hair;
+        self.armor_loadout.hair_color = hair_color;
         self.max_poise = BASE_PLAYER_POISE + self.armor_loadout.combined_stats().poise_bonus;
         self.poise = self.max_poise;
         true
@@ -583,6 +650,18 @@ impl Player {
         self.max_poise = BASE_PLAYER_POISE + self.armor_loadout.combined_stats().poise_bonus;
         self.poise = self.poise.min(self.max_poise);
         true
+    }
+
+    pub fn unequip_armor_piece(&mut self, slot: ArmorSlot) {
+        self.armor_loadout.unequip_piece(slot);
+        self.max_poise = BASE_PLAYER_POISE + self.armor_loadout.combined_stats().poise_bonus;
+        self.poise = self.poise.min(self.max_poise);
+    }
+
+    pub fn unequip_all_armor(&mut self) {
+        self.armor_loadout.unequip_all();
+        self.max_poise = BASE_PLAYER_POISE;
+        self.poise = self.poise.min(self.max_poise);
     }
 
     pub fn unlock_cape(&mut self, id: CapeId) -> bool {
@@ -609,14 +688,83 @@ impl Player {
 
     #[inline]
     pub fn max_equip_load(&self) -> f32 {
-        calc_max_equip_load(self.end)
+        // Strength + Endurance both increase how much heavy armor & steel you can carry without slowing down!
+        calc_max_equip_load(self.end) + (self.str_stat.saturating_sub(10) as f32) * 0.95
+    }
+
+    #[inline]
+    pub fn move_speed_mult(&self) -> f32 {
+        crate::game::armors::compute_move_speed_mult(self.current_equip_load(), self.max_equip_load())
+    }
+
+    #[inline]
+    pub fn is_overburdened(&self) -> bool {
+        self.current_equip_load() > self.max_equip_load()
+    }
+
+    #[inline]
+    pub fn is_unarmed(&self) -> bool {
+        self.right_hand_unarmed
+    }
+
+    #[inline]
+    pub fn is_two_handing_weapon(&self) -> bool {
+        self.two_handing && !self.right_hand_unarmed
+    }
+
+    /// Blocking stats when guarding with the right-hand weapon itself (no shield in hand, or
+    /// two-handing). Two-handing braces the weapon with both hands.
+    pub fn weapon_guard_stats(&self) -> crate::game::weapons::WeaponGuardStats {
+        if self.right_hand_unarmed {
+            return crate::game::weapons::WeaponGuardStats::UNARMED;
+        }
+        let g = self.active_weapon().guard_stats();
+        if self.is_two_handing_weapon() {
+            g.two_handed()
+        } else {
+            g
+        }
+    }
+
+    #[inline]
+    pub fn effective_str(&self) -> u32 {
+        if self.is_two_handing_weapon() {
+            ((self.str_stat * 3) / 2).min(99)
+        } else {
+            self.str_stat
+        }
+    }
+
+    #[inline]
+    pub fn active_right_hand_label(&self) -> &'static str {
+        if self.right_hand_unarmed {
+            "Bare Fists"
+        } else {
+            self.active_weapon().stats().active_name(self.weapon_transformed)
+        }
+    }
+
+    pub fn toggle_two_hand(&mut self) -> String {
+        if self.right_hand_unarmed {
+            self.two_handing = false;
+            return "Unarmed: Bare Fists (Ready to Punch!)".to_string();
+        }
+        self.two_handing = !self.two_handing;
+        if self.two_handing {
+            format!("Two-Handing: {} (1.5x STR!)", self.active_right_hand_label())
+        } else {
+            format!("One-Handing: {}", self.active_right_hand_label())
+        }
     }
 
     #[inline]
     pub fn current_equip_load(&self) -> f32 {
-        self.armor_loadout.combined_stats().weight
-            + self.active_weapon().stats().weight
-            + self.active_left_hand().weight()
+        let r_wt = if self.right_hand_unarmed {
+            0.0
+        } else {
+            self.active_weapon().stats().weight
+        };
+        self.armor_loadout.combined_stats().weight + r_wt + self.active_left_hand().weight()
     }
 
     #[inline]
@@ -847,18 +995,35 @@ impl Player {
     }
 
     pub fn active_weapon_damage_breakdown(&self) -> DamageBreakdown {
+        if self.right_hand_unarmed {
+            // Bare-fist punch damage scales cleanly with STR + DEX!
+            let total = 16.0 + (self.str_stat as f32) * 1.15 + (self.dex as f32) * 0.65;
+            return DamageBreakdown {
+                physical: total,
+                elemental: 0.0,
+                total,
+                active_element: crate::game::weapons::ElementKind::Physical,
+                applied_status: None,
+            };
+        }
         let w = self.active_weapon();
         compute_weapon_damage_infused(
             w,
             self.temper_levels[w.index()],
             self.weapon_infusions[w.index()],
-            self.str_stat,
+            self.effective_str(),
             self.dex,
             self.int,
             self.fth,
             self.arc,
             self.active_resin.as_ref(),
         )
+    }
+
+    /// Whether the player can wield `id` properly (two-handing counts Strength x1.5).
+    pub fn meets_weapon_requirements(&self, id: WeaponId) -> bool {
+        let str_eff = if self.two_handing { ((self.str_stat * 3) / 2).min(99) } else { self.str_stat };
+        crate::game::weapons::meets_requirements(id, str_eff, self.dex, self.int, self.fth)
     }
 
     pub fn weapon_damage(&self, id: WeaponId) -> f32 {
@@ -899,7 +1064,7 @@ impl Player {
     pub fn try_trick_transform(&mut self) -> Result<(&'static str, bool), &'static str> {
         let stats = self.active_weapon().stats();
         if stats.trick_form.is_none() {
-            return Err("Weapon has no Trick Form");
+            return Err("Weapon has no Morph Form");
         }
         let in_combo_window = matches!(
             self.action,
@@ -1026,6 +1191,7 @@ impl Player {
             return false;
         }
         if !self.is_grounded && self.coyote_timer <= 0.0 {
+            self.jump_buffer_timer = 0.14;
             return false;
         }
         if self.stamina < 8.0 {
@@ -1035,8 +1201,10 @@ impl Player {
         self.stamina_regen_delay = 0.35;
         self.is_guarding = false;
         self.vel_y = 8.8;
+        self.jump_sprint_boost = if self.is_sprinting { 1.18 } else { 1.0 };
         self.is_grounded = false;
         self.coyote_timer = 0.0;
+        self.jump_buffer_timer = 0.0;
         self.jumps_triggered += 1;
         true
     }
@@ -1045,11 +1213,50 @@ impl Player {
         if !self.can_act() {
             return Err("Busy");
         }
+        let airborne = !self.is_grounded;
+        if self.right_hand_unarmed {
+            // Fast, snappy bare-fist boxing combo & heavy uppercut!
+            let cost = if heavy { 16.0 } else { 10.0 };
+            if self.stamina < cost * 0.65 {
+                return Err("Insufficient stamina");
+            }
+            self.stamina = (self.stamina - cost).max(0.0);
+            self.stamina_regen_delay = 0.42;
+            self.is_guarding = false;
+            let (windup_ms, active_ms, recovery_ms) = if heavy {
+                (195, 110, 210)
+            } else {
+                (95, 90, 145)
+            };
+            let kind = if airborne {
+                self.combo_step = 0;
+                if self.vel_y > -2.0 {
+                    self.vel_y = -2.0;
+                }
+                if heavy { AttackKind::JumpHeavy } else { AttackKind::JumpLight }
+            } else if heavy {
+                self.combo_step = 0;
+                AttackKind::Heavy
+            } else {
+                let step = self.combo_step;
+                self.combo_step = (self.combo_step + 1) % 3;
+                self.combo_reset_timer = 1.1;
+                AttackKind::Light(step)
+            };
+            self.action = PlayerAction::Attacking {
+                kind,
+                elapsed_ms: 0,
+                windup_ms,
+                active_ms,
+                recovery_ms,
+                hit_emitted: false,
+            };
+            return Ok(());
+        }
         let stats = self.active_weapon().stats();
         let tf = if self.weapon_transformed { stats.trick_form } else { None };
         let tf_stam = tf.map_or(1.0, |t| t.stamina_mult);
         let tf_wind = tf.map_or(1.0, |t| t.windup_mult);
-        let airborne = !self.is_grounded;
         let cost = (if heavy {
             stats.heavy_stamina_cost
         } else {
@@ -1104,7 +1311,7 @@ impl Player {
             return Err("Busy");
         }
         // Airborne Heavy is an instant Jump Heavy plunge!
-        if !self.is_grounded {
+        if !self.is_grounded || self.right_hand_unarmed {
             return self.try_start_attack(true);
         }
         // Instant Guard-Counter if blocking an enemy strike within the last 0.65s!
@@ -1365,42 +1572,145 @@ impl Player {
         self.bleed_buildup = 0.0;
         self.guard_broken = false;
         self.action = PlayerAction::Idle;
+        self.fall_start_y = None;
+        self.lava_tick_timer = 0.0;
         self.item_belt.rest_at_tomb();
+    }
+
+    /// Ensures loaded save coordinates sit on walkable terrain and clear of solid walls;
+    /// falls back to the nearest valid ground within 3m or the last Iron Spike Tomb.
+    pub fn validate_loaded_position(
+        &mut self,
+        world: &crate::game::world3d::World3D,
+        unlocked_shortcuts: &[bool],
+        defeated_bosses: &[bool],
+        destroyed_walls: &[bool],
+        last_tomb: usize,
+    ) {
+        let is_valid = |p: Vec3| -> Option<(f32, ZoneId)> {
+            let (gy, gz) = world.sample_ground_full(p.x, p.y, p.z, unlocked_shortcuts, destroyed_walls)?;
+            if (gy - p.y).abs() > 1.5 {
+                return None;
+            }
+            let cand = Vec3::new(p.x, gy, p.z);
+            if world.point_intersects_solid_wall(cand, 0.45, unlocked_shortcuts, defeated_bosses, destroyed_walls) {
+                return None;
+            }
+            Some((gy, gz))
+        };
+
+        if let Some((gy, gz)) = is_valid(self.pos) {
+            self.pos.y = gy;
+            self.zone = gz;
+            self.last_safe_pos = self.pos;
+            return;
+        }
+
+        // Search small spiral offsets around the saved point (max 3m)
+        for ring in 1..=6 {
+            let rad = ring as f32 * 0.5;
+            for step in 0..12 {
+                let ang = (step as f32) * (std::f32::consts::TAU / 12.0);
+                let probe = Vec3::new(
+                    self.pos.x + ang.cos() * rad,
+                    self.pos.y,
+                    self.pos.z + ang.sin() * rad,
+                );
+                if let Some((gy, gz)) = is_valid(probe) {
+                    self.pos = Vec3::new(probe.x, gy, probe.z);
+                    self.zone = gz;
+                    self.last_safe_pos = self.pos;
+                    return;
+                }
+            }
+        }
+
+        // Fallback to last rested Iron Spike Tomb or zone spawn
+        if let Some(tomb) = world.tombs.get(last_tomb).or_else(|| world.tombs.first()) {
+            self.pos = tomb.stand_pos;
+            self.zone = tomb.zone;
+        } else {
+            self.pos = self.zone.spawn_pos();
+        }
+        self.vel_y = 0.0;
+        self.is_grounded = true;
+        self.fall_start_y = None;
+        self.last_safe_pos = self.pos;
     }
 
     /// Builds the animated `ActorPose` for 3D rendering of the player character.
     pub fn build_pose(&self) -> ActorPose {
         let w_stats = self.active_weapon().stats();
-        let (has_shield, shield_style, left_weapon_mesh, left_catalyst_style) =
+        let two_hand = self.is_two_handing_weapon();
+        let (has_shield, shield_style, left_weapon_mesh, left_catalyst_style) = if two_hand {
+            // Two-handing: an equipped shield is slung on the hip, not dropped.
             match self.active_left_hand() {
-                HandEquipment::Shield(sid) => (!w_stats.is_ranged, sid.index() as u8, None, None),
+                HandEquipment::Shield(sid) => (true, sid.index() as u8, None, None),
+                _ => (false, 2, None, None),
+            }
+        } else {
+            match self.active_left_hand() {
+                HandEquipment::Shield(sid) => {
+                    (self.right_hand_unarmed || !w_stats.is_ranged, sid.index() as u8, None, None)
+                }
                 HandEquipment::Weapon(wid) => (false, 2, Some(WeaponMeshKind::from_index(wid.index())), None),
                 HandEquipment::Catalyst(cid) => (false, 2, None, Some(cid.index() as u8)),
                 HandEquipment::Empty => (false, 2, None, None),
-            };
+            }
+        };
+        let climb_mode = match self.climb_state {
+            PlayerClimbState::None => 0,
+            PlayerClimbState::LedgeHang { .. } => 1,
+            PlayerClimbState::PoleClimb { sliding: true, .. } => 3,
+            PlayerClimbState::PoleClimb { sliding: false, .. } => 2,
+            PlayerClimbState::SurfaceClimb { sliding: true, .. } => 3,
+            PlayerClimbState::SurfaceClimb { sliding: false, .. } => 4,
+        };
         let mut pose = ActorPose {
             walk_phase: self.walk_phase,
+            move_blend: self.move_blend,
+            sprint_blend: self.sprint_blend,
+            airborne: !self.is_grounded && climb_mode == 0,
+            vel_y: self.vel_y,
+            land_squash: self.land_squash,
+            climb_mode,
+            climb_phase: self.climb_phase,
             guard: self.is_guarding,
             hit_flash: self.hit_flash_timer > 0.0,
             has_shield,
             shield_style,
             left_weapon_mesh,
             left_catalyst_style,
-            resin_color: self.active_resin.as_ref().map(|r| match r.element {
-                crate::game::weapons::ElementKind::Fire => crate::engine::terminal::Rgb::EMBER,
-                crate::game::weapons::ElementKind::Frost => crate::engine::terminal::Rgb::PALE_FLAME,
-                _ => crate::engine::terminal::Rgb::BLOOD,
-            }),
+            resin_color: if self.right_hand_unarmed {
+                None
+            } else {
+                self.active_resin.as_ref().map(|r| match r.element {
+                    crate::game::weapons::ElementKind::Fire => crate::engine::terminal::Rgb::EMBER,
+                    crate::game::weapons::ElementKind::Frost => crate::engine::terminal::Rgb::PALE_FLAME,
+                    _ => crate::engine::terminal::Rgb::BLOOD,
+                })
+            },
             armor_style: ArmorMeshStyle::from_index(self.armor_loadout.torso.index()),
-            head_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.head.index())),
-            gloves_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.gloves.index())),
-            legs_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.legs.index())),
-            boots_style: Some(ArmorMeshStyle::from_index(self.armor_loadout.boots.index())),
+            head_style: self.armor_loadout.piece_opt(ArmorSlot::Head).map(|a| ArmorMeshStyle::from_index(a.index())),
+            gloves_style: self.armor_loadout.piece_opt(ArmorSlot::Gloves).map(|a| ArmorMeshStyle::from_index(a.index())),
+            legs_style: self.armor_loadout.piece_opt(ArmorSlot::Legs).map(|a| ArmorMeshStyle::from_index(a.index())),
+            boots_style: self.armor_loadout.piece_opt(ArmorSlot::Boots).map(|a| ArmorMeshStyle::from_index(a.index())),
+            unequipped_slots: self.armor_loadout.unequipped,
+            clothes_style: self.armor_loadout.clothes.index(),
+            hair_style: self.armor_loadout.hair.index(),
+            hair_color: self.armor_loadout.hair_color.rgb(),
             cape_style: Some(self.armor_loadout.cape.index() as u8),
-            weapon_anim: self.weapon_anim_kind(),
-            weapon_weight: w_stats.weight,
+            weapon_anim: if self.right_hand_unarmed {
+                WeaponAnimKind::DaggerFlurry
+            } else {
+                self.weapon_anim_kind()
+            },
+            weapon_weight: if self.right_hand_unarmed { 0.8 } else { w_stats.weight },
             roll_tier: self.roll_tier().index(),
-            weapon_transformed: self.weapon_transformed,
+            weapon_transformed: !self.right_hand_unarmed && self.weapon_transformed,
+            unarmed: self.right_hand_unarmed,
+            force_two_handed: two_hand,
+            hand_lantern: self.hand_lantern && !self.swimming,
             ..Default::default()
         };
 
@@ -1485,6 +1795,18 @@ impl Player {
             PlayerAction::Staggered { remaining_ms } => {
                 pose.stagger_t = (remaining_ms as f32 / 550.0).clamp(0.1, 1.0);
             }
+            PlayerAction::UsingItem {
+                item,
+                elapsed_ms,
+                total_ms,
+                ..
+            } => {
+                pose.use_item_t = (elapsed_ms as f32 / total_ms.max(1) as f32).clamp(0.01, 1.0);
+                pose.use_item_is_throw = matches!(
+                    item,
+                    ItemId::LumenFlashbang | ItemId::PitchFirebomb | ItemId::ThrowingDagger
+                );
+            }
             _ => {}
         }
         pose
@@ -1508,6 +1830,9 @@ impl Player {
             return None;
         };
         if elapsed_ms < windup_ms.saturating_sub(25) || elapsed_ms > windup_ms + active_ms + 75 {
+            return None;
+        }
+        if self.right_hand_unarmed {
             return None;
         }
         let stats = self.active_weapon().stats();

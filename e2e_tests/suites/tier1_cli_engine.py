@@ -54,9 +54,9 @@ class TestTier1F1CliLifecycle(AshAndIronTestCase):
         res = self.session.reset_save()
         self.assertEqual(res.returncode, 0, res.stderr)
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 7)
-        self.assertEqual(state["world"]["unlocked_shortcuts"], [False] * 9)
-        self.assertEqual(state["world"]["defeated_bosses"], [False] * 4)
+        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 15)
+        self.assertEqual(state["world"]["unlocked_shortcuts"], [False] * 18)
+        self.assertEqual(state["world"]["defeated_bosses"], [False] * 6)
 
     def test_t1_f1_05_headless_script_and_json_dump(self) -> None:
         res, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")

@@ -1,9 +1,15 @@
+pub mod audio;
 pub mod font8x16;
 pub mod gpu_rt;
 pub mod gpu_window;
+pub mod hw_memory;
 pub mod input;
 pub mod mesh;
+pub mod mesh_curves;
 pub mod particles3d;
+pub mod props_dungeon;
+pub mod props_mesh;
 pub mod raytracer;
 pub mod renderer3d;
 pub mod terminal;
+pub mod two_hand_rig;

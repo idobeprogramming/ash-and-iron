@@ -733,6 +733,49 @@ pub fn moveset(arch: EnemyArchetype) -> &'static [MoveId] {
             M::StalkerDashStab,
             M::StalkerDelayedLunge,
         ],
+        EnemyArchetype::RootboundWraith => &[
+            M::StalkerDashStab,
+            M::KnightCut,
+            M::StalkerDelayedLunge,
+        ],
+        EnemyArchetype::PlagueAcolyte => &[
+            M::FlagFlail1,
+            M::FlagLeapSlam,
+            M::HuskStumbleLunge,
+        ],
+        EnemyArchetype::ClockworkSentinel => &[
+            M::KnightOverhead,
+            M::KnightCut,
+            M::KnightShieldBash,
+            M::KnightShieldCharge,
+        ],
+        EnemyArchetype::CanopySporeling => &[
+            M::HuskDelayedChop,
+            M::FlagLeapSlam,
+            M::KnightOverhead,
+        ],
+        EnemyArchetype::ForgeGolem => &[
+            M::MalakorSweep,
+            M::MalakorSlam,
+            M::MalakorDelayedSlam,
+        ],
+        EnemyArchetype::FrostRevenant => &[
+            M::StalkerFlurry1,
+            M::KnightThrust,
+            M::StalkerDashStab,
+        ],
+        EnemyArchetype::CathedralCantor => &[
+            M::XbowQuickShot,
+            M::XbowPiercingShot,
+            M::XbowVolley,
+            M::XbowStockBash,
+        ],
+        EnemyArchetype::AbyssalStarborn => &[
+            M::SyrithTwinSlash,
+            M::StalkerDashStab,
+            M::SyrithLunge,
+            M::StalkerDelayedLunge,
+        ],
         EnemyArchetype::Syrith => &[
             M::SyrithTwinSlash,
             M::SyrithLunge,
@@ -763,6 +806,21 @@ pub fn moveset(arch: EnemyArchetype) -> &'static [MoveId] {
             M::IgnisMeteorLeap,
             M::IgnisLavaWave,
             M::IgnisEruption,
+        ],
+        EnemyArchetype::Ferrum => &[
+            M::MalakorDelayedSlam,
+            M::MalakorRearStomp,
+            M::MalakorLeapSlam,
+            M::MalakorDoubleSweep,
+            M::IgnisChargeRush,
+        ],
+        EnemyArchetype::Aurelia => &[
+            M::VaelorCut,
+            M::VaelorOverhead,
+            M::VaelorDelayedCleave,
+            M::VaelorThrustRush,
+            M::VaelorDarknessCast,
+            M::VaelorPaleWave,
         ],
     }
 }
@@ -928,6 +986,150 @@ pub fn profile(e: &Enemy) -> AiProfile {
             token_exempt: false,
             reads_player: true,
         },
+        EnemyArchetype::RootboundWraith => AiProfile {
+            turn_rate: 5.5,
+            aggression: 0.68,
+            dodge_chance: 0.28,
+            dodge_style: DodgeStyle::Backstep,
+            reaction_ms: 180,
+            keep_min: 2.8,
+            keep_max: 5.2,
+            strafe_mult: 0.65,
+            fov_deg: 160.0,
+            hearing: 6.0,
+            leash: 26.0,
+            punish_items: true,
+            punish_whiff: 0.45,
+            retreat_hp: 0.0,
+            token_exempt: false,
+            reads_player: true,
+        },
+        EnemyArchetype::PlagueAcolyte => AiProfile {
+            turn_rate: 4.8,
+            aggression: 0.74,
+            dodge_chance: 0.18,
+            dodge_style: DodgeStyle::Backstep,
+            reaction_ms: 210,
+            keep_min: 2.4,
+            keep_max: 4.8,
+            strafe_mult: 0.52,
+            fov_deg: 150.0,
+            hearing: 6.0,
+            leash: 24.0,
+            punish_items: false,
+            punish_whiff: 0.35,
+            retreat_hp: 0.15,
+            token_exempt: false,
+            reads_player: false,
+        },
+        EnemyArchetype::ClockworkSentinel => AiProfile {
+            turn_rate: 2.8,
+            aggression: 0.64,
+            dodge_chance: 0.0,
+            dodge_style: DodgeStyle::None,
+            reaction_ms: 260,
+            keep_min: 2.4,
+            keep_max: 4.6,
+            strafe_mult: 0.38,
+            fov_deg: 140.0,
+            hearing: 7.0,
+            leash: 26.0,
+            punish_items: true,
+            punish_whiff: 0.40,
+            retreat_hp: 0.0,
+            token_exempt: false,
+            reads_player: true,
+        },
+        EnemyArchetype::CanopySporeling => AiProfile {
+            turn_rate: 3.4,
+            aggression: 0.72,
+            dodge_chance: 0.0,
+            dodge_style: DodgeStyle::None,
+            reaction_ms: 240,
+            keep_min: 2.0,
+            keep_max: 4.2,
+            strafe_mult: 0.35,
+            fov_deg: 150.0,
+            hearing: 6.0,
+            leash: 24.0,
+            punish_items: false,
+            punish_whiff: 0.30,
+            retreat_hp: 0.0,
+            token_exempt: false,
+            reads_player: false,
+        },
+        EnemyArchetype::ForgeGolem => AiProfile {
+            turn_rate: 2.2,
+            aggression: 0.68,
+            dodge_chance: 0.0,
+            dodge_style: DodgeStyle::None,
+            reaction_ms: 320,
+            keep_min: 2.8,
+            keep_max: 5.5,
+            strafe_mult: 0.30,
+            fov_deg: 160.0,
+            hearing: 8.0,
+            leash: 28.0,
+            punish_items: true,
+            punish_whiff: 0.35,
+            retreat_hp: 0.0,
+            token_exempt: false,
+            reads_player: false,
+        },
+        EnemyArchetype::FrostRevenant => AiProfile {
+            turn_rate: 6.8,
+            aggression: 0.78,
+            dodge_chance: 0.38,
+            dodge_style: DodgeStyle::Roll,
+            reaction_ms: 150,
+            keep_min: 2.6,
+            keep_max: 5.2,
+            strafe_mult: 0.70,
+            fov_deg: 165.0,
+            hearing: 7.0,
+            leash: 28.0,
+            punish_items: true,
+            punish_whiff: 0.55,
+            retreat_hp: 0.0,
+            token_exempt: false,
+            reads_player: true,
+        },
+        EnemyArchetype::CathedralCantor => AiProfile {
+            turn_rate: 5.2,
+            aggression: 0.62,
+            dodge_chance: 0.25,
+            dodge_style: DodgeStyle::Backstep,
+            reaction_ms: 190,
+            keep_min: 7.5,
+            keep_max: 13.5,
+            strafe_mult: 0.60,
+            fov_deg: 170.0,
+            hearing: 8.0,
+            leash: 28.0,
+            punish_items: true,
+            punish_whiff: 0.40,
+            retreat_hp: 0.30,
+            token_exempt: false,
+            reads_player: true,
+        },
+        EnemyArchetype::AbyssalStarborn => AiProfile {
+            turn_rate: 7.8,
+            aggression: 0.84,
+            dodge_chance: 0.48,
+            dodge_style: DodgeStyle::Roll,
+            reaction_ms: 125,
+            keep_min: 3.0,
+            keep_max: 5.8,
+            strafe_mult: 0.78,
+            fov_deg: 180.0,
+            hearing: 10.0,
+            leash: 32.0,
+            punish_items: true,
+            punish_whiff: 0.65,
+            retreat_hp: 0.0,
+            token_exempt: false,
+            reads_player: true,
+        },
         EnemyArchetype::Syrith => AiProfile {
             turn_rate: 5.0,
             aggression: 0.8,
@@ -999,6 +1201,42 @@ pub fn profile(e: &Enemy) -> AiProfile {
             retreat_hp: 0.0,
             token_exempt: true,
             reads_player: false,
+        },
+        EnemyArchetype::Ferrum => AiProfile {
+            turn_rate: 2.6,
+            aggression: 0.78,
+            dodge_chance: 0.0,
+            dodge_style: DodgeStyle::None,
+            reaction_ms: 999,
+            keep_min: 2.8,
+            keep_max: 6.2,
+            strafe_mult: 0.42,
+            fov_deg: 360.0,
+            hearing: 28.0,
+            leash: 0.0,
+            punish_items: true,
+            punish_whiff: 0.4,
+            retreat_hp: 0.0,
+            token_exempt: true,
+            reads_player: false,
+        },
+        EnemyArchetype::Aurelia => AiProfile {
+            turn_rate: 4.2,
+            aggression: 0.84,
+            dodge_chance: 0.32,
+            dodge_style: DodgeStyle::Backstep,
+            reaction_ms: 170,
+            keep_min: 3.2,
+            keep_max: 7.5,
+            strafe_mult: 0.65,
+            fov_deg: 360.0,
+            hearing: 30.0,
+            leash: 0.0,
+            punish_items: true,
+            punish_whiff: 0.55,
+            retreat_hp: 0.0,
+            token_exempt: true,
+            reads_player: true,
         },
     };
     if e.invader_idx.is_some() {
@@ -1325,6 +1563,8 @@ pub struct Nav<'a> {
     pub unlocked_shortcuts: &'a [bool],
     pub defeated_bosses: &'a [bool],
     pub destroyed_walls: &'a [bool],
+    pub rt_scene: Option<&'a crate::engine::raytracer::RtScene>,
+    pub active_mask: u64,
 }
 
 impl Nav<'_> {
@@ -1346,15 +1586,30 @@ impl Nav<'_> {
         if len < 1e-3 {
             return true;
         }
-        self.world
-            .raycast_walls_full(
+        let dir = d / len;
+        if self
+            .world
+            .raycast_walls_complete(
                 from,
-                d / len,
+                dir,
                 len,
                 self.unlocked_shortcuts,
+                self.defeated_bosses,
                 self.destroyed_walls,
             )
-            .is_none()
+            .is_some()
+        {
+            return false;
+        }
+        if let Some(rt) = self.rt_scene {
+            if rt
+                .raycast_static_solid(from, dir, len, self.active_mask)
+                .is_some()
+            {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -2461,7 +2716,7 @@ fn apply_release(
         MoveEffect::PhaseRoar => {
             let col = match e.archetype {
                 EnemyArchetype::Syrith => Rgb::UMBRAL,
-                EnemyArchetype::Malakor | EnemyArchetype::Ignis => Rgb::EMBER,
+                EnemyArchetype::Malakor | EnemyArchetype::Ignis | EnemyArchetype::Ferrum => Rgb::EMBER,
                 _ => Rgb::PALE_FLAME,
             };
             fx.particles.spawn_shockwave_ring(e.pos, 6.0, col, 32);
@@ -3200,6 +3455,12 @@ mod tests {
             unlocked_shortcuts: &st.unlocked_shortcuts,
             defeated_bosses: &st.defeated_bosses,
             destroyed_walls: &st.destroyed_walls,
+            rt_scene: Some(&st.rt_scene),
+            active_mask: crate::game::world3d::World3D::compute_rt_mask_full(
+                &st.unlocked_shortcuts,
+                &st.defeated_bosses,
+                &st.destroyed_walls,
+            ),
         };
         for _ in 0..200 {
             e.brain.think_timer = 0.0;
@@ -3222,6 +3483,12 @@ mod tests {
             unlocked_shortcuts: &st.unlocked_shortcuts,
             defeated_bosses: &st.defeated_bosses,
             destroyed_walls: &st.destroyed_walls,
+            rt_scene: Some(&st.rt_scene),
+            active_mask: crate::game::world3d::World3D::compute_rt_mask_full(
+                &st.unlocked_shortcuts,
+                &st.defeated_bosses,
+                &st.destroyed_walls,
+            ),
         };
         let mut dodges = [0u32; 2];
         for (slot, arch) in [EnemyArchetype::ShadowStalker, EnemyArchetype::HollowHusk]
@@ -3289,6 +3556,12 @@ mod tests {
             unlocked_shortcuts: &st.unlocked_shortcuts,
             defeated_bosses: &st.defeated_bosses,
             destroyed_walls: &st.destroyed_walls,
+            rt_scene: Some(&st.rt_scene),
+            active_mask: crate::game::world3d::World3D::compute_rt_mask_full(
+                &st.unlocked_shortcuts,
+                &st.defeated_bosses,
+                &st.destroyed_walls,
+            ),
         };
         let mut hits = 0;
         for seed in 0..60u32 {

@@ -236,6 +236,10 @@ class TestTier1F7ItemsAndFlashbang(AshAndIronTestCase):
                 {"action": "NewGame"},
                 {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
                 {"action": "ApproachLandmark", "target": "HollowHusk"},
+                {"action": "Press", "button": "DPadRight"},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 800},
+                {"action": "Press", "button": "RB"},
                 {"action": "SelectMenuOption", "label": "SelectItem", "arg": "PitchFirebomb"},
                 {"action": "Press", "button": "X"},
                 {"action": "SelectMenuOption", "label": "SelectItem", "arg": "ThrowingDagger"},
@@ -407,13 +411,13 @@ class TestTier1F9TombWarp(AshAndIronTestCase):
 
     def test_t1_f9_01_exactly_2_iron_spike_tombs_in_world(self) -> None:
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["total_tombs"], 8)
-        self.assertEqual(len(state["world"]["discovered_tombs"]), 8)
+        self.assertEqual(state["world"]["total_tombs"], 16)
+        self.assertEqual(len(state["world"]["discovered_tombs"]), 16)
 
     def test_t1_f9_02_new_game_discovers_only_tomb_1(self) -> None:
         self.session.reset_save()
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 15)
         self.assertEqual(state["world"]["last_tomb"], 0)
 
     def test_t1_f9_03_interacting_with_tomb_2_in_sunken_basin_discovers_it(self) -> None:
@@ -428,7 +432,7 @@ class TestTier1F9TombWarp(AshAndIronTestCase):
             ],
             reset_save=True,
         )
-        self.assertEqual(state["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(state["world"]["discovered_tombs"], [True, False, True] + [False] * 13)
         self.assertEqual(state["world"]["last_tomb"], 2)
         self.assertEqual(state["player"]["zone"], "SunkenBasin")
 

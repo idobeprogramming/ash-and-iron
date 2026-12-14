@@ -11,9 +11,16 @@ use crate::game::items::{
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-pub const WEAPON_COUNT: usize = 31;
+pub const WEAPON_COUNT: usize = 44;
+/// Weapons of the hand-written table; the rest are unique variants (see [`unique_weapon`]).
+const CORE_WEAPON_COUNT: usize = 31;
 pub const BASE_WEAPON_COUNT: usize = 12;
-pub const MAX_TEMPER_LEVEL: u8 = 10;
+/// Highest reinforcement of a regular weapon (Elden Ring: `+25`).
+pub const MAX_TEMPER_LEVEL: u8 = 25;
+/// Highest reinforcement of a somber weapon (uniques, boss weapons) and of shields.
+pub const MAX_SOMBER_LEVEL: u8 = 10;
+/// Weight of attribute scaling in attack rating (Elden Ring-strong stat investment).
+const SCALING_WEIGHT: f32 = 0.9;
 
 const GREATSWORD_ARC_RAD: f32 = 165.0 * PI / 180.0;
 
@@ -235,6 +242,21 @@ pub enum WeaponId {
     BurialScythe = 28,
     CalderaTwinEdge = 29,
     ThreadedIronCane = 30,
+    // Unique weapons of the open world (31..=36): legend drops and secret vaults.
+    StormcallerGlaive = 31,
+    EmberwyrmFang = 32,
+    MirewitchKris = 33,
+    DrownedKingsAnchor = 34,
+    SunpiercerLongbow = 35,
+    GallowsropeLash = 36,
+    // Haunted manor, danger zones and the Crownguard (37..=43).
+    WidowsCandleblade = 37,
+    NightfallKatana = 38,
+    GravewardenHalberd = 39,
+    ColossusCleaver = 40,
+    StormbreakerAxe = 41,
+    HollowmereRapier = 42,
+    PhantomCenser = 43,
 }
 
 impl WeaponId {
@@ -272,6 +294,19 @@ impl WeaponId {
         WeaponId::BurialScythe,
         WeaponId::CalderaTwinEdge,
         WeaponId::ThreadedIronCane,
+        WeaponId::StormcallerGlaive,
+        WeaponId::EmberwyrmFang,
+        WeaponId::MirewitchKris,
+        WeaponId::DrownedKingsAnchor,
+        WeaponId::SunpiercerLongbow,
+        WeaponId::GallowsropeLash,
+        WeaponId::WidowsCandleblade,
+        WeaponId::NightfallKatana,
+        WeaponId::GravewardenHalberd,
+        WeaponId::ColossusCleaver,
+        WeaponId::StormbreakerAxe,
+        WeaponId::HollowmereRapier,
+        WeaponId::PhantomCenser,
     ];
 
     #[inline]
@@ -297,6 +332,58 @@ impl WeaponId {
                 | WeaponId::GreatswordOfThePaleFlame
                 | WeaponId::CalderaTwinEdge
         )
+    }
+
+    /// One-of-a-kind weapons won from the open world's legends and secret vaults.
+    #[inline]
+    pub const fn is_unique(self) -> bool {
+        self.index() >= CORE_WEAPON_COUNT
+    }
+
+    /// Hand-written weapon whose mesh and moveset this one builds on.
+    #[inline]
+    pub const fn base_weapon(self) -> WeaponId {
+        match self {
+            WeaponId::StormcallerGlaive => WeaponId::CryptSpear,
+            WeaponId::EmberwyrmFang => WeaponId::RustedClaymore,
+            WeaponId::MirewitchKris => WeaponId::BloodlettingDirk,
+            WeaponId::DrownedKingsAnchor => WeaponId::OssuaryMaul,
+            WeaponId::SunpiercerLongbow => WeaponId::FrostpeakLongbow,
+            WeaponId::GallowsropeLash => WeaponId::ThornedBloodWhip,
+            WeaponId::WidowsCandleblade | WeaponId::NightfallKatana => WeaponId::WatchersSword,
+            WeaponId::GravewardenHalberd => WeaponId::CryptSpear,
+            WeaponId::ColossusCleaver => WeaponId::AshCleaver,
+            WeaponId::StormbreakerAxe => WeaponId::OssuaryMaul,
+            WeaponId::HollowmereRapier => WeaponId::ParryingMisericorde,
+            WeaponId::PhantomCenser => WeaponId::CursedCenser,
+            w => w,
+        }
+    }
+
+    /// Somber weapons (uniques and boss weapons) reinforce to `+10` with rarer materials;
+    /// regular ones go to `+25`. Both reach the same damage at their cap.
+    #[inline]
+    pub const fn is_somber(self) -> bool {
+        self.is_unique()
+            || matches!(
+                self,
+                WeaponId::UmbralStiletto
+                    | WeaponId::OssuaryGreathammer
+                    | WeaponId::GreatswordOfThePaleFlame
+                    | WeaponId::CalderaTwinEdge
+                    | WeaponId::TombstoneHammer
+                    | WeaponId::BurialScythe
+            )
+    }
+
+    /// Reinforcement cap of this weapon.
+    #[inline]
+    pub const fn max_temper(self) -> u8 {
+        if self.is_somber() {
+            MAX_SOMBER_LEVEL
+        } else {
+            MAX_TEMPER_LEVEL
+        }
     }
 
     #[inline]
@@ -377,6 +464,93 @@ pub struct TrickFormSpec {
     pub light_radius: f32,
     pub light_color: Rgb,
     pub trail_color: Rgb,
+}
+
+/// Blocking with the weapon itself (guarding without a shield, or while two-handing).
+/// Weapons block worse than shields: lower absorption and a higher stamina cost per hit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WeaponGuardStats {
+    /// Fraction of physical damage absorbed while guarding.
+    pub phys_block: f32,
+    /// Fraction of elemental / dark damage absorbed while guarding.
+    pub elem_block: f32,
+    /// Multiplier on the stamina a blocked hit costs (shields: 0.45 - 1.15).
+    pub guard_stamina_mult: f32,
+}
+
+impl WeaponGuardStats {
+    /// Two-handed guard: both hands brace the weapon (better absorption and stability).
+    pub fn two_handed(self) -> Self {
+        Self {
+            phys_block: (self.phys_block + 0.12).min(0.85),
+            elem_block: (self.elem_block + 0.06).min(0.70),
+            guard_stamina_mult: (self.guard_stamina_mult * 0.80).max(0.70),
+        }
+    }
+
+    /// Bare fists.
+    pub const UNARMED: Self = Self { phys_block: 0.12, elem_block: 0.05, guard_stamina_mult: 2.0 };
+}
+
+impl WeaponId {
+    /// Per-weapon blocking stats when the weapon itself is used to guard.
+    pub const fn guard_stats(self) -> WeaponGuardStats {
+        let (phys_block, elem_block, guard_stamina_mult) = match self {
+            // Straight swords: solid all-round parrying blades.
+            WeaponId::ForgottenBlade => (0.46, 0.22, 1.45),
+            WeaponId::WatchersSword => (0.50, 0.26, 1.40),
+            WeaponId::SawCleaver => (0.44, 0.20, 1.50),
+            WeaponId::TombstoneHammer => (0.56, 0.24, 1.30),
+            WeaponId::BurialScythe => (0.40, 0.20, 1.50),
+            // Greatswords: broad blades, the best weapon guards.
+            WeaponId::RustedClaymore => (0.60, 0.30, 1.25),
+            WeaponId::AshCleaver => (0.64, 0.28, 1.20),
+            WeaponId::GreatswordOfThePaleFlame => (0.62, 0.40, 1.20),
+            WeaponId::CalderaTwinEdge => (0.55, 0.36, 1.30),
+            // Daggers: deflect more than block.
+            WeaponId::BloodlettingDirk => (0.28, 0.12, 1.75),
+            WeaponId::ExecutionersFangs => (0.30, 0.12, 1.70),
+            WeaponId::UmbralStiletto => (0.26, 0.14, 1.80),
+            WeaponId::ParryingMisericorde => (0.36, 0.16, 1.55),
+            WeaponId::GlacialIcepick => (0.27, 0.20, 1.75),
+            WeaponId::ObsidianKris => (0.28, 0.18, 1.75),
+            // Polearms: long hafts held across the body.
+            WeaponId::CryptSpear => (0.48, 0.22, 1.40),
+            WeaponId::PenitentsScythe => (0.42, 0.24, 1.45),
+            // Great hammers: heavy hafts soak hits but drain stamina.
+            WeaponId::OssuaryMaul => (0.62, 0.28, 1.25),
+            WeaponId::SepulcherBreaker => (0.64, 0.30, 1.22),
+            WeaponId::OssuaryGreathammer => (0.66, 0.30, 1.20),
+            // Catalyst-weapons & whips: poor guards.
+            WeaponId::CursedCenser => (0.30, 0.38, 1.60),
+            WeaponId::ThornedBloodWhip => (0.18, 0.10, 1.90),
+            WeaponId::CinderFlameWhip => (0.18, 0.16, 1.90),
+            WeaponId::PaleAbyssalLash => (0.20, 0.18, 1.85),
+            WeaponId::ThreadedIronCane => (0.34, 0.16, 1.60),
+            // Bows & crossbows: the frame barely stops a blow.
+            WeaponId::HuntersShortbow => (0.20, 0.08, 1.90),
+            WeaponId::FrostpeakLongbow => (0.22, 0.10, 1.85),
+            WeaponId::BlackIronGreatbow => (0.32, 0.12, 1.70),
+            WeaponId::BoneCrossbow => (0.26, 0.12, 1.75),
+            WeaponId::RepeatingCrossbow => (0.26, 0.12, 1.75),
+            WeaponId::VolcanicSiegeArbalest => (0.40, 0.20, 1.55),
+            // Uniques: a touch sturdier than their base weapons.
+            WeaponId::StormcallerGlaive => (0.50, 0.34, 1.36),
+            WeaponId::EmberwyrmFang => (0.62, 0.38, 1.22),
+            WeaponId::MirewitchKris => (0.30, 0.20, 1.70),
+            WeaponId::DrownedKingsAnchor => (0.66, 0.34, 1.20),
+            WeaponId::SunpiercerLongbow => (0.24, 0.16, 1.80),
+            WeaponId::GallowsropeLash => (0.20, 0.12, 1.85),
+            WeaponId::WidowsCandleblade => (0.50, 0.36, 1.38),
+            WeaponId::NightfallKatana => (0.46, 0.24, 1.42),
+            WeaponId::GravewardenHalberd => (0.52, 0.26, 1.36),
+            WeaponId::ColossusCleaver => (0.72, 0.34, 1.12),
+            WeaponId::StormbreakerAxe => (0.62, 0.36, 1.24),
+            WeaponId::HollowmereRapier => (0.34, 0.18, 1.58),
+            WeaponId::PhantomCenser => (0.30, 0.42, 1.58),
+        };
+        WeaponGuardStats { phys_block, elem_block, guard_stamina_mult }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -646,7 +820,7 @@ const ART_FROST_REAP: WeaponArtSpec = WeaponArtSpec {
     flash_light_duration_sec: 1.5,
 };
 
-const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
+const CORE_TABLE: [WeaponStats; CORE_WEAPON_COUNT] = [
     // 0: Forgotten Blade (Straight Sword)
     WeaponStats {
         id: WeaponId::ForgottenBlade,
@@ -751,7 +925,7 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
         str_scaling: ScalingGrade::B,
         dex_scaling: ScalingGrade::D,
         arc_scaling: ScalingGrade::None,
-        req_str: 13,
+        req_str: 11,
         req_dex: 10,
         req_int: 0,
         req_fth: 0,
@@ -938,8 +1112,8 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
         stamina_cost: 20.0,
         heavy_stamina_cost: 34.0,
         heavy_damage_mult: 1.50,
-        range: 3.35,
-        swing_arc_rad: 0.78,
+        range: 4.35,
+        swing_arc_rad: 0.68,
         windup_sec: 0.17,
         active_sec: 0.12,
         recovery_sec: 0.26,
@@ -949,7 +1123,7 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
         bleed_buildup: 0.0,
         innate_status: None,
         crit_multiplier: 1.55,
-        sweet_spot_tip_mult: 1.20,
+        sweet_spot_tip_mult: 1.28,
         is_ranged: false,
         projectile_speed: 0.0,
         burst_count: 1,
@@ -983,7 +1157,7 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
         stamina_cost: 22.0,
         heavy_stamina_cost: 36.0,
         heavy_damage_mult: 1.55,
-        range: 3.15,
+        range: 3.95,
         swing_arc_rad: 2.35,
         windup_sec: 0.21,
         active_sec: 0.14,
@@ -2119,7 +2293,7 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
             anim_style: WeaponAnimStyle::PolearmReap,
             damage_type: DamageType::Slash,
             element: ElementKind::Frost,
-            range: 3.55,
+            range: 4.15,
             swing_arc_rad: 2.80,
             damage_mult: 1.26,
             poise_mult: 1.45,
@@ -2253,10 +2427,234 @@ const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = [
     },
 ];
 
-/// Returns the damage multiplier for temper level `0..=10` (`1.00` to `2.20`).
+/// Builds a unique weapon on top of a hand-written one.
+#[allow(clippy::too_many_arguments)]
+const fn unique_weapon(
+    base: WeaponId,
+    id: WeaponId,
+    name: &'static str,
+    lore: &'static str,
+    element: ElementKind,
+    damage_mult: f32,
+    status: Option<(StatusKind, f32)>,
+    light: Option<Rgb>,
+    trail: Rgb,
+) -> WeaponStats {
+    let b = CORE_TABLE[base as usize];
+    let (emits_light, light_radius, light_color) = match light {
+        Some(c) => (true, 8.0, c),
+        None => (b.emits_light, b.light_radius, b.light_color),
+    };
+    let bleed_buildup = match status {
+        Some((StatusKind::Bleed, v)) => v,
+        _ => b.bleed_buildup,
+    };
+    WeaponStats {
+        id,
+        name,
+        lore,
+        element,
+        base_damage: b.base_damage * damage_mult,
+        innate_status: match status {
+            Some(st) => Some(st),
+            None => b.innate_status,
+        },
+        bleed_buildup,
+        emits_light,
+        light_radius,
+        light_color,
+        trail_color: trail,
+        poise_damage: b.poise_damage * 1.15,
+        crit_multiplier: b.crit_multiplier + 0.1,
+        ..b
+    }
+}
+
+const WEAPON_TABLE: [WeaponStats; WEAPON_COUNT] = {
+    let mut t = [CORE_TABLE[0]; WEAPON_COUNT];
+    let mut i = 0;
+    while i < CORE_WEAPON_COUNT {
+        t[i] = CORE_TABLE[i];
+        i += 1;
+    }
+    t[31] = unique_weapon(
+        WeaponId::CryptSpear,
+        WeaponId::StormcallerGlaive,
+        "Stormcaller Glaive",
+        "Long glaive of the Storm Herald, who walks the tundra only when thunder rolls. The blade still hums with the last lightning that struck it.",
+        ElementKind::Light,
+        1.32,
+        Some((StatusKind::Blind, 18.0)),
+        Some(Rgb::new(150, 200, 255)),
+        Rgb::new(170, 220, 255),
+    );
+    t[32] = unique_weapon(
+        WeaponId::RustedClaymore,
+        WeaponId::EmberwyrmFang,
+        "Emberwyrm Fang",
+        "Greatsword ground from the fang of Cindermaw, the ash-wyrm knight of the Wastes. Its edge never cools.",
+        ElementKind::Fire,
+        1.38,
+        Some((StatusKind::Burn, 22.0)),
+        Some(Rgb::EMBER),
+        Rgb::EMBER,
+    );
+    t[33] = unique_weapon(
+        WeaponId::BloodlettingDirk,
+        WeaponId::MirewitchKris,
+        "Mirewitch's Kris",
+        "Wavy kris the Mire Witch stirred her brews with. Rime blooms wherever it draws blood.",
+        ElementKind::Frost,
+        1.35,
+        Some((StatusKind::Frost, 26.0)),
+        None,
+        Rgb::new(150, 230, 200),
+    );
+    t[34] = unique_weapon(
+        WeaponId::OssuaryMaul,
+        WeaponId::DrownedKingsAnchor,
+        "Drowned King's Anchor",
+        "The rusted anchor the Drowned King dragged up from the sea floor. Brine still pours from its flukes.",
+        ElementKind::Frost,
+        1.34,
+        Some((StatusKind::Frost, 20.0)),
+        None,
+        Rgb::new(90, 170, 200),
+    );
+    t[35] = unique_weapon(
+        WeaponId::FrostpeakLongbow,
+        WeaponId::SunpiercerLongbow,
+        "Sunpiercer Longbow",
+        "Gilded longbow sealed in a forgotten vault. Its arrows trail daylight even at midnight.",
+        ElementKind::Light,
+        1.3,
+        None,
+        Some(Rgb::GOLD),
+        Rgb::GOLD,
+    );
+    t[37] = unique_weapon(
+        WeaponId::WatchersSword,
+        WeaponId::WidowsCandleblade,
+        "Widow's Candleblade",
+        "Black-steel sword of the Unlit Widow of Hollowmere. Three funeral candles burn on its guard and never gutter.",
+        ElementKind::Light,
+        1.34,
+        Some((StatusKind::Blind, 22.0)),
+        Some(Rgb::new(255, 214, 140)),
+        Rgb::new(255, 220, 160),
+    );
+    t[38] = unique_weapon(
+        WeaponId::WatchersSword,
+        WeaponId::NightfallKatana,
+        "Nightfall Katana",
+        "A single-edged blade from a land beyond the sea, carried into the Scorched Hollow by a duelist who never came back out.",
+        ElementKind::Physical,
+        1.30,
+        Some((StatusKind::Bleed, 36.0)),
+        None,
+        Rgb::new(200, 60, 80),
+    );
+    t[38].dex_scaling = ScalingGrade::A;
+    t[38].str_scaling = ScalingGrade::D;
+    t[38].req_dex = 18;
+    t[39] = unique_weapon(
+        WeaponId::CryptSpear,
+        WeaponId::GravewardenHalberd,
+        "Gravewarden Halberd",
+        "Axe, spike and hook on a long ash haft: the halberd of the wardens who guarded Hollowmere's family graves.",
+        ElementKind::Physical,
+        1.32,
+        None,
+        None,
+        Rgb::new(200, 200, 210),
+    );
+    t[39].str_scaling = ScalingGrade::B;
+    t[39].dex_scaling = ScalingGrade::C;
+    t[39].req_str = 16;
+    t[40] = unique_weapon(
+        WeaponId::AshCleaver,
+        WeaponId::ColossusCleaver,
+        "Colossus Cleaver",
+        "A slab of iron too large to be called a sword, ripped from the hand of a giant of the Ashen Wastes.",
+        ElementKind::Physical,
+        1.46,
+        None,
+        None,
+        Rgb::new(220, 160, 110),
+    );
+    t[40].str_scaling = ScalingGrade::S;
+    t[40].req_str = 30;
+    t[40].weight = 22.0;
+    t[41] = unique_weapon(
+        WeaponId::OssuaryMaul,
+        WeaponId::StormbreakerAxe,
+        "Stormbreaker Greataxe",
+        "Crescent greataxe of the tundra wardens. Lightning answers every swing it makes in the rain.",
+        ElementKind::Light,
+        1.36,
+        Some((StatusKind::Blind, 16.0)),
+        Some(Rgb::new(150, 200, 255)),
+        Rgb::new(170, 215, 255),
+    );
+    t[41].req_str = 20;
+    t[42] = unique_weapon(
+        WeaponId::ParryingMisericorde,
+        WeaponId::HollowmereRapier,
+        "Hollowmere Rapier",
+        "Duelling rapier of the young lord of Hollowmere, its swept hilt cold to the touch. Ghosts flinch from its point.",
+        ElementKind::Frost,
+        1.36,
+        Some((StatusKind::Frost, 24.0)),
+        None,
+        Rgb::new(170, 230, 255),
+    );
+    t[42].req_dex = 16;
+    t[43] = unique_weapon(
+        WeaponId::CursedCenser,
+        WeaponId::PhantomCenser,
+        "Phantom Censer",
+        "Thurible of the manor chapel. The incense it swings is the breath of the dead, and it chills whatever it touches.",
+        ElementKind::Frost,
+        1.32,
+        Some((StatusKind::Frost, 26.0)),
+        Some(Rgb::new(130, 220, 255)),
+        Rgb::new(150, 225, 255),
+    );
+    t[36] = unique_weapon(
+        WeaponId::ThornedBloodWhip,
+        WeaponId::GallowsropeLash,
+        "Gallowsrope Lash",
+        "The noose of the Gallows Knight, braided with barbed wire. It tightens on its own.",
+        ElementKind::Physical,
+        1.3,
+        Some((StatusKind::Bleed, 34.0)),
+        None,
+        Rgb::BLOOD,
+    );
+    t
+};
+
+/// Damage multiplier of a somber / shield reinforcement level `0..=10` (`1.00` to `2.50`).
 #[inline]
 pub fn temper_damage_multiplier(level: u8) -> f32 {
-    1.0 + 0.12 * (level.min(MAX_TEMPER_LEVEL) as f32)
+    1.0 + 0.15 * (level.min(MAX_SOMBER_LEVEL) as f32)
+}
+
+/// Damage multiplier of `weapon` at reinforcement `level` (`x2.5` at its cap, `+25` or `+10`).
+#[inline]
+pub fn weapon_temper_multiplier(weapon: WeaponId, level: u8) -> f32 {
+    if weapon.is_somber() {
+        temper_damage_multiplier(level)
+    } else {
+        1.0 + 0.06 * (level.min(MAX_TEMPER_LEVEL) as f32)
+    }
+}
+
+/// Reinforcement also sharpens attribute scaling (up to `+35%` at the cap).
+#[inline]
+pub fn temper_scaling_boost(weapon: WeaponId, level: u8) -> f32 {
+    let max = weapon.max_temper().max(1) as f32;
+    1.0 + 0.35 * (level.min(weapon.max_temper()) as f32 / max)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2273,19 +2671,55 @@ pub enum TemperError {
     InsufficientAsh,
 }
 
+/// Somber / shield track (`+0..+10`): one material tier every few levels, a Pale Ash Slab
+/// for the last step.
 pub const fn temper_cost(current_level: u8) -> Option<TemperCost> {
-    match current_level {
-        0 => Some(TemperCost { shards: 1, ash: 100, material: SmithingMaterial::IronShard }),
-        1 => Some(TemperCost { shards: 1, ash: 200, material: SmithingMaterial::IronShard }),
-        2 => Some(TemperCost { shards: 2, ash: 300, material: SmithingMaterial::IronShard }),
-        3 => Some(TemperCost { shards: 1, ash: 400, material: SmithingMaterial::LargeIronShard }),
-        4 => Some(TemperCost { shards: 2, ash: 500, material: SmithingMaterial::LargeIronShard }),
-        5 => Some(TemperCost { shards: 2, ash: 800, material: SmithingMaterial::LargeIronShard }),
-        6 => Some(TemperCost { shards: 1, ash: 1200, material: SmithingMaterial::BlackIronChunk }),
-        7 => Some(TemperCost { shards: 2, ash: 1600, material: SmithingMaterial::BlackIronChunk }),
-        8 => Some(TemperCost { shards: 3, ash: 2200, material: SmithingMaterial::BlackIronChunk }),
-        9 => Some(TemperCost { shards: 1, ash: 3500, material: SmithingMaterial::PaleAshSlab }),
-        _ => None,
+    let (shards, material) = match current_level {
+        0 => (2, SmithingMaterial::IronShard),
+        1 => (3, SmithingMaterial::IronShard),
+        2 => (1, SmithingMaterial::LargeIronShard),
+        3 => (2, SmithingMaterial::LargeIronShard),
+        4 => (3, SmithingMaterial::LargeIronShard),
+        5 => (1, SmithingMaterial::BlackIronChunk),
+        6 => (2, SmithingMaterial::BlackIronChunk),
+        7 => (3, SmithingMaterial::BlackIronChunk),
+        8 => (4, SmithingMaterial::BlackIronChunk),
+        9 => (1, SmithingMaterial::PaleAshSlab),
+        _ => return None,
+    };
+    Some(TemperCost { shards, ash: 300 + 400 * current_level as u32, material })
+}
+
+/// Regular track (`+0..+25`): Iron Shards to +6, Large Shards to +12, Black Iron Chunks to
+/// +24, then a Pale Ash Slab.
+pub const fn regular_temper_cost(current_level: u8) -> Option<TemperCost> {
+    if current_level >= MAX_TEMPER_LEVEL {
+        return None;
+    }
+    let c = current_level as u32;
+    let ash = 80 + 70 * c + 6 * c * c;
+    if current_level == MAX_TEMPER_LEVEL - 1 {
+        return Some(TemperCost { shards: 1, ash, material: SmithingMaterial::PaleAshSlab });
+    }
+    let tier = c / 6;
+    let step = (c % 6) as usize;
+    const LOW: [u32; 6] = [1, 1, 2, 2, 3, 4];
+    const HIGH: [u32; 6] = [3, 3, 4, 4, 5, 6];
+    let (shards, material) = match tier {
+        0 => (LOW[step], SmithingMaterial::IronShard),
+        1 => (LOW[step], SmithingMaterial::LargeIronShard),
+        2 => (LOW[step], SmithingMaterial::BlackIronChunk),
+        _ => (HIGH[step], SmithingMaterial::BlackIronChunk),
+    };
+    Some(TemperCost { shards, ash, material })
+}
+
+/// Next reinforcement cost of `weapon` from `current_level`.
+pub const fn weapon_temper_cost(weapon: WeaponId, current_level: u8) -> Option<TemperCost> {
+    if weapon.is_somber() {
+        temper_cost(current_level)
+    } else {
+        regular_temper_cost(current_level)
     }
 }
 
@@ -2298,8 +2732,8 @@ pub fn apply_temper(
 ) -> Result<u8, TemperError> {
     let idx = weapon.index();
     let current = temper_levels[idx];
-    let cost = match temper_cost(current) {
-        Some(c) if current < MAX_TEMPER_LEVEL => c,
+    let cost = match weapon_temper_cost(weapon, current) {
+        Some(c) if current < weapon.max_temper() => c,
         _ => return Err(TemperError::MaxLevelReached),
     };
     if *shards < cost.shards {
@@ -2315,20 +2749,54 @@ pub fn apply_temper(
     Ok(next_level)
 }
 
-/// Full 4-tier `+0..+10` smithing helper for both Weapons and Shields.
+/// Which reinforcement track an upgrade follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TemperTrack {
+    /// `+0..+25`.
+    Regular,
+    /// `+0..+10` (somber weapons and shields).
+    Somber,
+}
+
+impl TemperTrack {
+    pub const fn of(weapon: WeaponId) -> Self {
+        if weapon.is_somber() {
+            TemperTrack::Somber
+        } else {
+            TemperTrack::Regular
+        }
+    }
+
+    pub const fn max(self) -> u8 {
+        match self {
+            TemperTrack::Regular => MAX_TEMPER_LEVEL,
+            TemperTrack::Somber => MAX_SOMBER_LEVEL,
+        }
+    }
+
+    pub const fn cost(self, current: u8) -> Option<TemperCost> {
+        match self {
+            TemperTrack::Regular => regular_temper_cost(current),
+            TemperTrack::Somber => temper_cost(current),
+        }
+    }
+}
+
+/// Full 4-material smithing helper for both Weapons (`+25` / somber `+10`) and Shields.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_temper_tiered(
     levels: &mut [u8],
     idx: usize,
+    track: TemperTrack,
     iron_shards: &mut u32,
     large_shards: &mut u32,
     chunks: &mut u32,
     slabs: &mut u32,
     ash: &mut u32,
 ) -> Result<u8, TemperError> {
-    let current = *levels.get(idx).unwrap_or(&MAX_TEMPER_LEVEL);
-    let cost = match temper_cost(current) {
-        Some(c) if current < MAX_TEMPER_LEVEL => c,
+    let current = *levels.get(idx).unwrap_or(&track.max());
+    let cost = match track.cost(current) {
+        Some(c) if current < track.max() => c,
         _ => return Err(TemperError::MaxLevelReached),
     };
     let mat_pool = match cost.material {
@@ -2350,17 +2818,27 @@ pub fn apply_temper_tiered(
     Ok(next_level)
 }
 
+/// Attribute scaling curve with Elden Ring's soft caps (20, 55, 80): `0.0..=1.0`.
 #[inline]
 pub fn stat_curve(stat: u32) -> f32 {
-    if stat == 0 {
-        0.0
-    } else if stat <= 20 {
-        (stat as f32 / 20.0) * 0.45
-    } else if stat <= 40 {
-        0.45 + ((stat - 20) as f32 / 20.0) * 0.40
+    let s = stat.min(99) as f32;
+    if s <= 20.0 {
+        0.35 * s / 20.0
+    } else if s <= 55.0 {
+        0.35 + 0.50 * (s - 20.0) / 35.0
+    } else if s <= 80.0 {
+        0.85 + 0.10 * (s - 55.0) / 25.0
     } else {
-        0.85 + ((stat.min(99) - 40) as f32 / 59.0) * 0.25
+        0.95 + 0.05 * (s - 80.0) / 19.0
     }
+}
+
+/// Whether the given attributes meet `weapon`'s requirements (unmet: -40% damage and no
+/// scaling from the missing attribute).
+#[inline]
+pub fn meets_requirements(weapon: WeaponId, str_stat: u32, dex: u32, int_stat: u32, fth_stat: u32) -> bool {
+    let st = weapon.stats();
+    str_stat >= st.req_str && dex >= st.req_dex && int_stat >= st.req_int && fth_stat >= st.req_fth
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -2386,8 +2864,8 @@ pub fn compute_weapon_damage(
         WeaponInfusion::Standard,
         str_stat,
         dex,
-        10,
-        10,
+        99,
+        99,
         arc,
         resin,
     )
@@ -2412,7 +2890,7 @@ pub fn compute_weapon_damage_infused(
         WeaponInfusion::Pale | WeaponInfusion::Flame => 0.92,
         WeaponInfusion::Blood => 0.90,
     };
-    let tempered_base = stats.base_damage * base_mult * temper_damage_multiplier(temper_level);
+    let tempered_base = stats.base_damage * base_mult * weapon_temper_multiplier(weapon, temper_level);
     let (str_g, dex_g, arc_g, int_mult, fth_mult) = match infusion {
         WeaponInfusion::Standard => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling, 0.0, 0.0),
         WeaponInfusion::Heavy => (stats.str_scaling.boost(2), ScalingGrade::E, stats.arc_scaling, 0.0, 0.0),
@@ -2421,12 +2899,21 @@ pub fn compute_weapon_damage_infused(
         WeaponInfusion::Flame => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling, 0.0, 1.25),
         WeaponInfusion::Blood => (stats.str_scaling, stats.dex_scaling, stats.arc_scaling.boost(2), 0.0, 0.0),
     };
-    let scaling_sum = str_g.multiplier() * stat_curve(str_stat)
-        + dex_g.multiplier() * stat_curve(dex)
+    // Elden Ring rules: an unmet requirement costs 40% of the attack and the missing
+    // attribute stops scaling; reinforcement sharpens scaling.
+    let str_ok = str_stat >= stats.req_str;
+    let dex_ok = dex >= stats.req_dex;
+    let int_ok = int_stat >= stats.req_int;
+    let fth_ok = fth_stat >= stats.req_fth;
+    let term = |ok: bool, m: f32, v: u32| if ok { m * stat_curve(v) } else { 0.0 };
+    let scaling_sum = term(str_ok, str_g.multiplier(), str_stat)
+        + term(dex_ok, dex_g.multiplier(), dex)
         + arc_g.multiplier() * stat_curve(arc)
-        + int_mult * stat_curve(int_stat)
-        + fth_mult * stat_curve(fth_stat);
-    let raw = tempered_base * (1.0 + 0.45 * scaling_sum);
+        + term(int_ok, int_mult, int_stat)
+        + term(fth_ok, fth_mult, fth_stat);
+    let penalty = if str_ok && dex_ok && int_ok && fth_ok { 1.0 } else { 0.6 };
+    let boost = temper_scaling_boost(weapon, temper_level);
+    let raw = tempered_base * penalty * (1.0 + SCALING_WEIGHT * scaling_sum * boost);
 
     let mut active_element = match infusion {
         WeaponInfusion::Pale => ElementKind::Frost,
@@ -2597,9 +3084,16 @@ mod tests {
 
     #[test]
     fn tempering_clamps_bounds_and_handles_errors() {
-        assert!((temper_damage_multiplier(99) - temper_damage_multiplier(MAX_TEMPER_LEVEL)).abs() < 1e-6);
-        assert_eq!(temper_cost(MAX_TEMPER_LEVEL), None);
-        assert_eq!(temper_cost(MAX_TEMPER_LEVEL + 1), None);
+        assert!((temper_damage_multiplier(99) - temper_damage_multiplier(MAX_SOMBER_LEVEL)).abs() < 1e-6);
+        assert_eq!(temper_cost(MAX_SOMBER_LEVEL), None);
+        assert_eq!(regular_temper_cost(MAX_TEMPER_LEVEL), None);
+        assert_eq!(regular_temper_cost(MAX_TEMPER_LEVEL + 1), None);
+        // Both tracks reach the same damage at their cap.
+        let reg = weapon_temper_multiplier(WeaponId::ForgottenBlade, MAX_TEMPER_LEVEL);
+        let som = weapon_temper_multiplier(WeaponId::StormcallerGlaive, MAX_SOMBER_LEVEL);
+        assert!((reg - som).abs() < 1e-5 && reg > 2.4);
+        assert_eq!(WeaponId::ForgottenBlade.max_temper(), 25);
+        assert_eq!(WeaponId::UmbralStiletto.max_temper(), 10);
 
         let mut levels = [0u8; WEAPON_COUNT];
         let mut shards = 0u32;
@@ -2623,16 +3117,17 @@ mod tests {
         assert_eq!(ash, 50);
         assert_eq!(levels[WeaponId::ForgottenBlade.index()], 0);
 
-        // Full +0 -> +10 tiered smithing progression (Iron -> Large -> Chunk -> Pale Ash Slab!)
-        let mut iron = 10u32;
-        let mut large = 10u32;
-        let mut chunks = 10u32;
+        // Full +0 -> +25 tiered smithing progression (Iron -> Large -> Chunk -> Pale Ash Slab!)
+        let mut iron = 13u32;
+        let mut large = 13u32;
+        let mut chunks = 38u32;
         let mut slabs = 2u32;
-        ash = 25_000;
+        ash = 200_000;
         for expected in 1..=MAX_TEMPER_LEVEL {
             let res = apply_temper_tiered(
                 &mut levels,
                 WeaponId::ForgottenBlade.index(),
+                TemperTrack::Regular,
                 &mut iron,
                 &mut large,
                 &mut chunks,
@@ -2642,7 +3137,14 @@ mod tests {
             assert_eq!(res, Ok(expected));
         }
         assert_eq!(levels[WeaponId::ForgottenBlade.index()], MAX_TEMPER_LEVEL);
-        assert_eq!(slabs, 1);
+        assert_eq!((iron, large, chunks, slabs), (0, 0, 0, 1));
+        // Somber track: +10 with the same four materials.
+        let (mut i2, mut l2, mut c2, mut s2, mut a2) = (5u32, 6u32, 10u32, 1u32, 50_000u32);
+        for expected in 1..=MAX_SOMBER_LEVEL {
+            let res = apply_temper_tiered(&mut levels, WeaponId::UmbralStiletto.index(), TemperTrack::Somber, &mut i2, &mut l2, &mut c2, &mut s2, &mut a2);
+            assert_eq!(res, Ok(expected));
+        }
+        assert_eq!((i2, l2, c2, s2), (0, 0, 0, 0));
 
         // Infusions meaningfully shift elemental / status / scaling profiles!
         let heavy = compute_weapon_damage_infused(
@@ -2674,9 +3176,16 @@ mod tests {
 
     #[test]
     fn damage_calc_zero_stats_scaling_and_resins() {
+        // Unmet requirements: -40% and no scaling.
         let base_zero = compute_weapon_damage(WeaponId::ForgottenBlade, 0, 0, 0, 0, None);
         assert!(base_zero.total.is_finite());
-        assert!((base_zero.total - WeaponId::ForgottenBlade.stats().base_damage).abs() < 1e-4);
+        assert!((base_zero.total - WeaponId::ForgottenBlade.stats().base_damage * 0.6).abs() < 1e-4);
+        let wielded = compute_weapon_damage(WeaponId::ForgottenBlade, 0, 8, 8, 0, None);
+        assert!(wielded.total > WeaponId::ForgottenBlade.stats().base_damage);
+        // Strength investment pays off far more than before (Elden Ring scaling).
+        let lo = effective_damage(WeaponId::SepulcherBreaker, 0, 20, 10, 10, None);
+        let hi = effective_damage(WeaponId::SepulcherBreaker, 0, 80, 10, 10, None);
+        assert!(hi > lo * 1.5, "{lo} -> {hi}");
 
         let scaled = effective_damage(WeaponId::ForgottenBlade, 0, 30, 30, 10, None);
         let tempered = effective_damage(WeaponId::ForgottenBlade, 3, 30, 30, 10, None);

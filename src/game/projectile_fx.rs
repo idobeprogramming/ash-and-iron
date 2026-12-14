@@ -38,7 +38,7 @@ pub fn look_of(p: &Projectile3D) -> ProjectileLook {
         ProjectileKind::Flashbang => ProjectileLook::Flashbang,
         ProjectileKind::Firebomb => ProjectileLook::Firebomb,
         ProjectileKind::ThrowingDagger => ProjectileLook::Dagger,
-        ProjectileKind::CrossbowBolt => ProjectileLook::Bolt,
+        ProjectileKind::CrossbowBolt | ProjectileKind::TrapDart => ProjectileLook::Bolt,
         ProjectileKind::EnemyCrossbowBolt => ProjectileLook::BoneBolt,
         ProjectileKind::ExplosiveBolt => ProjectileLook::Fireball,
         ProjectileKind::PaleFlameWave => ProjectileLook::Wave,
@@ -424,7 +424,7 @@ mod tests {
         }
     }
 
-    const KINDS: [ProjectileKind; 8] = [
+    const KINDS: [ProjectileKind; 9] = [
         ProjectileKind::Flashbang,
         ProjectileKind::Firebomb,
         ProjectileKind::ThrowingDagger,
@@ -433,6 +433,7 @@ mod tests {
         ProjectileKind::ExplosiveBolt,
         ProjectileKind::PaleFlameWave,
         ProjectileKind::EnemyCrossbowBolt,
+        ProjectileKind::TrapDart,
     ];
 
     #[test]

@@ -12,7 +12,10 @@ use crate::game::weapons::{SmithingMaterial, WeaponId};
 use crate::game::world3d::ZoneId;
 use glam::Vec3;
 
-pub const CHEST_COUNT: usize = 32;
+/// Hand-placed chests of the legacy zones.
+pub const BASE_CHEST_COUNT: usize = 64;
+/// Every chest: the legacy ones, then the open world's (see `world_treasure`).
+pub const CHEST_COUNT: usize = BASE_CHEST_COUNT + crate::game::world_treasure::EXTRA_CHEST_COUNT;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LootRarity {
@@ -53,6 +56,7 @@ pub enum LootReward {
     Item(ItemId, u16),
     SmithingMat(SmithingMaterial, u32),
     AshBundle(u32),
+    TavernRoomKey(usize),
 }
 
 impl LootReward {
@@ -67,6 +71,18 @@ impl LootReward {
             Self::Item(i, qty) => format!("{} x{}", i.name(), qty),
             Self::SmithingMat(m, qty) => format!("{} x{}", m.label(), qty),
             Self::AshBundle(amt) => format!("{} Ash", amt),
+            Self::TavernRoomKey(room_idx) => match room_idx {
+                0 => "Cinder & Tankard Room Key (Unlocks Private Tomb)".to_string(),
+                1 => "Drowned Anchor Room Key (Unlocks Private Tomb)".to_string(),
+                3 => "Pilgrim's Refectory Room Key (Unlocks Private Tomb)".to_string(),
+                4 => "Gilded Sheaf Room Key (Unlocks Private Tomb)".to_string(),
+                5 => "Miller's Rest Room Key (Unlocks Private Tomb)".to_string(),
+                6 => "Salt & Lantern Room Key (Unlocks Private Tomb)".to_string(),
+                7 => "Heron's Stilts Room Key (Unlocks Private Tomb)".to_string(),
+                8 => "Anvil & Ale Room Key (Unlocks Private Tomb)".to_string(),
+                9 => "Crown & Candle Room Key (Unlocks Private Tomb)".to_string(),
+                _ => "Brimstone Flagon Room Key (Unlocks Private Tomb)".to_string(),
+            },
         }
     }
 }
@@ -98,84 +114,90 @@ pub struct WorldDrop {
 /// Shields, Ranged Weapons, Spells, Shiny Armor Sets, and Pale Ash Slabs).
 pub fn build_world_chests() -> Vec<WorldChest> {
     vec![
-        // 0: Pantheon of the Reflecting Pool -> Tidal Water Cape (right beside the mirror water!)
+        // =====================================================================
+        // TIER 1 STARTER ZONES (Lv 1–6): Strictly Common & Uncommon supplies!
+        // =====================================================================
+        // 0: Pantheon of the Reflecting Pool -> Starter Traveler Wool Cape + Firebombs
         WorldChest {
             id: 0,
             zone: ZoneId::AshenSanctuary,
             pos: Vec3::new(-4.8, 28.35, 3.2),
             yaw: 0.7,
             name: "Reflecting Pool Coffer",
-            rarity: LootRarity::UltraRare,
-            reward: LootReward::Cape(CapeId::TidalWater),
-            bonus_reward: Some(LootReward::Cape(CapeId::TravelerWool)),
+            rarity: LootRarity::Common,
+            reward: LootReward::Cape(CapeId::TravelerWool),
+            bonus_reward: Some(LootReward::Item(ItemId::PitchFirebomb, 2)),
         },
-        // 1: Alley of Torches -> Hunter's Shortbow (Light Ranged)
+        // 1: Alley of Torches -> Throwing Daggers + Iron Shard
         WorldChest {
             id: 1,
             zone: ZoneId::TorchProcessional,
             pos: Vec3::new(3.2, 28.0, 38.0),
             yaw: -1.57,
             name: "Processional Scout Chest",
-            rarity: LootRarity::Uncommon,
-            reward: LootReward::Weapon(WeaponId::HuntersShortbow),
-            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 2)),
+            rarity: LootRarity::Common,
+            reward: LootReward::Item(ItemId::ThrowingDagger, 6),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 1)),
         },
-        // 2: Frostpeak Summit -> Frostwoven Fur Cape
+        // 2: Frostpeak Summit -> Starter Mana Phial + Modest Ash
         WorldChest {
             id: 2,
             zone: ZoneId::FrostpeakOverlook,
             pos: Vec3::new(-4.5, 28.0, 102.5),
             yaw: 0.5,
             name: "Summit Pilgrim Chest",
-            rarity: LootRarity::Rare,
-            reward: LootReward::Cape(CapeId::FrostwovenFur),
-            bonus_reward: Some(LootReward::Item(ItemId::AshenManaPhial, 1)),
+            rarity: LootRarity::Common,
+            reward: LootReward::Item(ItemId::AshenManaPhial, 1),
+            bonus_reward: Some(LootReward::AshBundle(120)),
         },
-        // 3: Frostpeak Summit -> Saw Cleaver (Bloodborne Trick Weapon!)
+        // 3: Frostpeak Summit -> Hunter's Shortbow (Starter Ranged)
         WorldChest {
             id: 3,
             zone: ZoneId::FrostpeakOverlook,
             pos: Vec3::new(5.2, 28.0, 104.0),
             yaw: -0.6,
-            name: "Hunter's Reliquary Chest",
-            rarity: LootRarity::Rare,
-            reward: LootReward::Weapon(WeaponId::SawCleaver),
+            name: "Hunter's Supply Chest",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::Weapon(WeaponId::HuntersShortbow),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 2)),
         },
-        // 4: Windswept Graveyard -> Crimson Knight Mantle
+        // =====================================================================
+        // TIER 2 EARLY OPEN WORLD (Lv 8–22): Common -> Uncommon (Boss Crypt = Rare)
+        // =====================================================================
+        // 4: Windswept Graveyard -> Parrying Misericorde + Throwing Daggers
         WorldChest {
             id: 4,
             zone: ZoneId::WindsweptGraveyard,
             pos: Vec3::new(-8.2, 12.0, 179.0),
             yaw: 0.9,
             name: "Warden's Grave Chest",
-            rarity: LootRarity::Uncommon,
-            reward: LootReward::Cape(CapeId::CrimsonMantle),
-            bonus_reward: Some(LootReward::Weapon(WeaponId::ParryingMisericorde)),
+            rarity: LootRarity::Common,
+            reward: LootReward::Weapon(WeaponId::ParryingMisericorde),
+            bonus_reward: Some(LootReward::Item(ItemId::ThrowingDagger, 4)),
         },
-        // 5: Windswept Graveyard -> Silver Crest Shield (gleaming RT shield!)
+        // 5: Windswept Graveyard -> Crimson Knight Mantle + Pale Soul Bolt
         WorldChest {
             id: 5,
             zone: ZoneId::WindsweptGraveyard,
             pos: Vec3::new(4.2, 12.0, 180.5),
             yaw: -0.8,
-            name: "Knight's Silver Strongbox",
-            rarity: LootRarity::Rare,
-            reward: LootReward::Shield(ShieldId::SilverCrestShield),
+            name: "Knight's Strongbox",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::Cape(CapeId::CrimsonMantle),
             bonus_reward: Some(LootReward::Spell(SpellId::PaleSoulBolt)),
         },
-        // 6: Weeping Catacombs -> Thorned Blood Whip
+        // 6: Weeping Catacombs -> Spiked Bone Shield + Blood Resin
         WorldChest {
             id: 6,
             zone: ZoneId::WeepingCatacombs,
             pos: Vec3::new(64.5, 12.0, 180.0),
             yaw: -1.2,
             name: "Flagellant Scourge Chest",
-            rarity: LootRarity::Rare,
-            reward: LootReward::Weapon(WeaponId::ThornedBloodWhip),
-            bonus_reward: Some(LootReward::Shield(ShieldId::SpikedBoneShield)),
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::Shield(ShieldId::SpikedBoneShield),
+            bonus_reward: Some(LootReward::Item(ItemId::BloodResin, 2)),
         },
-        // 7: Crypt Sanctum -> Soul Greatsword Spell
+        // 7: Crypt Sanctum (Boss Syrith Lv 20!) -> Soul Greatsword Spell
         WorldChest {
             id: 7,
             zone: ZoneId::CryptSanctum,
@@ -186,16 +208,19 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Spell(SpellId::SoulGreatsword),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 2)),
         },
-        // 8: The Blighted Warrens -> Threaded Iron Cane (Trick Weapon!)
+        // =====================================================================
+        // TIER 3 MID-EARLY REGIONS (Lv 22–36): Uncommon -> Rare
+        // =====================================================================
+        // 8: The Blighted Warrens -> Repeating Crossbow + Blood Resin
         WorldChest {
             id: 8,
             zone: ZoneId::BlightedHollow,
             pos: Vec3::new(35.0, 4.0, 238.5),
             yaw: -1.0,
             name: "Scholar's Hidden Trunk",
-            rarity: LootRarity::Rare,
-            reward: LootReward::Weapon(WeaponId::ThreadedIronCane),
-            bonus_reward: Some(LootReward::Weapon(WeaponId::RepeatingCrossbow)),
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::Weapon(WeaponId::RepeatingCrossbow),
+            bonus_reward: Some(LootReward::Item(ItemId::BloodResin, 2)),
         },
         // 9: Sunken Basin -> Pale Scholar Robes + Pale Glint Staff
         WorldChest {
@@ -208,18 +233,21 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Armor(ArmorId::PaleScholarRobes),
             bonus_reward: Some(LootReward::Catalyst(CatalystId::PaleGlintStaff)),
         },
-        // 10: Rust Cloister -> LEGENDARY Scorched Fire Cape (STILL ON FIRE + RT LIGHT!)
+        // =====================================================================
+        // TIER 4 MID-GAME LEGACY REGIONS (Lv 38–55): Rare Gear & Trick Weapons
+        // =====================================================================
+        // 10: Rust Cloister -> Saw Cleaver (Trick Weapon) + Volcanic Fireball
         WorldChest {
             id: 10,
             zone: ZoneId::RustCloister,
             pos: Vec3::new(-94.5, 12.0, 250.5),
             yaw: -1.3,
             name: "Kiln-Scorched Reliquary",
-            rarity: LootRarity::UltraRare,
-            reward: LootReward::Cape(CapeId::ScorchedFire),
+            rarity: LootRarity::Rare,
+            reward: LootReward::Weapon(WeaponId::SawCleaver),
             bonus_reward: Some(LootReward::Spell(SpellId::VolcanicFireball)),
         },
-        // 11: Ossuary Span -> Tombstone Hammer (Kirkhammer Trick Weapon!)
+        // 11: Ossuary Span (Boss Malakor Lv 46!) -> Tombstone Hammer + Tower Greatshield
         WorldChest {
             id: 11,
             zone: ZoneId::OssuarySpan,
@@ -230,7 +258,7 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Weapon(WeaponId::TombstoneHammer),
             bonus_reward: Some(LootReward::Shield(ShieldId::TowerGreatshield)),
         },
-        // 12: Drowned Archive (Sunken Vaults) -> Comet Spear + Homing Crystal Orbs
+        // 12: Drowned Archive -> Comet Spear + Large Iron Shards
         WorldChest {
             id: 12,
             zone: ZoneId::SunkenVaults,
@@ -241,7 +269,10 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Spell(SpellId::CometSpear),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3)),
         },
-        // 13: Frostfang Abyss -> Gleaming Mirror Frostfang Iceplate!
+        // =====================================================================
+        // TIER 5–7 LATE-MID & ENDGAME (Lv 56–120): Rare & Ultra-Rare Treasures!
+        // =====================================================================
+        // 13: Frostfang Abyss (Lv 62–72!) -> Frostfang Iceplate + Glacial Icepick
         WorldChest {
             id: 13,
             zone: ZoneId::FrostfangAbyss,
@@ -252,7 +283,7 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Armor(ArmorId::FrostfangIceplate),
             bonus_reward: Some(LootReward::Weapon(WeaponId::GlacialIcepick)),
         },
-        // 14: Frostfang Abyss -> Burial Scythe (Trick Weapon!) + Frostpeak Longbow
+        // 14: Frostfang Abyss -> Frostwoven Fur Cape + Burial Scythe
         WorldChest {
             id: 14,
             zone: ZoneId::FrostfangAbyss,
@@ -260,10 +291,10 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             yaw: 1.1,
             name: "Rime Warden's Cache",
             rarity: LootRarity::Rare,
-            reward: LootReward::Weapon(WeaponId::BurialScythe),
-            bonus_reward: Some(LootReward::Weapon(WeaponId::FrostpeakLongbow)),
+            reward: LootReward::Cape(CapeId::FrostwovenFur),
+            bonus_reward: Some(LootReward::Weapon(WeaponId::BurialScythe)),
         },
-        // 15: Obsidian Cinder Trench -> Cinder Flame Whip (Blazing RT Light Whip!)
+        // 15: Obsidian Cinder Trench (Lv 68–78!) -> Cinder Flame Whip + Obsidian Kris
         WorldChest {
             id: 15,
             zone: ZoneId::CinderTrench,
@@ -272,9 +303,9 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             name: "Brazier Chain Coffer",
             rarity: LootRarity::Rare,
             reward: LootReward::Weapon(WeaponId::CinderFlameWhip),
-            bonus_reward: Some(LootReward::Spell(SpellId::FlameWhip)),
+            bonus_reward: Some(LootReward::Weapon(WeaponId::ObsidianKris)),
         },
-        // 16: Altar of Ash -> LEGENDARY Radiant Light Cape (Illuminates dark caves!)
+        // 16: Altar of Ash (Boss Vaelor Lv 90!) -> LEGENDARY Radiant Light Cape + Pale Ash Slab
         WorldChest {
             id: 16,
             zone: ZoneId::AltarOfAsh,
@@ -285,7 +316,7 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Cape(CapeId::RadiantLight),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1)),
         },
-        // 17: Grand Viaduct -> Black Iron Greatbow (Heavy Siege Bow!)
+        // 17: Grand Viaduct (Lv 56–64!) -> Black Iron Greatbow + Black Iron Chunks
         WorldChest {
             id: 17,
             zone: ZoneId::GrandViaduct,
@@ -296,7 +327,7 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Weapon(WeaponId::BlackIronGreatbow),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2)),
         },
-        // 18: Sepulcher Nave -> Wrath of Ash + Lightning Spear
+        // 18: Sepulcher Nave (Lv 80–88!) -> Wrath of Ash + Lightning Spear
         WorldChest {
             id: 18,
             zone: ZoneId::SepulcherNave,
@@ -307,7 +338,7 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Spell(SpellId::WrathOfAsh),
             bonus_reward: Some(LootReward::Spell(SpellId::LightningSpear)),
         },
-        // 19: Ashcrown Volcano Citadel -> LEGENDARY Molten Magma Cape!
+        // 19: Ashcrown Volcano Citadel (Lv 88–100!) -> LEGENDARY Scorched Fire Cape + Siege Arbalest
         WorldChest {
             id: 19,
             zone: ZoneId::CalderaCastle,
@@ -315,10 +346,10 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             yaw: -1.2,
             name: "Caldera Sovereign Chest",
             rarity: LootRarity::UltraRare,
-            reward: LootReward::Cape(CapeId::MoltenMagma),
+            reward: LootReward::Cape(CapeId::ScorchedFire),
             bonus_reward: Some(LootReward::Weapon(WeaponId::VolcanicSiegeArbalest)),
         },
-        // 20: Ashcrown Volcano Citadel -> Caldera Obsidian Plate + Magma Greatshield!
+        // 20: Ashcrown Volcano Citadel -> Caldera Obsidian Plate + Magma Greatshield
         WorldChest {
             id: 20,
             zone: ZoneId::CalderaCastle,
@@ -329,7 +360,7 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             reward: LootReward::Armor(ArmorId::CalderaObsidianPlate),
             bonus_reward: Some(LootReward::Shield(ShieldId::ObsidianCalderaGreatshield)),
         },
-        // 21: The Abyssal Gaol -> MYTHIC Oblivion Black-Hole Cape + Pale Ash Slab!
+        // 21: The Abyssal Gaol (Lv 105–120!) -> MYTHIC Oblivion Black-Hole Cape + Pale Abyssal Lash
         WorldChest {
             id: 21,
             zone: ZoneId::AbyssalGaol,
@@ -338,42 +369,42 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             name: "Event-Horizon Sarcophagus",
             rarity: LootRarity::UltraRare,
             reward: LootReward::Cape(CapeId::OblivionVoid),
-            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1)),
+            bonus_reward: Some(LootReward::Weapon(WeaponId::PaleAbyssalLash)),
         },
-        // 22: Pantheon East Trial Gauntlet Hall (past the 3 early explorer traps!)
+        // 22: Pantheon East Trial Gauntlet Hall (past wall-to-wall spikes!) -> Uncommon starter shield + 180 Ash
         WorldChest {
             id: 22,
             zone: ZoneId::AshenSanctuary,
             pos: Vec3::new(38.0, 28.0, -34.2),
             yaw: 0.0,
             name: "Trial Gauntlet Reliquary",
-            rarity: LootRarity::Rare,
+            rarity: LootRarity::Uncommon,
             reward: LootReward::Shield(ShieldId::AshwoodRoundShield),
-            bonus_reward: Some(LootReward::AshBundle(600)),
+            bonus_reward: Some(LootReward::AshBundle(180)),
         },
-        // 23: Frostpeak West High Watchtower Peak
+        // 23: Frostpeak West High Watchtower Peak -> Uncommon Talisman + Iron Shards
         WorldChest {
             id: 23,
             zone: ZoneId::FrostpeakOverlook,
             pos: Vec3::new(-74.0, 34.0, 114.0),
             yaw: 1.57,
             name: "Watchtower Lookout Coffer",
-            rarity: LootRarity::Rare,
+            rarity: LootRarity::Uncommon,
             reward: LootReward::Catalyst(CatalystId::EmberAshTalisman),
-            bonus_reward: Some(LootReward::Spell(SpellId::SacredHeal)),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 2)),
         },
-        // 24: Windswept Graveyard Hidden Crypt Cellar
+        // 24: Windswept Graveyard Hidden Crypt Cellar -> Uncommon Flame Combustion + Iron Shards
         WorldChest {
             id: 24,
             zone: ZoneId::WindsweptGraveyard,
             pos: Vec3::new(-45.5, 6.0, 131.8),
             yaw: 0.0,
             name: "Cellar Ossuary Coffer",
-            rarity: LootRarity::Rare,
+            rarity: LootRarity::Uncommon,
             reward: LootReward::Spell(SpellId::FlameCombustion),
-            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 4)),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::IronShard, 3)),
         },
-        // 25: Sunken Basin West Bell-Tower Island Summit
+        // 25: Sunken Basin West Bell-Tower Island Summit (Lv 26–34!) -> Tidal Water Cape + Iron Flesh Vow
         WorldChest {
             id: 25,
             zone: ZoneId::SunkenBasin,
@@ -381,32 +412,32 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             yaw: 1.57,
             name: "Bell-Tower Sovereign Chest",
             rarity: LootRarity::Rare,
-            reward: LootReward::Spell(SpellId::IronFleshVow),
-            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3)),
+            reward: LootReward::Cape(CapeId::TidalWater),
+            bonus_reward: Some(LootReward::Spell(SpellId::IronFleshVow)),
         },
-        // 26: Weeping Catacombs Secret Deep Ossuary Reliquary (behind Illusory Wall #6!)
+        // 26: Weeping Catacombs Secret Deep Ossuary (behind Illusory Wall #6) -> Uncommon Thorned Blood Whip
         WorldChest {
             id: 26,
             zone: ZoneId::WeepingCatacombs,
             pos: Vec3::new(160.0, -4.0, 259.0),
             yaw: -1.57,
             name: "Sealed Ossuary Reliquary",
-            rarity: LootRarity::UltraRare,
-            reward: LootReward::Weapon(WeaponId::ObsidianKris),
-            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3)),
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::Weapon(WeaponId::ThornedBloodWhip),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 1)),
         },
-        // 27: Blighted Hollow Secret Toxic Alchemist Vault (behind Illusory Wall #7!)
+        // 27: Blighted Hollow Secret Toxic Alchemist Vault (behind Illusory Wall #7) -> Rare Threaded Iron Cane
         WorldChest {
             id: 27,
             zone: ZoneId::BlightedHollow,
             pos: Vec3::new(67.0, -2.0, 321.0),
             yaw: 3.14,
             name: "Venom Alchemist Vault",
-            rarity: LootRarity::UltraRare,
-            reward: LootReward::Weapon(WeaponId::PaleAbyssalLash),
-            bonus_reward: Some(LootReward::Item(ItemId::BloodResin, 3)),
+            rarity: LootRarity::Rare,
+            reward: LootReward::Weapon(WeaponId::ThreadedIronCane),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 2)),
         },
-        // 28: Rust Cloister Upper East Belfry Catwalk
+        // 28: Rust Cloister Upper East Belfry Catwalk (Lv 38–46!) -> Silver Crest Shield + Black Iron Chunk
         WorldChest {
             id: 28,
             zone: ZoneId::RustCloister,
@@ -414,21 +445,21 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             yaw: -2.4,
             name: "Belfry Armory Strongbox",
             rarity: LootRarity::Rare,
-            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3),
-            bonus_reward: Some(LootReward::AshBundle(2500)),
+            reward: LootReward::Shield(ShieldId::SilverCrestShield),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2)),
         },
-        // 29: Drowned Archive Secret Forbidden Grimoire Vault (behind Illusory Wall #8!)
+        // 29: Drowned Archive Secret Forbidden Grimoire Vault (Lv 44–54!) -> Homing Crystal Orbs + Chunks
         WorldChest {
             id: 29,
             zone: ZoneId::SunkenVaults,
             pos: Vec3::new(226.0, 2.0, 187.0),
             yaw: -1.57,
             name: "Forbidden Grimoire Vault",
-            rarity: LootRarity::UltraRare,
+            rarity: LootRarity::Rare,
             reward: LootReward::Spell(SpellId::HomingCrystalOrbs),
             bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3)),
         },
-        // 30: Ashcrown Volcano Citadel Secret Forgemaster Vault (behind Illusory Wall #9!)
+        // 30: Ashcrown Volcano Citadel Secret Forgemaster Vault (Lv 88–100!) -> Molten Magma Cape + Chaos Lava Surge
         WorldChest {
             id: 30,
             zone: ZoneId::CalderaCastle,
@@ -436,10 +467,10 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             yaw: -1.57,
             name: "Forgemaster's Caldera Vault",
             rarity: LootRarity::UltraRare,
-            reward: LootReward::Spell(SpellId::ChaosLavaSurge),
-            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1)),
+            reward: LootReward::Cape(CapeId::MoltenMagma),
+            bonus_reward: Some(LootReward::Spell(SpellId::ChaosLavaSurge)),
         },
-        // 31: Abyssal Gaol Upper Warden's Catwalk overlooking Executioner's Deep Pit
+        // 31: Abyssal Gaol Upper Warden's Catwalk (Lv 105–120!) -> Pale Ash Slab + 8000 Ash
         WorldChest {
             id: 31,
             zone: ZoneId::AbyssalGaol,
@@ -449,6 +480,337 @@ pub fn build_world_chests() -> Vec<WorldChest> {
             rarity: LootRarity::UltraRare,
             reward: LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1),
             bonus_reward: Some(LootReward::AshBundle(8000)),
+        },
+        // =====================================================================
+        // PHASE 5 CHESTS (#32..=63): Towns, Woods & 7 Interconnected Dungeons!
+        // =====================================================================
+        // 32-34: Ashenvale Town & Whispering Woods (Starter / Early — strictly Common/Uncommon!)
+        WorldChest {
+            id: 32,
+            zone: ZoneId::AshenvaleTown,
+            pos: Vec3::new(14.0, 12.0, 148.0),
+            yaw: 3.14,
+            name: "Ashenvale Market Crate",
+            rarity: LootRarity::Common,
+            reward: LootReward::AshBundle(120),
+            bonus_reward: Some(LootReward::Item(ItemId::PitchFirebomb, 2)),
+        },
+        WorldChest {
+            id: 33,
+            zone: ZoneId::WhisperingWoods,
+            pos: Vec3::new(56.0, 12.0, 148.0),
+            yaw: 0.0,
+            name: "Forester's Hollow Cache",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::SmithingMat(SmithingMaterial::IronShard, 2),
+            bonus_reward: Some(LootReward::Item(ItemId::BloodResin, 2)),
+        },
+        WorldChest {
+            id: 34,
+            zone: ZoneId::WhisperingWoods,
+            pos: Vec3::new(80.0, 12.0, 128.0),
+            yaw: -1.57,
+            name: "Bandit Ruin Strongbox",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::AshBundle(260),
+            bonus_reward: Some(LootReward::Item(ItemId::ThrowingDagger, 5)),
+        },
+        // 35-38: Rootbound Barrow (Dungeon #10, Lv 10-16 -> Uncommon)
+        WorldChest {
+            id: 35,
+            zone: ZoneId::RootboundBarrow,
+            pos: Vec3::new(128.0, 6.0, 127.0),
+            yaw: 3.14,
+            name: "Rootbound Gallery Coffer",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::SmithingMat(SmithingMaterial::IronShard, 3),
+            bonus_reward: Some(LootReward::AshBundle(320)),
+        },
+        WorldChest {
+            id: 36,
+            zone: ZoneId::RootboundBarrow,
+            pos: Vec3::new(102.0, 2.0, 129.0),
+            yaw: 0.0,
+            name: "Burial Crypt Reliquary",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::Weapon(WeaponId::HuntersShortbow),
+            bonus_reward: Some(LootReward::AshBundle(350)),
+        },
+        WorldChest {
+            id: 37,
+            zone: ZoneId::RootboundBarrow,
+            pos: Vec3::new(120.0, 2.0, 146.0),
+            yaw: -1.57,
+            name: "Sexton's Sealed Chest",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 1),
+            bonus_reward: Some(LootReward::Item(ItemId::LumenFlashbang, 2)),
+        },
+        WorldChest {
+            id: 38,
+            zone: ZoneId::RootboundBarrow,
+            pos: Vec3::new(116.0, 6.0, 138.0),
+            yaw: 3.14,
+            name: "Gnarled Root Offering",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::AshBundle(420),
+            bonus_reward: Some(LootReward::Item(ItemId::CinderResin, 2)),
+        },
+        // 39-42: Sunken Aqueduct & Cisterns (Dungeon #11, Lv 18-26 -> Uncommon / Rare)
+        WorldChest {
+            id: 39,
+            zone: ZoneId::SunkenAqueduct,
+            pos: Vec3::new(-60.0, 2.0, 144.0),
+            yaw: 0.0,
+            name: "Sluice-Keeper's Locker",
+            rarity: LootRarity::Uncommon,
+            reward: LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 2),
+            bonus_reward: Some(LootReward::AshBundle(520)),
+        },
+        WorldChest {
+            id: 40,
+            zone: ZoneId::SunkenAqueduct,
+            pos: Vec3::new(-44.0, 2.0, 144.0),
+            yaw: 3.14,
+            name: "Flooded Cistern Coffer",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Spell(SpellId::SacredHeal),
+            bonus_reward: Some(LootReward::AshBundle(640)),
+        },
+        WorldChest {
+            id: 41,
+            zone: ZoneId::SunkenAqueduct,
+            pos: Vec3::new(-10.0, 2.0, 144.0),
+            yaw: 0.0,
+            name: "Aqueduct Smuggler's Cache",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Weapon(WeaponId::RepeatingCrossbow),
+            bonus_reward: Some(LootReward::Item(ItemId::PitchFirebomb, 3)),
+        },
+        WorldChest {
+            id: 42,
+            zone: ZoneId::SunkenAqueduct,
+            pos: Vec3::new(14.0, 2.0, 142.0),
+            yaw: -1.57,
+            name: "Drain-Gate Armory Box",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::LargeIronShard, 3),
+            bonus_reward: Some(LootReward::AshBundle(750)),
+        },
+        // 43-47: Clockwork Spire & Belfry Apex (Dungeon #12, Lv 42-56 -> Rare)
+        WorldChest {
+            id: 43,
+            zone: ZoneId::ClockworkSpire,
+            pos: Vec3::new(-40.0, 14.0, 234.0),
+            yaw: 0.0,
+            name: "Pendulum Gear-Room Chest",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 1),
+            bonus_reward: Some(LootReward::AshBundle(1100)),
+        },
+        WorldChest {
+            id: 44,
+            zone: ZoneId::ClockworkSpire,
+            pos: Vec3::new(-40.0, 22.0, 266.0),
+            yaw: 3.14,
+            name: "Rafter Artificer's Coffer",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Shield(ShieldId::SilverCrestShield),
+            bonus_reward: Some(LootReward::AshBundle(1300)),
+        },
+        WorldChest {
+            id: 45,
+            zone: ZoneId::ClockworkSpire,
+            pos: Vec3::new(-60.0, 22.0, 234.0),
+            yaw: 0.0,
+            name: "Clockwork Machinist Chest",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2),
+            bonus_reward: Some(LootReward::Item(ItemId::CinderResin, 3)),
+        },
+        WorldChest {
+            id: 46,
+            zone: ZoneId::ClockworkSpire,
+            pos: Vec3::new(-39.0, 30.0, 264.0),
+            yaw: 3.14,
+            name: "Belfry Sky-Cage Vault",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Weapon(WeaponId::SawCleaver),
+            bonus_reward: Some(LootReward::AshBundle(1600)),
+        },
+        WorldChest {
+            id: 47,
+            zone: ZoneId::BelfryApex,
+            pos: Vec3::new(-50.0, 42.0, 302.0),
+            yaw: 3.14,
+            name: "Ferrum's Sovereign Reliquary",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3),
+            bonus_reward: Some(LootReward::AshBundle(2600)),
+        },
+        // 48-51: Emerald Canopy Hollow (Dungeon #13, Lv 48-58 -> Rare)
+        WorldChest {
+            id: 48,
+            zone: ZoneId::CanopyHollow,
+            pos: Vec3::new(60.0, 12.0, 112.0),
+            yaw: 0.0,
+            name: "Upper Bough Cache",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2),
+            bonus_reward: Some(LootReward::AshBundle(1400)),
+        },
+        WorldChest {
+            id: 49,
+            zone: ZoneId::CanopyHollow,
+            pos: Vec3::new(60.0, 4.0, 90.0),
+            yaw: 1.57,
+            name: "Emerald Sap Reliquary",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Spell(SpellId::CometSpear),
+            bonus_reward: Some(LootReward::AshBundle(1600)),
+        },
+        WorldChest {
+            id: 50,
+            zone: ZoneId::CanopyHollow,
+            pos: Vec3::new(78.0, -4.0, 110.0),
+            yaw: -1.57,
+            name: "Hollowed Heartwood Chest",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Weapon(WeaponId::FrostpeakLongbow),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2)),
+        },
+        WorldChest {
+            id: 51,
+            zone: ZoneId::CanopyHollow,
+            pos: Vec3::new(70.0, -14.0, 88.0),
+            yaw: 0.0,
+            name: "World-Tree Deep Root Vault",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Armor(ArmorId::PaleScholarRobes),
+            bonus_reward: Some(LootReward::AshBundle(2200)),
+        },
+        // 52-55: Blackiron Mines (Dungeon #14, Lv 58-68 -> Rare / UltraRare)
+        WorldChest {
+            id: 52,
+            zone: ZoneId::BlackironMines,
+            pos: Vec3::new(-42.0, 12.0, 114.0),
+            yaw: 1.57,
+            name: "Upper Shaft Ore Coffer",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 2),
+            bonus_reward: Some(LootReward::AshBundle(1900)),
+        },
+        WorldChest {
+            id: 53,
+            zone: ZoneId::BlackironMines,
+            pos: Vec3::new(-24.0, 2.0, 86.0),
+            yaw: -1.57,
+            name: "Mid-Gallery Ore Seam Chest",
+            rarity: LootRarity::Rare,
+            reward: LootReward::Weapon(WeaponId::BlackIronGreatbow),
+            bonus_reward: Some(LootReward::AshBundle(2400)),
+        },
+        WorldChest {
+            id: 54,
+            zone: ZoneId::BlackironMines,
+            pos: Vec3::new(-42.0, -12.0, 114.0),
+            yaw: 0.0,
+            name: "Smelter Pit Strongbox",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3),
+            bonus_reward: Some(LootReward::Item(ItemId::CinderResin, 3)),
+        },
+        WorldChest {
+            id: 55,
+            zone: ZoneId::BlackironMines,
+            pos: Vec3::new(-24.0, -12.0, 90.0),
+            yaw: -1.57,
+            name: "Foreman's Obsidian Vault",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Weapon(WeaponId::CinderFlameWhip),
+            bonus_reward: Some(LootReward::AshBundle(3200)),
+        },
+        // 56-59: Sunken Cathedral & Aurelia Sanctum (Dungeon #15, Lv 74-92 -> Rare / UltraRare)
+        WorldChest {
+            id: 56,
+            zone: ZoneId::SunkenCathedral,
+            pos: Vec3::new(-90.0, -10.0, 184.0),
+            yaw: -1.57,
+            name: "Flooded Nave Reliquary",
+            rarity: LootRarity::Rare,
+            reward: LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3),
+            bonus_reward: Some(LootReward::AshBundle(3600)),
+        },
+        WorldChest {
+            id: 57,
+            zone: ZoneId::SunkenCathedral,
+            pos: Vec3::new(-98.0, -4.0, 191.0),
+            yaw: 0.0,
+            name: "High Rafter Choir Coffer",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Cape(CapeId::RadiantLight),
+            bonus_reward: Some(LootReward::AshBundle(4200)),
+        },
+        WorldChest {
+            id: 58,
+            zone: ZoneId::SunkenCathedral,
+            pos: Vec3::new(-104.0, -10.0, 200.0),
+            yaw: -1.57,
+            name: "Sunken Cloister Strongbox",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Armor(ArmorId::FrostfangIceplate),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::BlackIronChunk, 3)),
+        },
+        WorldChest {
+            id: 59,
+            zone: ZoneId::AureliaSanctum,
+            pos: Vec3::new(-160.0, -10.0, 192.0),
+            yaw: 1.57,
+            name: "Matriarch's Stained-Glass Vault",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1),
+            bonus_reward: Some(LootReward::AshBundle(5500)),
+        },
+        // 60-63: The Ashen Underdark (Dungeon #16, Lv 100-120 -> UltraRare Endgame!)
+        WorldChest {
+            id: 60,
+            zone: ZoneId::AshenUnderdark,
+            pos: Vec3::new(-5.5, -22.0, 24.0),
+            yaw: 1.57,
+            name: "Starlight Monolith Coffer",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Weapon(WeaponId::PaleAbyssalLash),
+            bonus_reward: Some(LootReward::AshBundle(6500)),
+        },
+        WorldChest {
+            id: 61,
+            zone: ZoneId::AshenUnderdark,
+            pos: Vec3::new(5.5, -22.0, 24.0),
+            yaw: -1.57,
+            name: "Veiled Star-Vault Reliquary",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Cape(CapeId::OblivionVoid),
+            bonus_reward: Some(LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 1)),
+        },
+        WorldChest {
+            id: 62,
+            zone: ZoneId::AshenUnderdark,
+            pos: Vec3::new(-5.5, -22.0, 33.0),
+            yaw: 0.0,
+            name: "Deep Pantheon Sentinel Chest",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::Armor(ArmorId::CalderaObsidianPlate),
+            bonus_reward: Some(LootReward::AshBundle(7500)),
+        },
+        WorldChest {
+            id: 63,
+            zone: ZoneId::AshenUnderdark,
+            pos: Vec3::new(5.5, -22.0, 33.0),
+            yaw: 0.0,
+            name: "Abyssal Sovereign Treasury",
+            rarity: LootRarity::UltraRare,
+            reward: LootReward::SmithingMat(SmithingMaterial::PaleAshSlab, 2),
+            bonus_reward: Some(LootReward::AshBundle(10000)),
         },
     ]
 }
@@ -564,7 +926,7 @@ mod tests {
     #[test]
     fn all_32_chests_are_valid_ascii_and_cover_legendary_capes() {
         let chests = build_world_chests();
-        assert_eq!(chests.len(), CHEST_COUNT);
+        assert_eq!(chests.len(), BASE_CHEST_COUNT);
         let mut capes = Vec::new();
         for (i, c) in chests.iter().enumerate() {
             assert_eq!(c.id, i);
@@ -579,6 +941,24 @@ mod tests {
         assert!(capes.contains(&CapeId::RadiantLight));
         assert!(capes.contains(&CapeId::MoltenMagma));
         assert!(capes.contains(&CapeId::OblivionVoid));
+        // Starter zones must never contain Rare or UltraRare chests!
+        for c in &chests {
+            if matches!(
+                c.zone,
+                ZoneId::AshenSanctuary
+                    | ZoneId::TorchProcessional
+                    | ZoneId::FrostpeakOverlook
+                    | ZoneId::AshenvaleTown
+            ) {
+                assert!(
+                    matches!(c.rarity, LootRarity::Common | LootRarity::Uncommon),
+                    "Starter chest {} in {:?} must be Common/Uncommon, got {:?}",
+                    c.name,
+                    c.zone,
+                    c.rarity
+                );
+            }
+        }
     }
 
     #[test]

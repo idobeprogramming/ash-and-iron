@@ -1,6 +1,8 @@
 //! 3D orbital Souls-like camera with spring-arm wall anti-clipping, Lock-On framing,
 //! screen-shake, Spike Tomb ritual close-up, and 1st-person toggle.
 
+use crate::engine::raytracer::RtScene;
+use crate::engine::renderer3d::MAT_METAL;
 use crate::game::world3d::World3D;
 use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -81,6 +83,7 @@ impl Camera3D {
         Vec3::new(-self.yaw.cos(), 0.0, self.yaw.sin()).normalize_or_zero()
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
         dt: f32,
@@ -89,6 +92,39 @@ impl Camera3D {
         lock_target_pos: Option<Vec3>,
         world: &World3D,
         unlocked_shortcuts: &[bool],
+        time: f32,
+    ) {
+        self.update_with_rt(
+            dt,
+            look_input,
+            player_pos,
+            lock_target_pos,
+            world,
+            unlocked_shortcuts,
+            &[],
+            &[],
+            None,
+            u64::MAX,
+            time,
+        );
+    }
+
+    /// Updates orbital / lock-on / 1st-person camera using both spatial wall colliders
+    /// (`WallAabb` + `WallObb` + `WallCylinder`) and 5-ray BVH whisker probes (`RtScene`),
+    /// with asymmetric fast pull-in / smooth pull-out and terrain/ceiling clearance.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_with_rt(
+        &mut self,
+        dt: f32,
+        look_input: Vec2,
+        player_pos: Vec3,
+        lock_target_pos: Option<Vec3>,
+        world: &World3D,
+        unlocked_shortcuts: &[bool],
+        defeated_bosses: &[bool],
+        destroyed_walls: &[bool],
+        rt_scene: Option<&RtScene>,
+        active_mask: u64,
         time: f32,
     ) {
         if self.shake_timer > 0.0 {
@@ -131,22 +167,90 @@ impl Camera3D {
                 self.target = self.pos + look_dir * 6.0;
             }
             CameraMode::ThirdPerson => {
-                // Camera sits behind pivot along -look_dir
                 let back_dir = (-look_dir).normalize_or_zero();
-                let mut dist = self.nominal_dist;
-                if let Some(hit_t) =
-                    world.raycast_walls(pivot, back_dir, self.nominal_dist, unlocked_shortcuts)
-                {
-                    dist = (hit_t - 0.35).clamp(0.75, self.nominal_dist);
+                // Bug 1 fix: include the +0.32m shoulder elevation inside the spring-arm endpoint BEFORE casting!
+                let desired_eye = pivot + back_dir * self.nominal_dist + Vec3::new(0.0, 0.32, 0.0);
+                let arm_vec = desired_eye - pivot;
+                let arm_len = arm_vec.length().max(0.5);
+                let arm_dir = arm_vec / arm_len;
+
+                let arm_right = arm_dir.cross(Vec3::Y).normalize_or(Vec3::X);
+                let arm_up = arm_right.cross(arm_dir).normalize_or(Vec3::Y);
+                let whisker_offsets = [
+                    Vec3::ZERO,
+                    arm_right * 0.22,
+                    -arm_right * 0.22,
+                    arm_up * 0.20,
+                    -arm_up * 0.18,
+                ];
+
+                let mut closest_hit = arm_len;
+                for w_off in whisker_offsets {
+                    let ray_start = pivot + w_off * 0.25;
+                    let ray_end = desired_eye + w_off;
+                    let seg = ray_end - ray_start;
+                    let seg_len = seg.length().max(0.05);
+                    let rdir = seg / seg_len;
+                    if let Some(hit_t) = world.raycast_walls_complete(
+                        ray_start,
+                        rdir,
+                        seg_len,
+                        unlocked_shortcuts,
+                        defeated_bosses,
+                        destroyed_walls,
+                    ) {
+                        closest_hit = closest_hit.min((hit_t - 0.28).max(0.65));
+                    }
+                    if let Some(rt) = rt_scene {
+                        if let Some((hit_t, _, _)) =
+                            rt.raycast_static_solid(ray_start, rdir, seg_len, active_mask)
+                        {
+                            closest_hit = closest_hit.min((hit_t - 0.28).max(0.65));
+                        }
+                    }
                 }
-                self.clamped_dist = dist;
-                self.pos = pivot + back_dir * dist + Vec3::new(0.0, 0.32, 0.0);
-                // Ground & water anti-clipping: keep camera safely above walkable ground and water
-                if let Some((gy, _)) =
-                    world.sample_ground(self.pos.x, player_pos.y, self.pos.z, unlocked_shortcuts)
-                {
-                    if self.pos.y < gy + 0.45 {
-                        self.pos.y = gy + 0.45;
+
+                let target_dist = closest_hit.clamp(0.65, arm_len);
+                // Asymmetric spring: snap/pull IN immediately to eliminate any single-frame clipping,
+                // ease OUT gently to prevent camera oscillation in tight corridors.
+                if target_dist < self.clamped_dist {
+                    self.clamped_dist = target_dist;
+                } else {
+                    let ease = (dt * 7.5).min(1.0);
+                    self.clamped_dist += (target_dist - self.clamped_dist) * ease;
+                }
+                self.pos = pivot + arm_dir * self.clamped_dist;
+
+                // Ground, BVH-terrain, water & ceiling anti-clipping sampled around the CAMERA itself (not player_pos.y!)
+                let mut ground_y: Option<f32> = None;
+                if let Some((gy, _, _, _, _, _)) = world.sample_ground_normal_range(
+                    self.pos.x,
+                    self.pos.y,
+                    self.pos.z,
+                    -2.5,
+                    3.0,
+                    unlocked_shortcuts,
+                    destroyed_walls,
+                    Some(time),
+                ) {
+                    ground_y = Some(gy);
+                }
+                if let Some(rt) = rt_scene {
+                    if let Some((down_t, norm, _)) = rt.raycast_static_solid(
+                        self.pos + Vec3::new(0.0, 1.4, 0.0),
+                        -Vec3::Y,
+                        2.0,
+                        active_mask,
+                    ) {
+                        if norm.y.abs() > 0.35 {
+                            let hit_y = (self.pos.y + 1.4) - down_t;
+                            ground_y = Some(ground_y.map_or(hit_y, |g| g.max(hit_y)));
+                        }
+                    }
+                }
+                if let Some(gy) = ground_y {
+                    if self.pos.y < gy + 0.42 {
+                        self.pos.y = gy + 0.42;
                     }
                 }
                 if let Some(wy) = world.water_height_at(self.pos) {
@@ -154,6 +258,12 @@ impl Camera3D {
                         self.pos.y = wy + 0.35;
                     }
                 }
+                if let Some(cy) = world.ceiling_height_above(self.pos) {
+                    if self.pos.y > cy - 0.25 {
+                        self.pos.y = cy - 0.25;
+                    }
+                }
+
                 self.target = if let Some(lt) = lock_target_pos {
                     pivot.lerp(lt + Vec3::new(0.0, 1.1, 0.0), 0.45)
                 } else {
@@ -162,9 +272,10 @@ impl Camera3D {
             }
         }
 
-        // Apply decaying 3D screen-shake offset
+        // Apply decaying 3D screen-shake scaled cleanly when pushed close to walls, then re-clamp floor clearance
         if self.shake_intensity > 0.001 && self.shake_timer > 0.0 {
-            let amp = self.shake_intensity * (self.shake_timer / 0.35).clamp(0.2, 1.0);
+            let arm_scale = (self.clamped_dist / self.nominal_dist.max(0.5)).clamp(0.25, 1.0);
+            let amp = self.shake_intensity * (self.shake_timer / 0.35).clamp(0.2, 1.0) * arm_scale;
             let offset = Vec3::new(
                 (time * 67.0).sin() * amp,
                 (time * 83.0).cos() * amp * 0.85,
@@ -172,7 +283,21 @@ impl Camera3D {
             );
             self.pos += offset;
             self.target += offset * 0.4;
+            if self.mode == CameraMode::ThirdPerson {
+                if let Some((gy, _)) = world.sample_ground_full(
+                    self.pos.x,
+                    self.pos.y,
+                    self.pos.z,
+                    unlocked_shortcuts,
+                    destroyed_walls,
+                ) {
+                    if self.pos.y < gy + 0.40 {
+                        self.pos.y = gy + 0.40;
+                    }
+                }
+            }
         }
+        let _ = MAT_METAL;
     }
 
     /// Dramatic close-up framing during the Iron Spike Tomb lid-slamming ritual.

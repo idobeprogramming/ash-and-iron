@@ -16,10 +16,20 @@ pub enum EnemyArchetype {
     BloodFlagellant,
     BlackIronKnight,
     ShadowStalker,
+    RootboundWraith,
+    PlagueAcolyte,
+    ClockworkSentinel,
+    CanopySporeling,
+    ForgeGolem,
+    FrostRevenant,
+    CathedralCantor,
+    AbyssalStarborn,
     Syrith,
     Malakor,
     Vaelor,
     Ignis,
+    Ferrum,
+    Aurelia,
 }
 
 impl EnemyArchetype {
@@ -31,10 +41,20 @@ impl EnemyArchetype {
             Self::BloodFlagellant => "BloodFlagellant",
             Self::BlackIronKnight => "BlackIronKnight",
             Self::ShadowStalker => "ShadowStalker",
+            Self::RootboundWraith => "RootboundWraith",
+            Self::PlagueAcolyte => "PlagueAcolyte",
+            Self::ClockworkSentinel => "ClockworkSentinel",
+            Self::CanopySporeling => "CanopySporeling",
+            Self::ForgeGolem => "ForgeGolem",
+            Self::FrostRevenant => "FrostRevenant",
+            Self::CathedralCantor => "CathedralCantor",
+            Self::AbyssalStarborn => "AbyssalStarborn",
             Self::Syrith => "Syrith",
             Self::Malakor => "Malakor",
             Self::Vaelor => "Vaelor",
             Self::Ignis => "Ignis",
+            Self::Ferrum => "Ferrum",
+            Self::Aurelia => "Aurelia",
         }
     }
 
@@ -46,10 +66,20 @@ impl EnemyArchetype {
             Self::BloodFlagellant => "Blood Flagellant",
             Self::BlackIronKnight => "Black Iron Knight",
             Self::ShadowStalker => "Shadow Stalker",
+            Self::RootboundWraith => "Rootbound Wraith",
+            Self::PlagueAcolyte => "Plague Acolyte",
+            Self::ClockworkSentinel => "Clockwork Sentinel",
+            Self::CanopySporeling => "Canopy Sporeling",
+            Self::ForgeGolem => "Forge Golem",
+            Self::FrostRevenant => "Frost Revenant",
+            Self::CathedralCantor => "Cathedral Cantor",
+            Self::AbyssalStarborn => "Abyssal Starborn",
             Self::Syrith => "Syrith, Matron of the Weeping Crypt",
             Self::Malakor => "Malakor, the Iron Ossuary",
             Self::Vaelor => "Vaelor, Keeper of the Extinguished Flame",
             Self::Ignis => "Ignis, Sovereign of the Ashcrown Caldera",
+            Self::Ferrum => "Arch-Automaton Ferrum, Belfry Warden",
+            Self::Aurelia => "Choir-Matriarch Aurelia of St. Vael",
         }
     }
 
@@ -59,7 +89,35 @@ impl EnemyArchetype {
             Self::Malakor => Some(1),
             Self::Vaelor => Some(2),
             Self::Ignis => Some(3),
+            Self::Ferrum => Some(4),
+            Self::Aurelia => Some(5),
             _ => None,
+        }
+    }
+
+    /// Stable `0..=19` vocal synthesizer profile index for this monster/boss archetype.
+    pub const fn audio_id(self) -> u8 {
+        match self {
+            Self::HollowHusk => 0,
+            Self::AshHound => 1,
+            Self::BoneCrossbowman => 2,
+            Self::BloodFlagellant => 3,
+            Self::BlackIronKnight => 4,
+            Self::ShadowStalker => 5,
+            Self::RootboundWraith => 6,
+            Self::PlagueAcolyte => 7,
+            Self::ClockworkSentinel => 8,
+            Self::CanopySporeling => 9,
+            Self::ForgeGolem => 10,
+            Self::FrostRevenant => 11,
+            Self::CathedralCantor => 12,
+            Self::AbyssalStarborn => 13,
+            Self::Syrith => 14,
+            Self::Malakor => 15,
+            Self::Vaelor => 16,
+            Self::Ignis => 17,
+            Self::Ferrum => 18,
+            Self::Aurelia => 19,
         }
     }
 
@@ -69,6 +127,8 @@ impl EnemyArchetype {
             Self::Malakor => Some(WeaponId::OssuaryGreathammer),
             Self::Vaelor => Some(WeaponId::GreatswordOfThePaleFlame),
             Self::Ignis => Some(WeaponId::CalderaTwinEdge),
+            Self::Ferrum => Some(WeaponId::TombstoneHammer),
+            Self::Aurelia => Some(WeaponId::BurialScythe),
             _ => None,
         }
     }
@@ -85,6 +145,14 @@ impl EnemyArchetype {
             Self::BloodFlagellant => Some(EnemyMeshKind::BloodFlagellant),
             Self::BlackIronKnight => Some(EnemyMeshKind::BlackIronKnight),
             Self::ShadowStalker => Some(EnemyMeshKind::ShadowStalker),
+            Self::RootboundWraith => Some(EnemyMeshKind::RootboundWraith),
+            Self::PlagueAcolyte => Some(EnemyMeshKind::PlagueAcolyte),
+            Self::ClockworkSentinel => Some(EnemyMeshKind::ClockworkSentinel),
+            Self::CanopySporeling => Some(EnemyMeshKind::CanopySporeling),
+            Self::ForgeGolem => Some(EnemyMeshKind::ForgeGolem),
+            Self::FrostRevenant => Some(EnemyMeshKind::FrostRevenant),
+            Self::CathedralCantor => Some(EnemyMeshKind::CathedralCantor),
+            Self::AbyssalStarborn => Some(EnemyMeshKind::AbyssalStarborn),
             _ => None,
         }
     }
@@ -95,6 +163,8 @@ impl EnemyArchetype {
             Self::Malakor => Some(BossMeshKind::Malakor),
             Self::Vaelor => Some(BossMeshKind::Vaelor),
             Self::Ignis => Some(BossMeshKind::Ignis),
+            Self::Ferrum => Some(BossMeshKind::Ferrum),
+            Self::Aurelia => Some(BossMeshKind::Aurelia),
             _ => None,
         }
     }
@@ -154,6 +224,10 @@ pub enum EnemyAiState {
 pub struct Enemy {
     pub id: String,
     pub archetype: EnemyArchetype,
+    /// Save slot in `defeated_bosses` (an archetype may be fought in several arenas).
+    pub boss_slot: Option<usize>,
+    /// Proper name shown on the boss bar (overrides the archetype's name).
+    pub title: Option<&'static str>,
     pub zone: ZoneId,
     pub level: u32,
     pub spawn_pos: Vec3,
@@ -198,7 +272,19 @@ pub struct Enemy {
     pub attack_seq: u32,
     pub invader_idx: Option<usize>,
     pub invader_heals_left: u8,
+    /// Open-world Legend index (see `world_legends::LEGENDS`).
+    pub legend_idx: Option<usize>,
+    pub source_npc_id: Option<usize>,
     pub custom_display_name: Option<String>,
+    /// Themed variant look (dungeon rosters, overworld camps): colour tint and body scale.
+    pub variant_tint: Option<crate::engine::terminal::Rgb>,
+    pub variant_scale: f32,
+    /// Phantom: unseen, untouchable and untargetable until the hand lantern (or a
+    /// flashbang) shines on it.
+    pub phantom: bool,
+    /// Seconds since death (drives the topple-and-dissolve animation; saturates at
+    /// [`DEATH_ANIM_SECS`]).
+    pub death_timer: f32,
 
     /// Tactical AI memory, movesets & telegraph state (see `enemy_ai`).
     pub brain: EnemyBrain,
@@ -214,7 +300,11 @@ pub struct InvaderTrigger {
     pub archetype: EnemyArchetype,
 }
 
-pub const INVADER_COUNT: usize = 8;
+pub const INVADER_COUNT: usize = 14;
+
+/// Length of the death animation: foes topple (bosses sink to their knees), then crumble
+/// to embers and sink away.
+pub const DEATH_ANIM_SECS: f32 = 1.9;
 
 pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
     InvaderTrigger {
@@ -222,7 +312,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Bloodfinger Vex",
         zone: ZoneId::BlightedHollow,
         spawn_pos: Vec3::new(36.0, 4.0, 250.0),
-        level: 9,
+        level: 26,
         archetype: EnemyArchetype::BloodFlagellant,
     },
     InvaderTrigger {
@@ -230,7 +320,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Pale Inquisitor Sol",
         zone: ZoneId::SunkenVaults,
         spawn_pos: Vec3::new(134.0, 2.0, 208.0),
-        level: 17,
+        level: 48,
         archetype: EnemyArchetype::BlackIronKnight,
     },
     InvaderTrigger {
@@ -238,7 +328,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Froststalker Nyx",
         zone: ZoneId::FrostfangAbyss,
         spawn_pos: Vec3::new(112.0, 12.0, 138.0),
-        level: 21,
+        level: 66,
         archetype: EnemyArchetype::ShadowStalker,
     },
     InvaderTrigger {
@@ -246,7 +336,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Ashen Executioner Morvath",
         zone: ZoneId::CalderaCastle,
         spawn_pos: Vec3::new(-140.0, 0.0, -24.0),
-        level: 34,
+        level: 96,
         archetype: EnemyArchetype::BlackIronKnight,
     },
     InvaderTrigger {
@@ -254,7 +344,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Warden-Slayer Krix",
         zone: ZoneId::AbyssalGaol,
         spawn_pos: Vec3::new(-166.0, -4.0, 298.0),
-        level: 39,
+        level: 114,
         archetype: EnemyArchetype::BloodFlagellant,
     },
     InvaderTrigger {
@@ -262,7 +352,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Rime-Bound Huntsman Vorik",
         zone: ZoneId::FrostpeakOverlook,
         spawn_pos: Vec3::new(-64.0, 34.0, 112.0),
-        level: 6,
+        level: 10,
         archetype: EnemyArchetype::BloodFlagellant,
     },
     InvaderTrigger {
@@ -270,7 +360,7 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Sunken Bell-Keeper Orin",
         zone: ZoneId::SunkenBasin,
         spawn_pos: Vec3::new(-191.0, 8.0, 196.0),
-        level: 13,
+        level: 32,
         archetype: EnemyArchetype::BlackIronKnight,
     },
     InvaderTrigger {
@@ -278,8 +368,56 @@ pub const INVADER_TRIGGERS: [InvaderTrigger; INVADER_COUNT] = [
         name: "Pale Cathedral Heretic Lyra",
         zone: ZoneId::SepulcherNave,
         spawn_pos: Vec3::new(28.0, 12.0, 301.0),
-        level: 27,
+        level: 85,
         archetype: EnemyArchetype::ShadowStalker,
+    },
+    InvaderTrigger {
+        index: 8,
+        name: "Barrow-Lurker Thorn",
+        zone: ZoneId::RootboundBarrow,
+        spawn_pos: Vec3::new(112.0, 2.0, 144.0),
+        level: 15,
+        archetype: EnemyArchetype::ShadowStalker,
+    },
+    InvaderTrigger {
+        index: 9,
+        name: "Cistern Butcher Merek",
+        zone: ZoneId::SunkenAqueduct,
+        spawn_pos: Vec3::new(-40.0, 2.0, 141.0),
+        level: 24,
+        archetype: EnemyArchetype::BloodFlagellant,
+    },
+    InvaderTrigger {
+        index: 10,
+        name: "Clockwork Saboteur Vane",
+        zone: ZoneId::ClockworkSpire,
+        spawn_pos: Vec3::new(-41.0, 30.0, 250.0),
+        level: 50,
+        archetype: EnemyArchetype::BlackIronKnight,
+    },
+    InvaderTrigger {
+        index: 11,
+        name: "Canopy Stalker Sylva",
+        zone: ZoneId::CanopyHollow,
+        spawn_pos: Vec3::new(70.0, -14.0, 108.0),
+        level: 56,
+        archetype: EnemyArchetype::ShadowStalker,
+    },
+    InvaderTrigger {
+        index: 12,
+        name: "Smelter Reaver Durn",
+        zone: ZoneId::BlackironMines,
+        spawn_pos: Vec3::new(-28.0, -12.0, 102.0),
+        level: 66,
+        archetype: EnemyArchetype::BlackIronKnight,
+    },
+    InvaderTrigger {
+        index: 13,
+        name: "Star-Eater Malis",
+        zone: ZoneId::AshenUnderdark,
+        spawn_pos: Vec3::new(0.0, -22.0, 2.0),
+        level: 118,
+        archetype: EnemyArchetype::BlackIronKnight,
     },
 ];
 
@@ -294,6 +432,82 @@ impl Enemy {
         let (min_lv, max_lv) = zone.recommended_level();
         let default_lv = (min_lv + max_lv) / 2;
         Self::spawn_scaled(id, archetype, zone, pos, default_lv.max(1), already_defeated)
+    }
+
+    /// Re-binds a boss to another `defeated_bosses` slot (same archetype, new arena).
+    pub fn with_boss_slot(mut self, slot: usize) -> Self {
+        self.boss_slot = Some(slot);
+        self
+    }
+
+    /// Turns this enemy into a phantom only lantern light reveals.
+    pub fn with_phantom(mut self) -> Self {
+        self.phantom = true;
+        self.illuminated = false;
+        self.illuminated_timer = 0.0;
+        self.targetable = false;
+        self
+    }
+
+    /// Hidden from sight and blades: an unlit Shadow Stalker or phantom.
+    #[inline]
+    pub fn is_concealed(&self) -> bool {
+        (self.archetype == EnemyArchetype::ShadowStalker || self.phantom) && !self.illuminated
+    }
+
+    pub fn with_title(mut self, title: &'static str) -> Self {
+        self.title = Some(title);
+        self
+    }
+
+    /// Rescales a re-used boss archetype for an open-world arena of `level`
+    /// (hp, damage, poise and bounty grow with the level gap to the archetype's home).
+    pub fn with_boss_level(mut self, level: u32) -> Self {
+        let home = match self.archetype {
+            EnemyArchetype::Syrith => 12.0,
+            EnemyArchetype::Malakor => 18.0,
+            EnemyArchetype::Vaelor => 24.0,
+            EnemyArchetype::Ferrum => 28.0,
+            EnemyArchetype::Aurelia => 34.0,
+            EnemyArchetype::Ignis => 36.0,
+            _ => level as f32,
+        };
+        // Elden-Ring-style: a boss's health and damage follow its arena level, its bounty
+        // is worth several level-ups for the player that arena is meant for.
+        let k = (1.0 + (level as f32 - home) * 0.06).clamp(0.45, 2.6);
+        let lv = level.max(1);
+        self.level = lv;
+        self.max_hp = (self.max_hp * crate::game::balance::boss_hp_mult(lv)).round();
+        if self.alive {
+            self.hp = self.max_hp;
+        }
+        self.max_poise = (self.max_poise * k.sqrt()).round();
+        self.poise = self.max_poise;
+        self.base_damage *= crate::game::balance::boss_damage_mult(lv);
+        self.ash_reward = crate::game::balance::boss_bounty(lv);
+        self.brain.last_hp = self.hp;
+        self
+    }
+
+    /// Themed variant: unique name, tint, size, and a small stat multiplier.
+    pub fn with_variant(mut self, name: &str, tint: crate::engine::terminal::Rgb, scale: f32, power: f32) -> Self {
+        self.custom_display_name = Some(name.to_string());
+        self.variant_tint = Some(tint);
+        self.variant_scale = scale;
+        self.max_hp = (self.max_hp * power).round();
+        if self.alive {
+            self.hp = self.max_hp;
+        }
+        self.base_damage *= power.sqrt();
+        self.ash_reward = (self.ash_reward as f32 * power).round() as u32;
+        self.collision_radius *= scale;
+        self.brain.last_hp = self.hp;
+        self
+    }
+
+    /// Name for the HUD (boss title, else the archetype's name).
+    pub fn display_name(&self) -> &'static str {
+        self.title.unwrap_or(self.archetype.display_name())
     }
 
     pub fn spawn_scaled(
@@ -313,10 +527,20 @@ impl Enemy {
                 EnemyArchetype::BloodFlagellant => (85.0, 35.0, 130, 13.0, 2.3, 3.6, 24.0, 0.55, true, false),
                 EnemyArchetype::BlackIronKnight => (150.0, 80.0, 260, 14.0, 2.6, 2.4, 34.0, 0.72, true, true),
                 EnemyArchetype::ShadowStalker => (90.0, 25.0, 180, 13.0, 2.3, 4.1, 28.0, 0.55, false, false),
+                EnemyArchetype::RootboundWraith => (105.0, 38.0, 190, 15.0, 2.8, 3.8, 28.0, 0.58, true, false),
+                EnemyArchetype::PlagueAcolyte => (96.0, 32.0, 185, 16.0, 2.6, 3.3, 27.0, 0.56, true, false),
+                EnemyArchetype::ClockworkSentinel => (175.0, 95.0, 310, 14.0, 2.8, 2.3, 38.0, 0.78, true, true),
+                EnemyArchetype::CanopySporeling => (160.0, 85.0, 270, 13.0, 2.4, 2.6, 36.0, 0.74, true, false),
+                EnemyArchetype::ForgeGolem => (220.0, 120.0, 380, 15.0, 3.0, 2.1, 46.0, 0.88, true, false),
+                EnemyArchetype::FrostRevenant => (135.0, 48.0, 300, 16.0, 2.7, 4.0, 36.0, 0.62, true, false),
+                EnemyArchetype::CathedralCantor => (115.0, 36.0, 290, 20.0, 14.5, 2.5, 34.0, 0.58, true, false),
+                EnemyArchetype::AbyssalStarborn => (165.0, 62.0, 440, 18.0, 2.7, 4.3, 44.0, 0.65, true, false),
                 EnemyArchetype::Syrith => (420.0, 70.0, 1200, 22.0, 2.9, 4.2, 34.0, 0.75, false, false),
                 EnemyArchetype::Malakor => (520.0, 120.0, 1800, 24.0, 3.4, 2.5, 44.0, 1.05, true, false),
                 EnemyArchetype::Vaelor => (740.0, 100.0, 3000, 26.0, 3.3, 3.8, 36.0, 0.90, true, false),
                 EnemyArchetype::Ignis => (1250.0, 160.0, 6500, 28.0, 3.8, 3.4, 62.0, 1.15, true, false),
+                EnemyArchetype::Ferrum => (860.0, 150.0, 4200, 26.0, 3.6, 2.9, 52.0, 1.10, true, false),
+                EnemyArchetype::Aurelia => (1080.0, 115.0, 5600, 28.0, 3.5, 4.1, 58.0, 0.92, true, false),
             };
 
         // Progressive Souls-like difficulty scaling for open-world dungeons (Lv 1..42):
@@ -327,10 +551,10 @@ impl Enemy {
             (1.0, 1.0, 1.0, 1.0)
         } else {
             (
-                1.0 + 0.14 * d + 0.004 * d * d,
-                1.0 + 0.085 * d,
+                crate::game::balance::enemy_hp_mult(lv),
+                crate::game::balance::enemy_damage_mult(lv),
                 1.0 + 0.035 * d,
-                1.0 + 0.18 * d + 0.008 * d * d,
+                crate::game::balance::enemy_ash_mult(lv),
             )
         };
         let max_hp = (base_hp * hp_mult).round();
@@ -343,6 +567,8 @@ impl Enemy {
         Self {
             id: id.to_string(),
             archetype,
+            boss_slot: archetype.boss_index(),
+            title: None,
             zone,
             level: lv,
             spawn_pos: pos,
@@ -379,7 +605,13 @@ impl Enemy {
             attack_seq: 0,
             invader_idx: None,
             invader_heals_left: 0,
+            legend_idx: None,
+            source_npc_id: None,
             custom_display_name: None,
+            variant_tint: None,
+            variant_scale: 1.0,
+            phantom: false,
+            death_timer: if already_defeated { DEATH_ANIM_SECS } else { 0.0 },
             brain: EnemyBrain::new(id, pos, max_hp),
         }
     }
@@ -409,11 +641,43 @@ impl Enemy {
         e
     }
 
+    /// Spawns a provoked friendly NPC as a permanent-death hostile combatant!
+    pub fn spawn_hostile_npc(npc: &crate::game::npcs::NpcDef) -> Self {
+        let archetype = match npc.role_style {
+            1 | 3 | 5 => EnemyArchetype::BlackIronKnight,
+            2 | 6 => EnemyArchetype::BloodFlagellant,
+            4 | 8 => EnemyArchetype::ShadowStalker,
+            _ => EnemyArchetype::HollowHusk,
+        };
+        let lv = npc.combat_level.max(4);
+        let mut e = Self::spawn_scaled(
+            &format!("HostileNpc_{}", npc.id),
+            archetype,
+            npc.zone,
+            npc.pos,
+            lv,
+            false,
+        );
+        e.max_hp = (e.max_hp * 1.35).round();
+        e.hp = e.max_hp;
+        e.ash_reward = 350 + lv * 45;
+        e.illuminated = true;
+        e.targetable = true;
+        e.aggro_range = 28.0;
+        e.source_npc_id = Some(npc.id);
+        e.invader_heals_left = 1;
+        e.custom_display_name = Some(format!("{} ({})", npc.name, npc.title));
+        e.brain.last_hp = e.hp;
+        e.brain.alerted = true;
+        e
+    }
+
     pub fn respawn_standard(&mut self) {
-        if self.archetype.is_boss() {
+        if self.archetype.is_boss() || self.source_npc_id.is_some() || self.legend_idx.is_some() {
             return;
         }
         self.alive = true;
+        self.death_timer = 0.0;
         self.pos = self.spawn_pos;
         self.hp = self.max_hp;
         self.poise = self.max_poise;
@@ -422,7 +686,7 @@ impl Enemy {
         self.frost_timer = 0.0;
         self.blinded = false;
         self.blind_timer = 0.0;
-        self.illuminated = self.archetype != EnemyArchetype::ShadowStalker;
+        self.illuminated = self.archetype != EnemyArchetype::ShadowStalker && !self.phantom;
         self.illuminated_timer = 0.0;
         self.targetable = self.illuminated;
         self.guarding = self.archetype == EnemyArchetype::BlackIronKnight;
@@ -523,11 +787,45 @@ impl Enemy {
                     mult *= 1.15;
                 }
             }
-            EnemyArchetype::BlackIronKnight => {
+            EnemyArchetype::BlackIronKnight | EnemyArchetype::ClockworkSentinel => {
                 if dmg_type == DamageType::Strike || is_heavy {
                     mult *= 1.35;
                 } else if self.guarding {
                     mult *= 0.55;
+                }
+            }
+            EnemyArchetype::RootboundWraith | EnemyArchetype::CanopySporeling => {
+                if element == ElementKind::Fire {
+                    mult *= 1.42;
+                }
+            }
+            EnemyArchetype::PlagueAcolyte => {
+                if element == ElementKind::Fire {
+                    mult *= 1.35;
+                }
+            }
+            EnemyArchetype::ForgeGolem => {
+                if element == ElementKind::Fire {
+                    mult *= 0.55;
+                } else if element == ElementKind::Frost || dmg_type == DamageType::Strike {
+                    mult *= 1.38;
+                }
+            }
+            EnemyArchetype::FrostRevenant => {
+                if element == ElementKind::Frost {
+                    mult *= 0.55;
+                } else if element == ElementKind::Fire {
+                    mult *= 1.45;
+                }
+            }
+            EnemyArchetype::CathedralCantor => {
+                if dmg_type == DamageType::Slash {
+                    mult *= 1.28;
+                }
+            }
+            EnemyArchetype::AbyssalStarborn => {
+                if element == ElementKind::Fire || dmg_type == DamageType::Strike {
+                    mult *= 1.22;
                 }
             }
             _ => {}
@@ -603,127 +901,157 @@ impl Enemy {
 
 /// Spawns enemies & 4 two-phase Bosses scaled to each zone's difficulty level across the 19-zone open world.
 pub fn spawn_world_enemies(defeated_bosses: &[bool]) -> Vec<Enemy> {
+    let mut all = legacy_world_enemies(defeated_bosses);
+    all.extend(crate::game::world_hiemal::hiemal_enemies(defeated_bosses));
+    crate::game::world_regions::region_enemies(defeated_bosses, &mut all);
+    all
+}
+
+fn legacy_world_enemies(defeated_bosses: &[bool]) -> Vec<Enemy> {
     let boss_dead = |i: usize| defeated_bosses.get(i).copied().unwrap_or(false);
     vec![
-        // Frostpeak Summit Overlook (Lv 1-2)
-        Enemy::spawn_scaled("FrostHusk_01", EnemyArchetype::HollowHusk, ZoneId::FrostpeakOverlook, Vec3::new(10.0, 28.0, 108.0), 1, false),
-        // Open World #1: Windswept Graveyard & Foothills (Lv 1-4)
-        Enemy::spawn_scaled("HollowHusk_01", EnemyArchetype::HollowHusk, ZoneId::WindsweptGraveyard, Vec3::new(-4.0, 12.0, 174.0), 2, false),
-        Enemy::spawn_scaled("HollowHusk_02", EnemyArchetype::HollowHusk, ZoneId::WindsweptGraveyard, Vec3::new(18.0, 12.0, 178.0), 3, false),
-        Enemy::spawn_scaled("AshHound_01", EnemyArchetype::AshHound, ZoneId::WindsweptGraveyard, Vec3::new(-18.0, 12.0, 188.0), 2, false),
-        Enemy::spawn_scaled("BoneCrossbowman_01", EnemyArchetype::BoneCrossbowman, ZoneId::WindsweptGraveyard, Vec3::new(5.0, 12.0, 192.0), 3, false),
-        Enemy::spawn_scaled("AshHound_02", EnemyArchetype::AshHound, ZoneId::WindsweptGraveyard, Vec3::new(30.0, 12.0, 204.0), 4, false),
-        // Dungeon #1: Weeping Catacombs (Lv 4-8)
-        Enemy::spawn_scaled("HollowHusk_Cat01", EnemyArchetype::HollowHusk, ZoneId::WeepingCatacombs, Vec3::new(58.0, 12.0, 178.0), 5, false),
-        Enemy::spawn_scaled("BloodFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::WeepingCatacombs, Vec3::new(72.0, 12.0, 172.0), 6, false),
-        Enemy::spawn_scaled("ShadowStalker_01", EnemyArchetype::ShadowStalker, ZoneId::WeepingCatacombs, Vec3::new(66.0, 2.0, 218.0), 7, false),
-        Enemy::spawn_scaled("BloodFlagellant_Cat02", EnemyArchetype::BloodFlagellant, ZoneId::WeepingCatacombs, Vec3::new(89.5, 2.0, 218.0), 8, false),
-        // Dungeon #2: The Blighted Warrens (Lv 6-11)
-        Enemy::spawn_scaled("AshHound_War01", EnemyArchetype::AshHound, ZoneId::BlightedHollow, Vec3::new(26.0, 4.0, 240.0), 7, false),
-        Enemy::spawn_scaled("BloodFlagellant_War01", EnemyArchetype::BloodFlagellant, ZoneId::BlightedHollow, Vec3::new(42.0, 4.0, 244.0), 9, false),
-        Enemy::spawn_scaled("ShadowStalker_War01", EnemyArchetype::ShadowStalker, ZoneId::BlightedHollow, Vec3::new(32.0, 4.0, 258.0), 10, false),
-        // Open World #2: Sunken Basin Flooded Ruins (Lv 8-13)
-        Enemy::spawn_scaled("HollowHusk_Bas01", EnemyArchetype::HollowHusk, ZoneId::SunkenBasin, Vec3::new(-86.0, 2.0, 184.0), 9, false),
-        Enemy::spawn_scaled("AshHound_Bas01", EnemyArchetype::AshHound, ZoneId::SunkenBasin, Vec3::new(-118.0, 2.0, 196.0), 10, false),
-        Enemy::spawn_scaled("BlackIronKnight_Bas01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenBasin, Vec3::new(-102.0, 2.0, 222.0), 12, false),
-        // Dungeon #3: Rust Cloister & Iron Belfry (Lv 11-16)
-        Enemy::spawn_scaled("BlackIronKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::RustCloister, Vec3::new(-98.0, 12.0, 252.0), 13, false),
-        Enemy::spawn_scaled("BoneCrossbowman_Clo01", EnemyArchetype::BoneCrossbowman, ZoneId::RustCloister, Vec3::new(-78.0, 12.0, 248.0), 13, false),
-        Enemy::spawn_scaled("BloodFlagellant_Clo01", EnemyArchetype::BloodFlagellant, ZoneId::RustCloister, Vec3::new(-112.0, 16.0, 278.0), 15, false),
-        Enemy::spawn_scaled("BlackIronKnight_Clo02", EnemyArchetype::BlackIronKnight, ZoneId::RustCloister, Vec3::new(-84.0, 16.0, 280.0), 16, false),
-        // Dungeon #4: Drowned Archive (Lv 14-20)
-        Enemy::spawn_scaled("ShadowStalker_Arc01", EnemyArchetype::ShadowStalker, ZoneId::SunkenVaults, Vec3::new(124.0, 2.0, 200.0), 16, false),
-        Enemy::spawn_scaled("BoneCrossbowman_Arc01", EnemyArchetype::BoneCrossbowman, ZoneId::SunkenVaults, Vec3::new(146.0, 2.0, 212.0), 17, false),
-        Enemy::spawn_scaled("BlackIronKnight_Arc01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenVaults, Vec3::new(152.0, 2.0, 178.0), 19, false),
-        // Open World #3: Grand Viaduct (Lv 16-20)
-        Enemy::spawn_scaled("BlackIronKnight_Via01", EnemyArchetype::BlackIronKnight, ZoneId::GrandViaduct, Vec3::new(-24.0, 12.0, 258.0), 18, false),
-        Enemy::spawn_scaled("BoneCrossbowman_Via01", EnemyArchetype::BoneCrossbowman, ZoneId::GrandViaduct, Vec3::new(2.0, 12.0, 260.0), 19, false),
-        // Dungeon #5: FROSTFANG ABYSS (EARLY-ACCESS HIGH-LEVEL Lv 18-24!)
-        Enemy::spawn_scaled("FrostKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::FrostfangAbyss, Vec3::new(94.0, 24.0, 102.0), 19, false),
-        Enemy::spawn_scaled("FrostStalker_01", EnemyArchetype::ShadowStalker, ZoneId::FrostfangAbyss, Vec3::new(132.0, 12.0, 114.0), 21, false),
-        Enemy::spawn_scaled("FrostFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::FrostfangAbyss, Vec3::new(108.0, 12.0, 140.0), 22, false),
-        Enemy::spawn_scaled("FrostKnight_02", EnemyArchetype::BlackIronKnight, ZoneId::FrostfangAbyss, Vec3::new(84.0, 12.0, 144.0), 24, false),
-        // Dungeon #6: OBSIDIAN CINDER TRENCH (EARLY-ACCESS HIGH-LEVEL Lv 20-26!)
-        Enemy::spawn_scaled("CinderFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CinderTrench, Vec3::new(-118.0, -12.0, 106.0), 21, false),
-        Enemy::spawn_scaled("CinderKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CinderTrench, Vec3::new(-106.0, -12.0, 86.0), 23, false),
-        Enemy::spawn_scaled("CinderStalker_01", EnemyArchetype::ShadowStalker, ZoneId::CinderTrench, Vec3::new(-132.0, -12.0, 82.0), 25, false),
-        // Dungeon #7: Sepulcher Nave (Endgame Cathedral Lv 22-28)
-        Enemy::spawn_scaled("SepulcherKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SepulcherNave, Vec3::new(-12.0, 12.0, 282.0), 24, false),
-        Enemy::spawn_scaled("SepulcherCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::SepulcherNave, Vec3::new(-28.0, 12.0, 288.0), 25, false),
-        Enemy::spawn_scaled("SepulcherKnight_02", EnemyArchetype::BlackIronKnight, ZoneId::SepulcherNave, Vec3::new(-12.0, 16.0, 310.0), 27, false),
-        // Dungeon #8: ASHCROWN VOLCANO CITADEL (BIG VOLCANO CASTLE Lv 28-38!)
-        Enemy::spawn_scaled("CalderaKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::new(-138.0, -8.0, 14.0), 30, false),
-        Enemy::spawn_scaled("CalderaFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CalderaCastle, Vec3::new(-156.0, -8.0, 6.0), 32, false),
-        Enemy::spawn_scaled("CalderaKnight_02", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::new(-140.0, 0.0, -24.0), 35, false),
-        Enemy::spawn_scaled("CalderaCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::CalderaCastle, Vec3::new(-120.0, 0.0, -28.0), 36, false),
-        // Dungeon #9: THE ABYSSAL GAOL (Ultra-Endgame Prison Lv 34-42!)
-        Enemy::spawn_scaled("GaolWarden_01", EnemyArchetype::BlackIronKnight, ZoneId::AbyssalGaol, Vec3::new(-152.0, 12.0, 256.0), 36, false),
-        Enemy::spawn_scaled("GaolExecutioner_01", EnemyArchetype::ShadowStalker, ZoneId::AbyssalGaol, Vec3::new(-178.0, -4.0, 284.0), 39, false),
-        Enemy::spawn_scaled("GaolWarden_02", EnemyArchetype::BlackIronKnight, ZoneId::AbyssalGaol, Vec3::new(-162.0, -4.0, 300.0), 41, false),
+        // Frostpeak Summit Overlook (Lv 1-5)
+        Enemy::spawn_scaled("FrostHusk_01", EnemyArchetype::HollowHusk, ZoneId::FrostpeakOverlook, Vec3::new(10.0, 28.0, 108.0), 2, false),
+        // Open World #1: Windswept Graveyard & Foothills (Lv 8-14)
+        Enemy::spawn_scaled("HollowHusk_01", EnemyArchetype::HollowHusk, ZoneId::WindsweptGraveyard, Vec3::new(-4.0, 12.0, 174.0), 8, false),
+        Enemy::spawn_scaled("HollowHusk_02", EnemyArchetype::HollowHusk, ZoneId::WindsweptGraveyard, Vec3::new(18.0, 12.0, 178.0), 10, false),
+        Enemy::spawn_scaled("AshHound_01", EnemyArchetype::AshHound, ZoneId::WindsweptGraveyard, Vec3::new(-18.0, 12.0, 188.0), 9, false),
+        Enemy::spawn_scaled("BoneCrossbowman_01", EnemyArchetype::BoneCrossbowman, ZoneId::WindsweptGraveyard, Vec3::new(5.0, 12.0, 192.0), 11, false),
+        Enemy::spawn_scaled("AshHound_02", EnemyArchetype::AshHound, ZoneId::WindsweptGraveyard, Vec3::new(30.0, 12.0, 204.0), 13, false),
+        // Dungeon #1: Weeping Catacombs (Lv 14-20)
+        Enemy::spawn_scaled("HollowHusk_Cat01", EnemyArchetype::HollowHusk, ZoneId::WeepingCatacombs, Vec3::new(58.0, 12.0, 178.0), 14, false),
+        Enemy::spawn_scaled("BloodFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::WeepingCatacombs, Vec3::new(72.0, 12.0, 172.0), 16, false),
+        Enemy::spawn_scaled("ShadowStalker_01", EnemyArchetype::ShadowStalker, ZoneId::WeepingCatacombs, Vec3::new(66.0, 2.0, 218.0), 18, false),
+        Enemy::spawn_scaled("BloodFlagellant_Cat02", EnemyArchetype::BloodFlagellant, ZoneId::WeepingCatacombs, Vec3::new(89.5, 2.0, 218.0), 19, false),
+        // Dungeon #2: The Blighted Warrens (Lv 22-28)
+        Enemy::spawn_scaled("PlagueAcolyte_War01", EnemyArchetype::PlagueAcolyte, ZoneId::BlightedHollow, Vec3::new(26.0, 4.0, 240.0), 22, false),
+        Enemy::spawn_scaled("PlagueAcolyte_War02", EnemyArchetype::PlagueAcolyte, ZoneId::BlightedHollow, Vec3::new(42.0, 4.0, 244.0), 25, false),
+        Enemy::spawn_scaled("ShadowStalker_War01", EnemyArchetype::ShadowStalker, ZoneId::BlightedHollow, Vec3::new(32.0, 4.0, 258.0), 27, false),
+        // Open World #2: Sunken Basin Flooded Ruins (Lv 26-34)
+        Enemy::spawn_scaled("HollowHusk_Bas01", EnemyArchetype::HollowHusk, ZoneId::SunkenBasin, Vec3::new(-86.0, 2.0, 184.0), 26, false),
+        Enemy::spawn_scaled("AshHound_Bas01", EnemyArchetype::AshHound, ZoneId::SunkenBasin, Vec3::new(-118.0, 2.0, 191.0), 29, false),
+        Enemy::spawn_scaled("BlackIronKnight_Bas01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenBasin, Vec3::new(-102.0, 2.0, 222.0), 33, false),
+        // Dungeon #3: Rust Cloister & Iron Belfry (Lv 38-46)
+        Enemy::spawn_scaled("BlackIronKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::RustCloister, Vec3::new(-98.0, 12.0, 252.0), 39, false),
+        Enemy::spawn_scaled("BoneCrossbowman_Clo01", EnemyArchetype::BoneCrossbowman, ZoneId::RustCloister, Vec3::new(-78.0, 12.0, 248.0), 40, false),
+        Enemy::spawn_scaled("BloodFlagellant_Clo01", EnemyArchetype::BloodFlagellant, ZoneId::RustCloister, Vec3::new(-112.0, 16.0, 278.0), 43, false),
+        Enemy::spawn_scaled("ClockworkSentinel_Clo02", EnemyArchetype::ClockworkSentinel, ZoneId::RustCloister, Vec3::new(-84.0, 16.0, 280.0), 45, false),
+        // Dungeon #4: Drowned Archive (Lv 44-54)
+        Enemy::spawn_scaled("ShadowStalker_Arc01", EnemyArchetype::ShadowStalker, ZoneId::SunkenVaults, Vec3::new(124.0, 2.0, 200.0), 45, false),
+        Enemy::spawn_scaled("CathedralCantor_Arc01", EnemyArchetype::CathedralCantor, ZoneId::SunkenVaults, Vec3::new(146.0, 2.0, 212.0), 48, false),
+        Enemy::spawn_scaled("BlackIronKnight_Arc01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenVaults, Vec3::new(152.0, 2.0, 178.0), 52, false),
+        // Open World #3: Grand Viaduct (Lv 56-64)
+        Enemy::spawn_scaled("BlackIronKnight_Via01", EnemyArchetype::BlackIronKnight, ZoneId::GrandViaduct, Vec3::new(-24.0, 12.0, 258.0), 58, false),
+        Enemy::spawn_scaled("CathedralCantor_Via01", EnemyArchetype::CathedralCantor, ZoneId::GrandViaduct, Vec3::new(2.0, 12.0, 260.0), 61, false),
+        // Dungeon #5: FROSTFANG ABYSS (EARLY-ACCESS HIGH-LEVEL Lv 62-72!)
+        Enemy::spawn_scaled("FrostRevenant_01", EnemyArchetype::FrostRevenant, ZoneId::FrostfangAbyss, Vec3::new(94.0, 24.0, 102.0), 63, false),
+        Enemy::spawn_scaled("FrostRevenant_02", EnemyArchetype::FrostRevenant, ZoneId::FrostfangAbyss, Vec3::new(132.0, 12.0, 114.0), 66, false),
+        Enemy::spawn_scaled("FrostFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::FrostfangAbyss, Vec3::new(108.0, 12.0, 140.0), 69, false),
+        Enemy::spawn_scaled("FrostRevenant_03", EnemyArchetype::FrostRevenant, ZoneId::FrostfangAbyss, Vec3::new(84.0, 12.0, 144.0), 72, false),
+        // Dungeon #6: OBSIDIAN CINDER TRENCH (Lv 68-78!)
+        Enemy::spawn_scaled("CinderFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CinderTrench, Vec3::new(-118.0, -12.0, 106.0), 69, false),
+        Enemy::spawn_scaled("ForgeGolem_Cin01", EnemyArchetype::ForgeGolem, ZoneId::CinderTrench, Vec3::new(-106.0, -12.0, 86.0), 73, false),
+        Enemy::spawn_scaled("CinderStalker_01", EnemyArchetype::ShadowStalker, ZoneId::CinderTrench, Vec3::new(-132.0, -12.0, 82.0), 76, false),
+        // Dungeon #7: Sepulcher Nave (Endgame Cathedral Lv 80-88)
+        Enemy::spawn_scaled("SepulcherKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SepulcherNave, Vec3::new(-12.0, 12.0, 282.0), 81, false),
+        Enemy::spawn_scaled("CathedralCantor_Sep01", EnemyArchetype::CathedralCantor, ZoneId::SepulcherNave, Vec3::new(-28.0, 12.0, 288.0), 84, false),
+        Enemy::spawn_scaled("SepulcherKnight_02", EnemyArchetype::BlackIronKnight, ZoneId::SepulcherNave, Vec3::new(-12.0, 16.0, 310.0), 87, false),
+        // Dungeon #8: ASHCROWN VOLCANO CITADEL (Lv 88-100!)
+        Enemy::spawn_scaled("ForgeGolem_Cal01", EnemyArchetype::ForgeGolem, ZoneId::CalderaCastle, Vec3::new(-138.0, -8.0, 14.0), 90, false),
+        Enemy::spawn_scaled("CalderaFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CalderaCastle, Vec3::new(-156.0, -8.0, 6.0), 93, false),
+        Enemy::spawn_scaled("ForgeGolem_Cal02", EnemyArchetype::ForgeGolem, ZoneId::CalderaCastle, Vec3::new(-140.0, 0.0, -24.0), 97, false),
+        Enemy::spawn_scaled("CalderaCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::CalderaCastle, Vec3::new(-120.0, 0.0, -28.0), 99, false),
+        // Dungeon #9: THE ABYSSAL GAOL (Ultra-Endgame Prison Lv 105-120!)
+        Enemy::spawn_scaled("GaolWarden_01", EnemyArchetype::BlackIronKnight, ZoneId::AbyssalGaol, Vec3::new(-152.0, 12.0, 256.0), 107, false),
+        Enemy::spawn_scaled("AbyssalStarborn_Gaol01", EnemyArchetype::AbyssalStarborn, ZoneId::AbyssalGaol, Vec3::new(-178.0, -4.0, 284.0), 112, false),
+        Enemy::spawn_scaled("GaolWarden_02", EnemyArchetype::BlackIronKnight, ZoneId::AbyssalGaol, Vec3::new(-162.0, -4.0, 300.0), 118, false),
         // =====================================================================
         // EXPANDED MULTI-TIER WINGS, CATWALKS, CELLARS & LABYRINTH GARRISONS (+40 Enemies!)
         // =====================================================================
-        // Torch Cavern East Crystal Ledge (Lv 2)
         Enemy::spawn_scaled("CavernLedgeHusk_01", EnemyArchetype::HollowHusk, ZoneId::TorchProcessional, Vec3::new(17.0, 28.0, 72.0), 2, false),
-        // Frostpeak West High Watchtower Peak (Lv 4-6)
-        Enemy::spawn_scaled("WatchtowerHound_01", EnemyArchetype::AshHound, ZoneId::FrostpeakOverlook, Vec3::new(-56.0, 34.0, 112.0), 4, false),
-        Enemy::spawn_scaled("WatchtowerCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::FrostpeakOverlook, Vec3::new(-68.0, 34.0, 122.0), 5, false),
-        Enemy::spawn_scaled("WatchtowerKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::FrostpeakOverlook, Vec3::new(-66.0, 34.0, 96.0), 6, false),
-        // Windswept Graveyard Hidden Crypt Cellar & Mausoleum Terrace (Lv 4-5)
-        Enemy::spawn_scaled("CellarHusk_01", EnemyArchetype::HollowHusk, ZoneId::WindsweptGraveyard, Vec3::new(-40.0, 6.0, 138.0), 4, false),
-        Enemy::spawn_scaled("CellarFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::WindsweptGraveyard, Vec3::new(-37.0, 6.0, 133.0), 5, false),
-        Enemy::spawn_scaled("TerraceCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::WindsweptGraveyard, Vec3::new(-22.0, 15.0, 204.0), 4, false),
-        // Weeping Catacombs Deep Ossuary Labyrinth (Lv 7-10)
-        Enemy::spawn_scaled("OssuaryHusk_01", EnemyArchetype::HollowHusk, ZoneId::WeepingCatacombs, Vec3::new(112.0, 2.0, 238.0), 7, false),
-        Enemy::spawn_scaled("OssuaryCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::WeepingCatacombs, Vec3::new(142.0, -4.0, 246.0), 8, false),
-        Enemy::spawn_scaled("OssuaryStalker_01", EnemyArchetype::ShadowStalker, ZoneId::WeepingCatacombs, Vec3::new(144.0, -4.0, 262.0), 9, false),
-        Enemy::spawn_scaled("OssuaryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::WeepingCatacombs, Vec3::new(114.0, -4.0, 258.0), 10, false),
-        // Blighted Warrens Festering Root Depths & Venom Alchemist Loft (Lv 9-12)
-        Enemy::spawn_scaled("RootHound_01", EnemyArchetype::AshHound, ZoneId::BlightedHollow, Vec3::new(56.0, -2.0, 298.0), 9, false),
-        Enemy::spawn_scaled("RootFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::BlightedHollow, Vec3::new(70.0, -2.0, 290.0), 10, false),
-        Enemy::spawn_scaled("RootStalker_01", EnemyArchetype::ShadowStalker, ZoneId::BlightedHollow, Vec3::new(66.0, -2.0, 308.0), 11, false),
-        Enemy::spawn_scaled("LoftCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::BlightedHollow, Vec3::new(86.0, 5.0, 308.0), 11, false),
-        // Sunken Basin West Bell-Tower Island (Lv 11-14)
-        Enemy::spawn_scaled("BellIslandHound_01", EnemyArchetype::AshHound, ZoneId::SunkenBasin, Vec3::new(-170.0, 2.0, 186.0), 11, false),
-        Enemy::spawn_scaled("BellIslandCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::SunkenBasin, Vec3::new(-170.0, 2.0, 206.0), 12, false),
-        Enemy::spawn_scaled("BellTowerKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenBasin, Vec3::new(-190.0, 8.0, 202.0), 14, false),
-        // Rust Cloister East Iron Armory & Upper Belfry Catwalk (Lv 14-17)
-        Enemy::spawn_scaled("ArmoryFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::RustCloister, Vec3::new(-60.0, 12.0, 262.0), 14, false),
-        Enemy::spawn_scaled("ArmoryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::RustCloister, Vec3::new(-60.0, 12.0, 276.0), 16, false),
-        Enemy::spawn_scaled("BelfryCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::RustCloister, Vec3::new(-52.0, 18.0, 282.0), 17, false),
-        // Drowned Archive East Grand Reading Rotunda & 2nd-Floor Gallery (Lv 17-21)
-        Enemy::spawn_scaled("RotundaStalker_01", EnemyArchetype::ShadowStalker, ZoneId::SunkenVaults, Vec3::new(186.0, 2.0, 178.0), 17, false),
-        Enemy::spawn_scaled("RotundaKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenVaults, Vec3::new(208.0, 2.0, 188.0), 19, false),
-        Enemy::spawn_scaled("GalleryCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::SunkenVaults, Vec3::new(192.0, 9.0, 194.0), 18, false),
-        Enemy::spawn_scaled("GalleryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenVaults, Vec3::new(204.0, 9.0, 206.0), 21, false),
-        // Frostfang Abyss East Crystalline Glacier Cavern & Frozen Spire Overlook (Lv 21-25)
-        Enemy::spawn_scaled("GlacierFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::FrostfangAbyss, Vec3::new(178.0, 4.0, 138.0), 21, false),
-        Enemy::spawn_scaled("GlacierStalker_01", EnemyArchetype::ShadowStalker, ZoneId::FrostfangAbyss, Vec3::new(190.0, 4.0, 118.0), 23, false),
-        Enemy::spawn_scaled("GlacierKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::FrostfangAbyss, Vec3::new(184.0, 18.0, 88.0), 25, false),
-        // Obsidian Cinder Trench West Smoldering Forge Ravine (Lv 23-27)
-        Enemy::spawn_scaled("RavineFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CinderTrench, Vec3::new(-182.0, -12.0, 94.0), 23, false),
-        Enemy::spawn_scaled("RavineKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CinderTrench, Vec3::new(-196.0, -6.0, 92.0), 26, false),
-        Enemy::spawn_scaled("RavineCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::CinderTrench, Vec3::new(-198.0, -6.0, 104.0), 25, false),
-        // Ashcrown Volcano Citadel West Siege Rampart & East Forgemaster's Foundry (Lv 33-37)
-        Enemy::spawn_scaled("SiegeCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::CalderaCastle, Vec3::new(-196.0, 4.0, -14.0), 33, false),
-        Enemy::spawn_scaled("SiegeKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::new(-194.0, -8.0, 10.0), 34, false),
-        Enemy::spawn_scaled("FoundryFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CalderaCastle, Vec3::new(-86.0, -8.0, 14.0), 33, false),
-        Enemy::spawn_scaled("FoundryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::new(-84.0, 0.0, -28.0), 37, false),
-        // Abyssal Gaol West Executioner's Deep Pit & Upper Warden's Catwalk (Lv 39-41)
-        Enemy::spawn_scaled("DeepPitStalker_01", EnemyArchetype::ShadowStalker, ZoneId::AbyssalGaol, Vec3::new(-228.0, -10.0, 282.0), 39, false),
-        Enemy::spawn_scaled("DeepPitKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::AbyssalGaol, Vec3::new(-234.0, -10.0, 298.0), 41, false),
-        Enemy::spawn_scaled("WardenCatwalkCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::AbyssalGaol, Vec3::new(-214.0, 4.0, 250.0), 40, false),
-        // Sepulcher Nave West Crypt Chapel & East Reliquary Chapel (Lv 26)
-        Enemy::spawn_scaled("WestChapelKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SepulcherNave, Vec3::new(-50.0, 12.0, 305.0), 26, false),
-        Enemy::spawn_scaled("EastChapelFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::SepulcherNave, Vec3::new(22.0, 12.0, 296.0), 26, false),
-        // Boss #0: Syrith, Matron of the Weeping Crypt (Lv 8)
-        Enemy::spawn_scaled("Syrith", EnemyArchetype::Syrith, ZoneId::CryptSanctum, Vec3::new(78.0, 2.0, 244.0), 8, boss_dead(0)),
-        // Boss #1: Malakor, the Iron Ossuary (Lv 16)
-        Enemy::spawn_scaled("Malakor", EnemyArchetype::Malakor, ZoneId::OssuarySpan, Vec3::new(-98.0, 16.0, 314.0), 16, boss_dead(1)),
-        // Boss #2: Vaelor, Keeper of the Extinguished Flame (Lv 28)
-        Enemy::spawn_scaled("Vaelor", EnemyArchetype::Vaelor, ZoneId::AltarOfAsh, Vec3::new(-12.0, 16.0, 340.0), 28, boss_dead(2)),
-        // Boss #3: Ignis, Sovereign of the Ashcrown Caldera (Volcano Castle Boss, Lv 38!)
-        Enemy::spawn_scaled("Ignis", EnemyArchetype::Ignis, ZoneId::CalderaThrone, Vec3::new(-140.0, 0.0, -60.0), 38, boss_dead(3)),
+        Enemy::spawn_scaled("WatchtowerHound_01", EnemyArchetype::AshHound, ZoneId::FrostpeakOverlook, Vec3::new(-56.0, 34.0, 112.0), 5, false),
+        Enemy::spawn_scaled("WatchtowerCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::FrostpeakOverlook, Vec3::new(-68.0, 34.0, 122.0), 7, false),
+        Enemy::spawn_scaled("WatchtowerKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::FrostpeakOverlook, Vec3::new(-66.0, 34.0, 96.0), 9, false),
+        Enemy::spawn_scaled("CellarHusk_01", EnemyArchetype::HollowHusk, ZoneId::WindsweptGraveyard, Vec3::new(-40.0, 6.0, 138.0), 11, false),
+        Enemy::spawn_scaled("CellarFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::WindsweptGraveyard, Vec3::new(-37.0, 6.0, 133.0), 13, false),
+        Enemy::spawn_scaled("TerraceCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::WindsweptGraveyard, Vec3::new(-22.0, 15.0, 204.0), 12, false),
+        Enemy::spawn_scaled("OssuaryHusk_01", EnemyArchetype::HollowHusk, ZoneId::WeepingCatacombs, Vec3::new(112.0, 2.0, 238.0), 16, false),
+        Enemy::spawn_scaled("OssuaryCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::WeepingCatacombs, Vec3::new(142.0, -4.0, 246.0), 18, false),
+        Enemy::spawn_scaled("OssuaryStalker_01", EnemyArchetype::ShadowStalker, ZoneId::WeepingCatacombs, Vec3::new(144.0, -4.0, 262.0), 19, false),
+        Enemy::spawn_scaled("OssuaryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::WeepingCatacombs, Vec3::new(114.0, -4.0, 258.0), 20, false),
+        Enemy::spawn_scaled("RootHound_01", EnemyArchetype::AshHound, ZoneId::BlightedHollow, Vec3::new(56.0, -2.0, 298.0), 24, false),
+        Enemy::spawn_scaled("RootFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::BlightedHollow, Vec3::new(70.0, -2.0, 290.0), 26, false),
+        Enemy::spawn_scaled("RootStalker_01", EnemyArchetype::ShadowStalker, ZoneId::BlightedHollow, Vec3::new(66.0, -2.0, 308.0), 28, false),
+        Enemy::spawn_scaled("LoftCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::BlightedHollow, Vec3::new(86.0, 5.0, 308.0), 27, false),
+        Enemy::spawn_scaled("BellIslandHound_01", EnemyArchetype::AshHound, ZoneId::SunkenBasin, Vec3::new(-170.0, 2.0, 186.0), 30, false),
+        Enemy::spawn_scaled("BellIslandCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::SunkenBasin, Vec3::new(-170.0, 2.0, 206.0), 32, false),
+        Enemy::spawn_scaled("BellTowerKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenBasin, Vec3::new(-190.0, 8.0, 202.0), 35, false),
+        Enemy::spawn_scaled("ArmoryFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::RustCloister, Vec3::new(-60.0, 12.0, 262.0), 42, false),
+        Enemy::spawn_scaled("ArmoryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::RustCloister, Vec3::new(-60.0, 12.0, 276.0), 44, false),
+        Enemy::spawn_scaled("BelfryCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::RustCloister, Vec3::new(-52.0, 18.0, 282.0), 46, false),
+        Enemy::spawn_scaled("RotundaStalker_01", EnemyArchetype::ShadowStalker, ZoneId::SunkenVaults, Vec3::new(186.0, 2.0, 178.0), 49, false),
+        Enemy::spawn_scaled("RotundaKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenVaults, Vec3::new(208.0, 2.0, 188.0), 52, false),
+        Enemy::spawn_scaled("GalleryCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::SunkenVaults, Vec3::new(192.0, 9.0, 194.0), 50, false),
+        Enemy::spawn_scaled("GalleryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenVaults, Vec3::new(204.0, 9.0, 206.0), 54, false),
+        Enemy::spawn_scaled("GlacierFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::FrostfangAbyss, Vec3::new(178.0, 4.0, 138.0), 66, false),
+        Enemy::spawn_scaled("GlacierStalker_01", EnemyArchetype::ShadowStalker, ZoneId::FrostfangAbyss, Vec3::new(190.0, 4.0, 118.0), 69, false),
+        Enemy::spawn_scaled("GlacierKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::FrostfangAbyss, Vec3::new(184.0, 18.0, 88.0), 72, false),
+        Enemy::spawn_scaled("RavineFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CinderTrench, Vec3::new(-182.0, -12.0, 94.0), 72, false),
+        Enemy::spawn_scaled("RavineKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CinderTrench, Vec3::new(-196.0, -6.0, 92.0), 76, false),
+        Enemy::spawn_scaled("RavineCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::CinderTrench, Vec3::new(-198.0, -6.0, 104.0), 75, false),
+        Enemy::spawn_scaled("SiegeCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::CalderaCastle, Vec3::new(-196.0, 4.0, -14.0), 94, false),
+        Enemy::spawn_scaled("SiegeKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::new(-194.0, -8.0, 10.0), 96, false),
+        Enemy::spawn_scaled("FoundryFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::CalderaCastle, Vec3::new(-86.0, -8.0, 14.0), 95, false),
+        Enemy::spawn_scaled("FoundryKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::CalderaCastle, Vec3::new(-84.0, 0.0, -28.0), 100, false),
+        Enemy::spawn_scaled("DeepPitStalker_01", EnemyArchetype::ShadowStalker, ZoneId::AbyssalGaol, Vec3::new(-228.0, -10.0, 282.0), 114, false),
+        Enemy::spawn_scaled("DeepPitKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::AbyssalGaol, Vec3::new(-234.0, -10.0, 298.0), 120, false),
+        Enemy::spawn_scaled("WardenCatwalkCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::AbyssalGaol, Vec3::new(-214.0, 4.0, 250.0), 116, false),
+        Enemy::spawn_scaled("WestChapelKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SepulcherNave, Vec3::new(-50.0, 12.0, 305.0), 86, false),
+        Enemy::spawn_scaled("EastChapelFlagellant_01", EnemyArchetype::BloodFlagellant, ZoneId::SepulcherNave, Vec3::new(22.0, 12.0, 296.0), 86, false),
+        // Boss #0: Syrith, Matron of the Weeping Crypt (Lv 20)
+        Enemy::spawn_scaled("Syrith", EnemyArchetype::Syrith, ZoneId::CryptSanctum, Vec3::new(78.0, 2.0, 244.0), 20, boss_dead(0)),
+        // Boss #1: Malakor, the Iron Ossuary (Lv 46)
+        Enemy::spawn_scaled("Malakor", EnemyArchetype::Malakor, ZoneId::OssuarySpan, Vec3::new(-98.0, 16.0, 314.0), 46, boss_dead(1)),
+        // Boss #2: Vaelor, Keeper of the Extinguished Flame (Lv 90)
+        Enemy::spawn_scaled("Vaelor", EnemyArchetype::Vaelor, ZoneId::AltarOfAsh, Vec3::new(-12.0, 16.0, 340.0), 90, boss_dead(2)),
+        // Boss #3: Ignis, Sovereign of the Ashcrown Caldera (Volcano Castle Boss, Lv 104!)
+        Enemy::spawn_scaled("Ignis", EnemyArchetype::Ignis, ZoneId::CalderaThrone, Vec3::new(-140.0, 0.0, -60.0), 104, boss_dead(3)),
+        // Phase 5 Dungeon Garrisons (Themed Signature Enemies across Whispering Woods & 7 New Dungeons!)
+        // Whispering Woods (Lv 12-18)
+        Enemy::spawn_scaled("WoodsWraith_01", EnemyArchetype::RootboundWraith, ZoneId::WhisperingWoods, Vec3::new(56.0, 12.0, 138.0), 13, false),
+        Enemy::spawn_scaled("WoodsSporeling_01", EnemyArchetype::CanopySporeling, ZoneId::WhisperingWoods, Vec3::new(64.0, 12.0, 138.0), 16, false),
+        // Dungeon #10: Rootbound Barrow (Lv 10-16)
+        Enemy::spawn_scaled("BarrowWraith_01", EnemyArchetype::RootboundWraith, ZoneId::RootboundBarrow, Vec3::new(106.0, 6.0, 138.0), 11, false),
+        Enemy::spawn_scaled("BarrowSporeling_01", EnemyArchetype::CanopySporeling, ZoneId::RootboundBarrow, Vec3::new(120.0, 6.0, 138.0), 13, false),
+        Enemy::spawn_scaled("BarrowWraith_02", EnemyArchetype::RootboundWraith, ZoneId::RootboundBarrow, Vec3::new(112.0, 2.0, 138.0), 15, false),
+        // Dungeon #11: Sunken Aqueduct & Cisterns (Lv 18-26)
+        Enemy::spawn_scaled("AqueductAcolyte_01", EnemyArchetype::PlagueAcolyte, ZoneId::SunkenAqueduct, Vec3::new(-52.0, 2.0, 141.0), 19, false),
+        Enemy::spawn_scaled("AqueductAcolyte_02", EnemyArchetype::PlagueAcolyte, ZoneId::SunkenAqueduct, Vec3::new(-14.0, 2.0, 141.0), 22, false),
+        Enemy::spawn_scaled("AqueductCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::SunkenAqueduct, Vec3::new(8.0, 2.0, 138.0), 24, false),
+        // Dungeon #12: Clockwork Belfry & Pendulum Spire (Lv 42-52)
+        Enemy::spawn_scaled("ClockworkSentinel_01", EnemyArchetype::ClockworkSentinel, ZoneId::ClockworkSpire, Vec3::new(-46.0, 14.0, 252.0), 44, false),
+        Enemy::spawn_scaled("ClockworkCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::ClockworkSpire, Vec3::new(-50.0, 22.0, 265.0), 46, false),
+        Enemy::spawn_scaled("ClockworkSentinel_02", EnemyArchetype::ClockworkSentinel, ZoneId::ClockworkSpire, Vec3::new(-50.0, 30.0, 244.0), 50, false),
+        // Dungeon #13: Emerald Canopy Hollow (Lv 48-58)
+        Enemy::spawn_scaled("CanopyWraith_01", EnemyArchetype::RootboundWraith, ZoneId::CanopyHollow, Vec3::new(66.0, 4.0, 90.0), 50, false),
+        Enemy::spawn_scaled("CanopySporeling_01", EnemyArchetype::CanopySporeling, ZoneId::CanopyHollow, Vec3::new(68.0, -4.0, 110.0), 54, false),
+        Enemy::spawn_scaled("CanopySporeling_02", EnemyArchetype::CanopySporeling, ZoneId::CanopyHollow, Vec3::new(74.0, -14.0, 96.0), 57, false),
+        // Dungeon #14: Blackiron Mines (Lv 58-68)
+        Enemy::spawn_scaled("MineGolem_01", EnemyArchetype::ForgeGolem, ZoneId::BlackironMines, Vec3::new(-32.0, 12.0, 112.0), 60, false),
+        Enemy::spawn_scaled("MineCrossbow_01", EnemyArchetype::BoneCrossbowman, ZoneId::BlackironMines, Vec3::new(-34.0, 2.0, 88.0), 63, false),
+        Enemy::spawn_scaled("MineGolem_02", EnemyArchetype::ForgeGolem, ZoneId::BlackironMines, Vec3::new(-28.0, -12.0, 110.0), 67, false),
+        // Dungeon #15: Sunken Cathedral of St. Vael (Lv 74-86)
+        Enemy::spawn_scaled("CathedralCantor_01", EnemyArchetype::CathedralCantor, ZoneId::SunkenCathedral, Vec3::new(-106.0, -10.0, 182.0), 76, false),
+        Enemy::spawn_scaled("CathedralCantor_02", EnemyArchetype::CathedralCantor, ZoneId::SunkenCathedral, Vec3::new(-94.0, -4.0, 191.0), 80, false),
+        Enemy::spawn_scaled("CathedralKnight_01", EnemyArchetype::BlackIronKnight, ZoneId::SunkenCathedral, Vec3::new(-90.0, -10.0, 202.0), 84, false),
+        // Dungeon #16: The Ashen Underdark (Lv 100-120)
+        Enemy::spawn_scaled("UnderdarkStarborn_01", EnemyArchetype::AbyssalStarborn, ZoneId::AshenUnderdark, Vec3::new(-4.0, -22.0, 29.0), 106, false),
+        Enemy::spawn_scaled("UnderdarkStarborn_02", EnemyArchetype::AbyssalStarborn, ZoneId::AshenUnderdark, Vec3::new(4.0, -22.0, 29.0), 112, false),
+        Enemy::spawn_scaled("UnderdarkStarborn_03", EnemyArchetype::AbyssalStarborn, ZoneId::AshenUnderdark, Vec3::new(0.0, -22.0, 34.0), 118, false),
+        // Boss #4: Arch-Automaton Ferrum (Belfry Apex, Lv 55!)
+        Enemy::spawn_scaled("Ferrum", EnemyArchetype::Ferrum, ZoneId::BelfryApex, Vec3::new(-50.0, 42.0, 294.0), 55, boss_dead(4)),
+        // Boss #5: Choir-Matriarch Aurelia (Aurelia Sanctum, Lv 90!)
+        Enemy::spawn_scaled("Aurelia", EnemyArchetype::Aurelia, ZoneId::AureliaSanctum, Vec3::new(-148.0, -10.0, 192.0), 90, boss_dead(5)),
     ]
 }
 

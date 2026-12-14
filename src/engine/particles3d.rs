@@ -34,10 +34,10 @@ pub struct ParticleSystem3D {
 impl ParticleSystem3D {
     pub fn new() -> Self {
         Self {
-            particles: Vec::with_capacity(768),
-            decals: Vec::with_capacity(200),
-            max_particles: 720,
-            max_decals: 180,
+            particles: Vec::with_capacity(2640),
+            decals: Vec::with_capacity(280),
+            max_particles: 2600,
+            max_decals: 260,
         }
     }
 
@@ -284,6 +284,37 @@ impl ParticleSystem3D {
         }
     }
 
+    /// One falling rain streak; `life` is its time to reach the ground.
+    pub fn spawn_rain_drop(&mut self, pos: Vec3, vel: Vec3, life: f32) {
+        let mut rng = rand::thread_rng();
+        let shade = rng.gen_range(0.75..1.0);
+        self.push_particle(Particle3D {
+            pos,
+            vel,
+            gravity: 0.0,
+            color: Rgb::new((150.0 * shade) as u8, (166.0 * shade) as u8, (192.0 * shade) as u8),
+            ch: if vel.x.abs() + vel.z.abs() > 2.2 { '/' } else { '|' },
+            life: life.clamp(0.05, 1.2),
+            max_life: life.clamp(0.05, 1.2) * 1.6,
+            emissive: false,
+        });
+    }
+
+    /// A raindrop bursting on the ground or on water.
+    pub fn spawn_rain_splash(&mut self, pos: Vec3) {
+        let mut rng = rand::thread_rng();
+        self.push_particle(Particle3D {
+            pos,
+            vel: Vec3::new(rng.gen_range(-0.4..0.4), rng.gen_range(0.6..1.4), rng.gen_range(-0.4..0.4)),
+            gravity: -9.8,
+            color: Rgb::new(176, 192, 214),
+            ch: if rng.gen_bool(0.5) { '.' } else { ',' },
+            life: rng.gen_range(0.10..0.22),
+            max_life: 0.22,
+            emissive: false,
+        });
+    }
+
     pub fn spawn_snow_ambient(&mut self, around: Vec3) {
         let mut rng = rand::thread_rng();
         if !rng.gen_bool(0.55) {
@@ -482,6 +513,166 @@ impl ParticleSystem3D {
                 ch: if rng.gen_bool(0.5) { '*' } else { '+' },
                 life: rng.gen_range(0.25..0.68),
                 max_life: 0.68,
+                emissive: true,
+            });
+        }
+    }
+
+    /// Warm flickering torch/campfire flame core + rising ember spark.
+    pub fn spawn_torch_flame(&mut self, origin: Vec3) {
+        let mut rng = rand::thread_rng();
+        let ch = match rng.gen_range(0..3) {
+            0 => '^',
+            1 => '*',
+            _ => '\'',
+        };
+        let col = if rng.gen_bool(0.35) {
+            Rgb::new(255, 225, 130)
+        } else {
+            Rgb::EMBER
+        };
+        self.push_particle(Particle3D {
+            pos: origin + Vec3::new(rng.gen_range(-0.14..0.14), 0.0, rng.gen_range(-0.14..0.14)),
+            vel: Vec3::new(
+                rng.gen_range(-0.35..0.35),
+                rng.gen_range(1.1..2.4),
+                rng.gen_range(-0.35..0.35),
+            ),
+            gravity: 0.45,
+            color: col,
+            ch,
+            life: rng.gen_range(0.28..0.62),
+            max_life: 0.62,
+            emissive: true,
+        });
+    }
+
+    /// Slow rising chimney smoke column from towns & taverns (visible from Frostpeak Summit!).
+    pub fn spawn_chimney_smoke(&mut self, origin: Vec3) {
+        let mut rng = rand::thread_rng();
+        let ch = match rng.gen_range(0..3) {
+            0 => 'o',
+            1 => 'O',
+            _ => '~',
+        };
+        let shade = rng.gen_range(115..165);
+        self.push_particle(Particle3D {
+            pos: origin + Vec3::new(rng.gen_range(-0.35..0.35), 0.0, rng.gen_range(-0.35..0.35)),
+            vel: Vec3::new(
+                rng.gen_range(0.35..0.95),
+                rng.gen_range(1.3..2.1),
+                rng.gen_range(-0.3..0.3),
+            ),
+            gravity: 0.08,
+            color: Rgb::new(shade, shade, shade + 8),
+            ch,
+            life: rng.gen_range(2.6..4.8),
+            max_life: 4.8,
+            emissive: false,
+        });
+    }
+
+    /// Drifting low ground-hugging mist wisp in graveyards, swamps, valleys & catacombs.
+    pub fn spawn_ground_fog_wisp(&mut self, center: Vec3, radius: f32, color: Rgb) {
+        let mut rng = rand::thread_rng();
+        let ang = rng.gen_range(0.0..std::f32::consts::TAU);
+        let r = rng.gen_range(1.5..radius.max(2.0));
+        self.push_particle(Particle3D {
+            pos: Vec3::new(
+                center.x + ang.cos() * r,
+                center.y + rng.gen_range(0.15..1.1),
+                center.z + ang.sin() * r,
+            ),
+            vel: Vec3::new(
+                rng.gen_range(-0.55..0.55),
+                rng.gen_range(-0.04..0.10),
+                rng.gen_range(-0.55..0.55),
+            ),
+            gravity: 0.0,
+            color,
+            ch: if rng.gen_bool(0.6) { '~' } else { '.' },
+            life: rng.gen_range(1.8..3.4),
+            max_life: 3.4,
+            emissive: false,
+        });
+    }
+
+    /// Fluttering autumn/woodland leaves in Whispering Woods & Ashenvale.
+    pub fn spawn_falling_leaf(&mut self, center: Vec3, radius: f32, color: Rgb) {
+        let mut rng = rand::thread_rng();
+        let ang = rng.gen_range(0.0..std::f32::consts::TAU);
+        let r = rng.gen_range(1.0..radius.max(2.0));
+        let ch = match rng.gen_range(0..3) {
+            0 => ',',
+            1 => '\'',
+            _ => 'v',
+        };
+        self.push_particle(Particle3D {
+            pos: Vec3::new(
+                center.x + ang.cos() * r,
+                center.y + rng.gen_range(3.5..8.5),
+                center.z + ang.sin() * r,
+            ),
+            vel: Vec3::new(
+                rng.gen_range(-0.9..0.9),
+                rng.gen_range(-1.1..-0.45),
+                rng.gen_range(-0.9..0.9),
+            ),
+            gravity: -0.12,
+            color,
+            ch,
+            life: rng.gen_range(2.2..4.2),
+            max_life: 4.2,
+            emissive: false,
+        });
+    }
+
+    /// Bobbing golden-green firefly / lantern mote in towns, forests, and lakesides.
+    pub fn spawn_firefly(&mut self, center: Vec3, radius: f32) {
+        let mut rng = rand::thread_rng();
+        let ang = rng.gen_range(0.0..std::f32::consts::TAU);
+        let r = rng.gen_range(1.2..radius.max(2.0));
+        let col = if rng.gen_bool(0.55) {
+            Rgb::new(220, 245, 130)
+        } else {
+            Rgb::new(255, 200, 110)
+        };
+        self.push_particle(Particle3D {
+            pos: Vec3::new(
+                center.x + ang.cos() * r,
+                center.y + rng.gen_range(0.6..2.6),
+                center.z + ang.sin() * r,
+            ),
+            vel: Vec3::new(
+                rng.gen_range(-0.45..0.45),
+                rng.gen_range(-0.2..0.35),
+                rng.gen_range(-0.45..0.45),
+            ),
+            gravity: 0.0,
+            color: col,
+            ch: if rng.gen_bool(0.5) { '*' } else { '.' },
+            life: rng.gen_range(1.4..2.8),
+            max_life: 2.8,
+            emissive: true,
+        });
+    }
+
+    /// Cozy crackling sparks inside tavern hearths & blacksmith forges.
+    pub fn spawn_hearth_sparks(&mut self, origin: Vec3) {
+        let mut rng = rand::thread_rng();
+        for _ in 0..2 {
+            self.push_particle(Particle3D {
+                pos: origin + Vec3::new(rng.gen_range(-0.45..0.45), 0.15, rng.gen_range(-0.25..0.25)),
+                vel: Vec3::new(
+                    rng.gen_range(-0.4..0.4),
+                    rng.gen_range(1.2..2.6),
+                    rng.gen_range(-0.4..0.4),
+                ),
+                gravity: -0.6,
+                color: if rng.gen_bool(0.5) { Rgb::EMBER } else { Rgb::GOLD },
+                ch: if rng.gen_bool(0.6) { '\'' } else { '^' },
+                life: rng.gen_range(0.4..0.95),
+                max_life: 0.95,
                 emissive: true,
             });
         }

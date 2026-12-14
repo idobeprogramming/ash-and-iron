@@ -31,15 +31,20 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
     if w < 44 || h < 16 {
         return;
     }
+    if state.show_map && state.app_state == AppState::Playing {
+        crate::ui::world_map::draw_world_map(state, term);
+        return;
+    }
 
     // 1. 3D-projected Lock-On Reticle & Enemy Bar (only while Playing)
     if state.app_state == AppState::Playing {
         if let Some(ti) = state.locked_target_idx {
             if let Some(e) = state.enemies.get(ti).filter(|e| e.alive) {
-                if let Some((sx, sy, _)) = state
-                    .renderer
-                    .project_world_point(e.pos + Vec3::new(0.0, 1.35, 0.0))
-                {
+                if let Some((sx, sy, _)) = state.renderer.project_world_point_to_grid(
+                    e.pos + Vec3::new(0.0, 1.35, 0.0),
+                    w,
+                    h,
+                ) {
                     if sx >= 1 && sx + 1 < w && sy < h {
                         term.draw_text(sx.saturating_sub(1), sy, "[X]", Rgb::GOLD, HUD_BG, true);
                     }
@@ -167,6 +172,13 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
     let dx = w.saturating_sub(dev.len() + 1);
     term.draw_text(dx, 1, &dev, Rgb::ASH, HUD_BG, false);
 
+    // Active debug cheats (F1 menu) so a test session is never mistaken for normal play.
+    let cheats = state.debug.active_tag();
+    if !cheats.is_empty() {
+        let tag = format!("DEBUG: {cheats}");
+        term.draw_text(w.saturating_sub(tag.len() + 1), 2, &tag, Rgb::EMBER, HUD_BG, true);
+    }
+
     let arm_line = format!(
         "ARM: {} [{} {:.1}/{:.0}]",
         state.player.equipped_armor.stats().name,
@@ -177,6 +189,24 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
     let ax = w.saturating_sub(arm_line.len() + 1);
     if ax > res_line.len() + 2 {
         term.draw_text(ax, 2, &arm_line, Rgb::IRON, HUD_BG, false);
+    }
+    // Open-world clock and the map key.
+    if state.world.open_world.is_some() {
+        let hour = state.time_of_day;
+        let sky = if state.weather.storm > 0.5 && state.rain_here() > 0.1 {
+            "Storm"
+        } else if state.rain_here() > 0.15 {
+            "Rain"
+        } else if (6.0..19.0).contains(&hour) {
+            "Day"
+        } else {
+            "Night"
+        };
+        let clock = format!("{sky} {:02}:{:02}  [M] Map", hour as u32, (hour.fract() * 60.0) as u32);
+        let cx = w.saturating_sub(clock.chars().count() + 1);
+        if cx > res_line.len() + 2 && state.auto_save_flash_timer <= 0.05 {
+            term.draw_text(cx, 3, &clock, Rgb::new(220, 200, 150), HUD_BG, false);
+        }
     }
     if state.auto_save_flash_timer > 0.05 {
         let tag = "[AUTO-SAVE]";
@@ -228,9 +258,9 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
             tags.push("STAGGERED");
         }
         let title = if tags.is_empty() {
-            boss.archetype.display_name().to_string()
+            boss.display_name().to_string()
         } else {
-            format!("{} [{}]", boss.archetype.display_name(), tags.join(" | "))
+            format!("{} [{}]", boss.display_name(), tags.join(" | "))
         };
         term.draw_text(bx, by.saturating_sub(1), &title, Rgb::GOLD, HUD_BG, true);
         let ratio = (boss.hp / boss.max_hp.max(1.0)).clamp(0.0, 1.0);
@@ -265,30 +295,62 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
         term.draw_bar(cx, cy, cw, ratio, bar_col, Rgb::DARK_STONE, HUD_BG);
     }
 
-    // 7. Bottom-Left: Symmetrical Right/Left Hand, Trick Form, Active Spell, & Quick Item Belt
+    // 6b. First-Person Bow/Crossbow Aiming Reticle (centered ASCII crosshair)
+    if state.player.is_aiming_ranged && w >= 24 && h >= 12 {
+        let rx = w / 2;
+        let ry = h / 2;
+        let ret_col = Rgb::GOLD;
+        term.draw_text(rx.saturating_sub(3), ry, "- [+] -", ret_col, HUD_BG, true);
+        if ry >= 1 {
+            term.draw_text(rx, ry - 1, "|", Rgb::ASH, HUD_BG, false);
+        }
+        if ry + 1 < h {
+            term.draw_text(rx, ry + 1, "|", Rgb::ASH, HUD_BG, false);
+        }
+        let aim_tag = "FP AIM (+20%)";
+        let ax = rx.saturating_sub(aim_tag.len() / 2);
+        if ry + 3 < h.saturating_sub(2) {
+            term.draw_text(ax, ry + 3, aim_tag, Rgb::PALE_FLAME, HUD_BG, true);
+        }
+    }
+
+    // 7. Bottom-Left: Symmetrical Right/Left Hand, Two-Hand, Trick Form, Active Spell, & Quick Item Belt
     let active_w = state.player.active_weapon();
-    let temper = state.player.active_weapon_temper();
-    let base_w_name = active_w.stats().active_name(state.player.weapon_transformed);
-    let w_name = if temper > 0 {
-        format!("{} +{}", base_w_name, temper)
+    let w_name = if state.player.right_hand_unarmed {
+        "Bare Fists".to_string()
     } else {
-        base_w_name.to_string()
+        let temper = state.player.active_weapon_temper();
+        let base_w_name = active_w.stats().active_name(state.player.weapon_transformed);
+        let two_h = if state.player.is_two_handing_weapon() { " [2H]" } else { "" };
+        if temper > 0 {
+            format!("{} +{}{}", base_w_name, temper, two_h)
+        } else {
+            format!("{}{}", base_w_name, two_h)
+        }
     };
-    let trick_tag = if active_w.is_trick_weapon() {
+    let trick_tag = if !state.player.right_hand_unarmed && active_w.is_trick_weapon() {
         if state.player.weapon_transformed { " [TRICK*]" } else { " [T:TRICK]" }
     } else {
         ""
     };
-    let resin_str = match &state.player.active_resin {
-        Some(r) => format!(" [RESIN {:.0}s]", r.remaining_sec),
-        None => String::new(),
+    let resin_str = if state.player.right_hand_unarmed {
+        String::new()
+    } else {
+        match &state.player.active_resin {
+            Some(r) => format!(" [RESIN {:.0}s]", r.remaining_sec),
+            None => String::new(),
+        }
     };
     let vow_str = if state.player.iron_vow_timer > 0.1 {
         format!(" [VOW {:.0}s]", state.player.iron_vow_timer)
     } else {
         String::new()
     };
-    let lh_label = state.player.active_left_hand().label();
+    let lh_label = if state.player.is_two_handing_weapon() {
+        "2H Grip"
+    } else {
+        state.player.active_left_hand().label()
+    };
     let w_line = format!(
         "R: {}{}{} | L: {}{}",
         w_name, trick_tag, resin_str, lh_label, vow_str
@@ -316,10 +378,17 @@ pub fn draw_hud(state: &GameState, term: &mut TerminalBuffer) {
     term.draw_text(1, h - 1, &i_clip, Rgb::FLASH_WHITE, HUD_BG, false);
 
     // 8. Bottom-Right: Dynamic Controls Legend
+    let is_ranged = !state.player.right_hand_unarmed && active_w.stats().is_ranged;
     let controls = if state.using_gamepad {
-        "[RB]R-Atk [RT]HoldChg [LB+RB]L-Atk [Y]Trick [B]Roll [X]Item [Start]Wardrobe"
+        if is_ranged {
+            "[LB]FP-Aim [RB]Fire [RT]Chg [B]Roll [X]Item [Start]Inv"
+        } else {
+            "[RB]R-Atk [RT]HoldChg [LB+RB]L-Atk [Y]Trick [B]Roll [Start]Inv"
+        }
+    } else if is_ranged {
+        "[L]FP-Aim [J]Fire [K]Chg [X]2H [F]Jump [I]Inv"
     } else {
-        "[J]R-Atk [K]HoldChg [H]L-Atk [F]Jump [T]Trick [G]Spell [I]Wardrobe"
+        "[J]Atk [K]Chg [X]2H [H]L-Atk [F]Jump [T]Trick [N]Lamp [I]Inv"
     };
     let cx = w.saturating_sub(controls.len() + 1);
     if cx > i_clip.len() + 2 {

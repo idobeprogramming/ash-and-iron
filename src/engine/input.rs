@@ -61,10 +61,19 @@ pub struct FrameInput {
     // Equipment / camera / menu edge triggers
     pub swap_primary: bool,
     pub swap_secondary: bool,
+    pub two_hand_toggle: bool,
     pub cycle_item: bool,
     pub toggle_camera: bool,
+    /// Call / dismount the horse (B).
+    pub mount_toggle: bool,
+    /// Open / close the world map (M).
+    pub map_toggle: bool,
+    /// Raise / lower the hand lantern (N).
+    pub lantern_toggle: bool,
     pub menu_toggle: bool,
     pub quit_requested: bool,
+    /// F1 / backtick: toggles the debug / cheat menu.
+    pub debug_menu: bool,
 
     // Menu navigation edge triggers
     pub nav_up: bool,
@@ -105,8 +114,12 @@ struct PrevButtons {
     lock_on: bool,
     swap_primary: bool,
     swap_secondary: bool,
+    two_hand_toggle: bool,
     cycle_item: bool,
     toggle_camera: bool,
+    mount_toggle: bool,
+    map_toggle: bool,
+    lantern_toggle: bool,
     menu_toggle: bool,
     nav_up: bool,
     nav_down: bool,
@@ -481,8 +494,12 @@ impl InputManager {
         let kb_lock = key_down(KeyCode::Tab, 0x09);
         let kb_swap_p = key_down(KeyCode::Char('1'), 0x31);
         let kb_swap_s = key_down(KeyCode::Char('2'), 0x32);
+        let kb_two_hand = key_down(KeyCode::Char('x'), 0x58);
         let kb_cycle_i = key_down(KeyCode::Char('3'), 0x33) || key_down(KeyCode::Char('c'), 0x43);
         let kb_cam_toggle = key_down(KeyCode::Char('v'), 0x56);
+        let kb_mount = key_down(KeyCode::Char('b'), 0x42);
+        let kb_map = key_down(KeyCode::Char('m'), 0x4D);
+        let kb_lantern = key_down(KeyCode::Char('n'), 0x4E);
         let kb_menu = key_down(KeyCode::Esc, 0x1B) || key_down(KeyCode::Char('i'), 0x49);
 
         for k in &kb_edges {
@@ -522,6 +539,7 @@ impl InputManager {
         let cur_lock = gp_lock || kb_lock;
         let cur_swap_p = gp_swap_p || kb_swap_p;
         let cur_swap_s = gp_swap_s || kb_swap_s;
+        let cur_two_hand = kb_two_hand;
         let cur_cycle_i = gp_cycle_i || kb_cycle_i;
         let cur_cam_toggle = kb_cam_toggle;
         let cur_menu = gp_menu || kb_menu;
@@ -543,8 +561,12 @@ impl InputManager {
         frame.lock_on = cur_lock && !self.prev.lock_on;
         frame.swap_primary = cur_swap_p && !self.prev.swap_primary;
         frame.swap_secondary = cur_swap_s && !self.prev.swap_secondary;
+        frame.two_hand_toggle = cur_two_hand && !self.prev.two_hand_toggle;
         frame.cycle_item = cur_cycle_i && !self.prev.cycle_item;
         frame.toggle_camera = cur_cam_toggle && !self.prev.toggle_camera;
+        frame.mount_toggle = kb_mount && !self.prev.mount_toggle;
+        frame.map_toggle = kb_map && !self.prev.map_toggle;
+        frame.lantern_toggle = kb_lantern && !self.prev.lantern_toggle;
         frame.menu_toggle = cur_menu && !self.prev.menu_toggle;
 
         // Souls-like B / Space behavior: instant press triggers Dodge Roll,
@@ -584,6 +606,9 @@ impl InputManager {
         frame.nav_right = (gp_nav_right && !self.prev.nav_right) || kb_nav_right;
         frame.confirm = (gp_interact && !self.prev.interact) || kb_confirm;
         frame.cancel = (gp_dodge && !self.prev.dodge) || kb_cancel;
+        frame.debug_menu = kb_edges
+            .iter()
+            .any(|k| matches!(k, KeyCode::F(1) | KeyCode::Char('`')));
 
         // Populate Souls-like input buffer
         if frame.light_attack {
@@ -620,8 +645,12 @@ impl InputManager {
         self.prev.lock_on = cur_lock;
         self.prev.swap_primary = cur_swap_p;
         self.prev.swap_secondary = cur_swap_s;
+        self.prev.two_hand_toggle = cur_two_hand;
         self.prev.cycle_item = cur_cycle_i;
         self.prev.toggle_camera = cur_cam_toggle;
+        self.prev.mount_toggle = kb_mount;
+        self.prev.map_toggle = kb_map;
+        self.prev.lantern_toggle = kb_lantern;
         self.prev.menu_toggle = cur_menu;
         self.prev.nav_up = gp_nav_up;
         self.prev.nav_down = gp_nav_down;

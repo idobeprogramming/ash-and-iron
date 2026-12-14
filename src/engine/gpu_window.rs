@@ -2,7 +2,6 @@
 //! full GPU Compute Ray Tracing and direct-to-swapchain 8x16 ASCII rendering
 //! with zero ConPTY overhead and full gamepad + keyboard support.
 
-use crate::engine::font8x16::{GLYPH_H, GLYPH_W};
 use crate::engine::gpu_rt::GpuRayTracer;
 use crate::engine::input::{FrameInput, InputManager};
 use crate::engine::terminal::{Cell, Rgb, TerminalBuffer};
@@ -37,14 +36,24 @@ struct GpuWindowApp {
     surface: Option<wgpu::Surface<'static>>,
     surface_cfg: Option<wgpu::SurfaceConfiguration>,
     gpu: Option<GpuRayTracer>,
-    cell_scale: u32, // 1 => 8x16 px per char, 2 => 16x32 px per char
+    last_res_level: u8,
+    last_ui_scale: u8,
+    /// 3D scene grid (render resolution); `overlay_term` is the separate HUD/menu grid (UI scale).
+    scene_cols: usize,
+    scene_rows: usize,
     init_error: Option<String>,
 }
 
 impl GpuWindowApp {
     fn new(state: GameState, max_fps: u32) -> Self {
-        let init_cols = (INIT_WIN_W / GLYPH_W) as usize;
-        let init_rows = (INIT_WIN_H / GLYPH_H) as usize;
+        let init_res = state.save_data.resolution_level;
+        let init_ui = state.save_data.ui_scale_level;
+        let (cw, ch) = crate::engine::raytracer::resolution_cell_px(init_res);
+        let init_cols = (INIT_WIN_W / cw).max(60) as usize;
+        let init_rows = (INIT_WIN_H / ch).max(24) as usize;
+        let (ucw, uch) = crate::engine::raytracer::ui_scale_cell_px(init_ui);
+        let ui_cols = (INIT_WIN_W / ucw).max(60) as usize;
+        let ui_rows = (INIT_WIN_H / uch).max(24) as usize;
         let max_frame_dur = if max_fps > 0 {
             Some(Duration::from_secs_f64(1.0 / max_fps as f64))
         } else {
@@ -53,7 +62,7 @@ impl GpuWindowApp {
         Self {
             state,
             input_mgr: InputManager::new(),
-            overlay_term: TerminalBuffer::new(init_cols, init_rows),
+            overlay_term: TerminalBuffer::new(ui_cols, ui_rows),
             max_fps,
             max_frame_dur,
             last_time: Instant::now(),
@@ -62,15 +71,24 @@ impl GpuWindowApp {
             surface: None,
             surface_cfg: None,
             gpu: None,
-            cell_scale: 1,
+            last_res_level: init_res,
+            last_ui_scale: init_ui,
+            scene_cols: init_cols,
+            scene_rows: init_rows,
             init_error: None,
         }
     }
 
     fn cell_px(&self) -> (u32, u32) {
-        (GLYPH_W * self.cell_scale, GLYPH_H * self.cell_scale)
+        crate::engine::raytracer::resolution_cell_px(self.state.save_data.resolution_level)
     }
 
+    fn ui_cell_px(&self) -> (u32, u32) {
+        crate::engine::raytracer::ui_scale_cell_px(self.state.save_data.ui_scale_level)
+    }
+
+    /// Fits both grids to the window: the 3D scene grid (render resolution) and the HUD/menu
+    /// grid (UI scale) are sized independently.
     fn sync_grid_to_surface(&mut self) {
         let Some(ref cfg) = self.surface_cfg else {
             return;
@@ -78,10 +96,16 @@ impl GpuWindowApp {
         let (cw, ch) = self.cell_px();
         let cols = (cfg.width / cw).max(60) as usize;
         let rows = (cfg.height / ch).max(24) as usize;
-        self.overlay_term.resize_if_needed(cols, rows);
+        let (ucw, uch) = self.ui_cell_px();
+        let ui_cols = (cfg.width / ucw).max(60) as usize;
+        let ui_rows = (cfg.height / uch).max(24) as usize;
+        self.scene_cols = cols;
+        self.scene_rows = rows;
+        self.overlay_term.resize_if_needed(ui_cols, ui_rows);
         self.state.renderer.resize(cols, rows);
         if let Some(ref mut gpu) = self.gpu {
             gpu.resize_grid(cols, rows);
+            gpu.resize_ui_grid(ui_cols, ui_rows);
         }
     }
 
@@ -136,6 +160,14 @@ impl GpuWindowApp {
             return;
         }
 
+        if self.state.save_data.resolution_level != self.last_res_level
+            || self.state.save_data.ui_scale_level != self.last_ui_scale
+        {
+            self.last_res_level = self.state.save_data.resolution_level;
+            self.last_ui_scale = self.state.save_data.ui_scale_level;
+            self.sync_grid_to_surface();
+        }
+
         let (Some(ref surface), Some(ref cfg), Some(ref mut gpu)) =
             (&self.surface, &self.surface_cfg, &mut self.gpu)
         else {
@@ -145,9 +177,7 @@ impl GpuWindowApp {
             return;
         }
 
-        let cols = self.overlay_term.width;
-        let rows = self.overlay_term.height;
-        let env = self.state.prepare_gpu_frame(cols, rows);
+        let env = self.state.prepare_gpu_frame(self.scene_cols, self.scene_rows);
 
         // Clear transparent overlay buffer and draw HUD + menus on CPU (only ~5% cells)
         self.overlay_term.back.fill(Cell {
@@ -164,15 +194,19 @@ impl GpuWindowApp {
         }
         draw_overlays(&self.state, &mut self.overlay_term);
 
-        let menu_dim = match self.state.app_state {
-            AppState::Title | AppState::ProfileSelect => Some(0.55),
-            AppState::SpikeTombMenu | AppState::NpcDialogue | AppState::Victory => Some(0.45),
-            AppState::Dead => Some(0.30),
-            // Live 3D character previews stay at full brightness.
-            AppState::Playing
-            | AppState::SpikeTombAnim
-            | AppState::Inventory
-            | AppState::CharacterCreation => None,
+        let menu_dim = if self.state.debug.open {
+            Some(0.45)
+        } else {
+            match self.state.app_state {
+                AppState::Title | AppState::ProfileSelect => Some(0.55),
+                AppState::SpikeTombMenu | AppState::NpcDialogue | AppState::Victory => Some(0.45),
+                AppState::Dead => Some(0.30),
+                // Live 3D character previews stay at full brightness.
+                AppState::Playing
+                | AppState::SpikeTombAnim
+                | AppState::Inventory
+                | AppState::CharacterCreation => None,
+            }
         };
 
         let frame = match surface.get_current_texture() {
@@ -193,13 +227,16 @@ impl GpuWindowApp {
         let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let (cw, ch) = (GLYPH_W * self.cell_scale, GLYPH_H * self.cell_scale);
+        let (cw, ch) = crate::engine::raytracer::resolution_cell_px(self.state.save_data.resolution_level);
+        let (ucw, uch) = crate::engine::raytracer::ui_scale_cell_px(self.state.save_data.ui_scale_level);
         gpu.render_to_surface(
             &view,
             cfg.width,
             cfg.height,
             cw,
             ch,
+            ucw,
+            uch,
             &self.state.rt_scene,
             self.state.camera.pos,
             self.state.camera.target,
@@ -275,6 +312,8 @@ impl ApplicationHandler for GpuWindowApp {
                 return;
             }
         };
+        self.state
+            .configure_gpu_stream_budget(gpu.static_pool_budget());
 
         let caps = surface.get_capabilities(&adapter);
         let format = caps
@@ -366,17 +405,15 @@ impl ApplicationHandler for GpuWindowApp {
                                 return;
                             }
                             WKey::Equal | WKey::NumpadAdd => {
-                                if self.cell_scale < 2 {
-                                    self.cell_scale += 1;
-                                    self.sync_grid_to_surface();
-                                }
+                                self.state.cycle_resolution_level(1);
+                                self.last_res_level = self.state.save_data.resolution_level;
+                                self.sync_grid_to_surface();
                                 return;
                             }
                             WKey::Minus | WKey::NumpadSubtract => {
-                                if self.cell_scale > 1 {
-                                    self.cell_scale -= 1;
-                                    self.sync_grid_to_surface();
-                                }
+                                self.state.cycle_resolution_level(-1);
+                                self.last_res_level = self.state.save_data.resolution_level;
+                                self.sync_grid_to_surface();
                                 return;
                             }
                             _ => {}
@@ -432,6 +469,8 @@ fn map_winit_key(vk: WKey) -> Option<CtKey> {
         WKey::ArrowDown => Some(CtKey::Down),
         WKey::ArrowLeft => Some(CtKey::Left),
         WKey::ArrowRight => Some(CtKey::Right),
+        WKey::F1 => Some(CtKey::F(1)),
+        WKey::Backquote => Some(CtKey::Char('`')),
         _ => None,
     }
 }

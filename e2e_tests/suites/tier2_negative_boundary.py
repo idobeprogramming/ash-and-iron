@@ -52,7 +52,7 @@ class TestTier2F1CliBoundaries(AshAndIronTestCase):
         self.assertEqual(r1.returncode, 0, r1.stderr)
         self.assertEqual(r2.returncode, 0, r2.stderr)
         _, state = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(state["world"]["discovered_tombs"], [True] + [False] * 15)
 
 
 class TestTier2F2RayTracingBoundaries(AshAndIronTestCase):
@@ -884,6 +884,10 @@ class TestTier2F12PlayerBoundaries(AshAndIronTestCase):
                 {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
                 {"action": "ApproachLandmark", "target": "HollowHusk"},
                 {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
             ],
             reset_save=False,
         )
@@ -969,6 +973,8 @@ class TestTier2F13EnemyBoundaries(AshAndIronTestCase):
                 {"action": "Press", "button": "DPadRight"},
                 {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
                 {"action": "ApproachLandmark", "target": "AshHound"},
+                {"action": "Press", "button": "RB"},
+                {"action": "Wait", "duration_ms": 700},
                 {"action": "WaitForEnemyAttack", "enemy": "AshHound", "attack_kind": "melee", "lead_ms": 64},
                 {"action": "Press", "button": "RT"},
                 {"action": "Wait", "duration_ms": 200},
@@ -1146,20 +1152,20 @@ class TestTier2F15SaveAndUiBoundaries(AshAndIronTestCase):
     def test_t2_f15_01_corrupted_json_save_recovers_gracefully(self) -> None:
         self.session.save_path.write_text("{corrupt_json:::", encoding="utf-8")
         _, st = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 15)
         self.assertEqual(st["player"]["level"], 1)
 
     def test_t2_f15_02_empty_zero_byte_save_recovers_gracefully(self) -> None:
         self.session.save_path.write_text("", encoding="utf-8")
         _, st = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 15)
 
     def test_t2_f15_03_missing_save_file_initializes_defaults(self) -> None:
         if self.session.save_path.exists():
             self.session.save_path.unlink()
         _, st = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
         self.assertEqual(st["app_state"], "Playing")
-        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 15)
 
     def test_t2_f15_04_out_of_bounds_save_indices_sanitized_safely(self) -> None:
         bad_save = {

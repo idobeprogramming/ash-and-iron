@@ -28,6 +28,19 @@ ZONES: tuple[str, ...] = (
     "CalderaCastle",
     "AbyssalGaol",
     "CalderaThrone",
+    "AshenvaleTown",
+    "WhisperingWoods",
+    "MirewatchHamlet",
+    "IronhearthCamp",
+    "RootboundBarrow",
+    "SunkenAqueduct",
+    "ClockworkSpire",
+    "BelfryApex",
+    "CanopyHollow",
+    "BlackironMines",
+    "SunkenCathedral",
+    "AureliaSanctum",
+    "AshenUnderdark",
 )
 
 OPEN_AREAS: tuple[str, ...] = (
@@ -36,6 +49,10 @@ OPEN_AREAS: tuple[str, ...] = (
     "WindsweptGraveyard",
     "SunkenBasin",
     "GrandViaduct",
+    "AshenvaleTown",
+    "WhisperingWoods",
+    "MirewatchHamlet",
+    "IronhearthCamp",
 )
 
 DUNGEONS: tuple[str, ...] = (
@@ -48,6 +65,15 @@ DUNGEONS: tuple[str, ...] = (
     "CinderTrench",
     "CalderaCastle",
     "AbyssalGaol",
+    "RootboundBarrow",
+    "SunkenAqueduct",
+    "ClockworkSpire",
+    "BelfryApex",
+    "CanopyHollow",
+    "BlackironMines",
+    "SunkenCathedral",
+    "AureliaSanctum",
+    "AshenUnderdark",
 )
 
 TOMBS: tuple[str, ...] = (
@@ -59,6 +85,14 @@ TOMBS: tuple[str, ...] = (
     "ViaductTomb",
     "CalderaTomb",
     "ArchiveTomb",
+    "AshenvaleTavernTomb",
+    "MirewatchTavernTomb",
+    "IronhearthTavernTomb",
+    "SunkenAqueductTomb",
+    "ClockworkBelfryTomb",
+    "BlackironSmelterTomb",
+    "SunkenCloisterTomb",
+    "UnderdarkMonolithTomb",
 )
 
 SHORTCUTS: tuple[str, ...] = (
@@ -71,6 +105,15 @@ SHORTCUTS: tuple[str, ...] = (
     "CalderaMineLift",
     "VolcanoInnerGate",
     "GaolViaductGate",
+    "AshenvaleWellLift",
+    "RootboundCellarHatch",
+    "CatacombDrainSluice",
+    "CanopyRootTunnel",
+    "GlacialRootLift",
+    "BlackironMineLift",
+    "ClockworkSkyCageLift",
+    "QuarryBastionGate",
+    "DeepPantheonLift",
 )
 
 WEAPON_CATEGORIES: tuple[str, ...] = (
@@ -101,9 +144,28 @@ BOSS_WEAPONS: dict[str, str] = {
     "UmbralStiletto": "Dagger",
     "OssuaryGreathammer": "GreatHammer",
     "GreatswordOfThePaleFlame": "Greatsword",
+    "CalderaTwinEdge": "Greatsword",
 }
 
-ALL_WEAPONS: dict[str, str] = {**BASE_WEAPONS, **BOSS_WEAPONS}
+EXTRA_WEAPONS: dict[str, str] = {
+    "ParryingMisericorde": "Dagger",
+    "GlacialIcepick": "Dagger",
+    "ObsidianKris": "Dagger",
+    "ThornedBloodWhip": "Whip",
+    "CinderFlameWhip": "Whip",
+    "PaleAbyssalLash": "Whip",
+    "HuntersShortbow": "RangedBow",
+    "RepeatingCrossbow": "ArcaneCrossbow",
+    "FrostpeakLongbow": "RangedBow",
+    "BlackIronGreatbow": "RangedBow",
+    "VolcanicSiegeArbalest": "ArcaneCrossbow",
+    "SawCleaver": "StraightSword",
+    "TombstoneHammer": "StraightSword",
+    "BurialScythe": "Polearm",
+    "ThreadedIronCane": "Whip",
+}
+
+ALL_WEAPONS: dict[str, str] = {**BASE_WEAPONS, **BOSS_WEAPONS, **EXTRA_WEAPONS}
 
 WEAPON_DISPLAY_NAMES: dict[str, str] = {
     "ForgottenBlade": "Forgotten Blade",
@@ -121,6 +183,22 @@ WEAPON_DISPLAY_NAMES: dict[str, str] = {
     "UmbralStiletto": "Umbral Stiletto",
     "OssuaryGreathammer": "Ossuary Greathammer",
     "GreatswordOfThePaleFlame": "Greatsword of the Pale Flame",
+    "ParryingMisericorde": "Parrying Misericorde",
+    "GlacialIcepick": "Glacial Icepick",
+    "ObsidianKris": "Obsidian Kris",
+    "ThornedBloodWhip": "Thorned Blood Whip",
+    "CinderFlameWhip": "Cinder Flame Whip",
+    "PaleAbyssalLash": "Pale Abyssal Lash",
+    "HuntersShortbow": "Hunter's Shortbow",
+    "RepeatingCrossbow": "Repeating Crossbow",
+    "FrostpeakLongbow": "Frostpeak Longbow",
+    "BlackIronGreatbow": "Black Iron Greatbow",
+    "VolcanicSiegeArbalest": "Volcanic Siege Arbalest",
+    "SawCleaver": "Saw Cleaver",
+    "TombstoneHammer": "Tombstone Hammer",
+    "BurialScythe": "Burial Scythe",
+    "CalderaTwinEdge": "Caldera Twin-Edge",
+    "ThreadedIronCane": "Threaded Iron Cane",
 }
 
 ITEMS: tuple[str, ...] = (
@@ -142,9 +220,17 @@ STANDARD_ENEMIES: tuple[str, ...] = (
     "BloodFlagellant",
     "BlackIronKnight",
     "ShadowStalker",
+    "RootboundWraith",
+    "PlagueAcolyte",
+    "ClockworkSentinel",
+    "CanopySporeling",
+    "ForgeGolem",
+    "FrostRevenant",
+    "CathedralCantor",
+    "AbyssalStarborn",
 )
 
-BOSSES: tuple[str, ...] = ("Syrith", "Malakor", "Vaelor", "Ignis")
+BOSSES: tuple[str, ...] = ("Syrith", "Malakor", "Vaelor", "Ignis", "Ferrum", "Aurelia")
 
 APP_STATES: tuple[str, ...] = (
     "Title",
@@ -450,12 +536,12 @@ def validate_dump_state(data: dict[str, Any]) -> None:
     ):
         if wkey not in world:
             raise AssertionError(f"Missing world.{wkey}")
-    if world["total_tombs"] != 8 or len(world["discovered_tombs"]) != 8:
-        raise AssertionError(f"Expected 8 Spike Tombs, got {world['total_tombs']} / {len(world['discovered_tombs'])}")
-    if len(world["unlocked_shortcuts"]) != 9:
-        raise AssertionError(f"Expected 9 shortcuts, got {len(world['unlocked_shortcuts'])}")
-    if len(world["defeated_bosses"]) != 4:
-        raise AssertionError(f"Expected 4 bosses, got {len(world['defeated_bosses'])}")
+    if world["total_tombs"] != 16 or len(world["discovered_tombs"]) != 16:
+        raise AssertionError(f"Expected 16 Spike Tombs, got {world['total_tombs']} / {len(world['discovered_tombs'])}")
+    if len(world["unlocked_shortcuts"]) != 18:
+        raise AssertionError(f"Expected 18 shortcuts, got {len(world['unlocked_shortcuts'])}")
+    if len(world["defeated_bosses"]) != 6:
+        raise AssertionError(f"Expected 6 bosses, got {len(world['defeated_bosses'])}")
     _assert_finite(world["flashbang_room_light_timer_s"], "world.flashbang_room_light_timer_s")
     _assert_finite(world["flash_light_intensity"], "world.flash_light_intensity")
     _assert_finite(world["ambient_luminance"], "world.ambient_luminance")

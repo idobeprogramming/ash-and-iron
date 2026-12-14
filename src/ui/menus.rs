@@ -5,10 +5,16 @@
 use crate::engine::raytracer::{RtMode, RtQuality};
 use crate::engine::terminal::{Rgb, TerminalBuffer};
 use crate::game::state::{AppState, GameState};
-use crate::game::weapons::{temper_cost, MAX_TEMPER_LEVEL};
+use crate::game::weapons::temper_cost;
 
 const PANEL_BG: Rgb = Rgb::new(12, 10, 14);
 const SELECT_BG: Rgb = Rgb::new(42, 18, 22);
+
+/// `[###----]` slider for preset `lvl` of `n`.
+fn slider_bar(lvl: usize, n: usize) -> String {
+    let filled = lvl.min(n.saturating_sub(1)) + 1;
+    format!("[{}{}]", "#".repeat(filled), "-".repeat(n - filled))
+}
 
 /// Draws `text` clipped to `max_w` columns so it can never spill over a panel border.
 #[allow(clippy::too_many_arguments)]
@@ -29,6 +35,9 @@ pub fn draw_overlays(state: &GameState, term: &mut TerminalBuffer) {
         AppState::Dead => draw_death_overlay(state, term),
         AppState::Victory => draw_victory_overlay(state, term),
         AppState::Playing => {}
+    }
+    if state.debug.open {
+        crate::ui::debug_overlay::draw_debug_menu(state, term);
     }
 }
 
@@ -566,7 +575,7 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
     let w_count = state.player.unlocked_weapons.len().max(1);
     let chosen_w = state.player.unlocked_weapons[state.tomb_sub_cursor % w_count];
     let w_lvl = state.player.temper_levels[chosen_w.index()];
-    let temper_line = if let Some(cost) = temper_cost(w_lvl) {
+    let temper_line = if let Some(cost) = crate::game::weapons::weapon_temper_cost(chosen_w, w_lvl) {
         format!(
             "Temper Armament  < {} +{} > ({} {}, {} Ash)",
             chosen_w.stats().name,
@@ -576,7 +585,7 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
             cost.ash
         )
     } else {
-        format!("Temper Armament  < {} +{} > (MAX +{})", chosen_w.stats().name, w_lvl, MAX_TEMPER_LEVEL)
+        format!("Temper Armament  < {} +{} > (MAX +{})", chosen_w.stats().name, w_lvl, chosen_w.max_temper())
     };
 
     let infs = crate::game::weapons::WeaponInfusion::ALL;
@@ -664,33 +673,54 @@ fn draw_spike_tomb_menu(state: &GameState, term: &mut TerminalBuffer) {
 }
 
 fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
-    use crate::game::armors::ArmorSlot;
+    use crate::game::armors::{compute_roll_tier, ArmorSlot, RollTier};
+    use crate::game::player::Player;
     use crate::game::shields::HandEquipment;
 
     let w = term.width;
     let h = term.height;
 
+    const TAB_BAR_BG: Rgb = Rgb::new(22, 18, 26);
+    const DIVIDER_FG: Rgb = Rgb::new(72, 62, 74);
+    const GOOD_FG: Rgb = Rgb::new(115, 225, 130);
+    const BAD_FG: Rgb = Rgb::new(235, 105, 95);
+    const ACCENT_FG: Rgb = Rgb::new(135, 205, 240);
+
     // Leave LEFT HALF completely open & undimmed for the LIVE 360-degree 3D Character Preview!
     let preview_w = (w * 42 / 100).max(20).min(w.saturating_sub(42));
     let bx = preview_w + 1;
     let box_w = w.saturating_sub(bx + 1).max(38);
-    let box_h = h.saturating_sub(2).min(30).max(18);
+    let box_h = h.saturating_sub(2).min(38).max(18);
     let by = h.saturating_sub(box_h) / 2;
+    let inner_w = box_w.saturating_sub(4);
 
-    // Minimal floating caption under the live 3D character on the LEFT half
+    // Floating character preview header & footer on the LEFT half
     let comb = state.player.combined_armor_stats();
-    let cap1 = format!("LIVE 3D PREVIEW - {}", state.save_data.profile_name);
+    let cap1 = format!(
+        "LIVE 3D PREVIEW - {}  Lv.{}",
+        state.save_data.profile_name, state.player.level
+    );
+    let cap_sub = format!(
+        "{} | {} Ash",
+        state.player.zone.display_name(),
+        state.player.ash
+    );
+    let spin_lbl = if state.inv_auto_spin { "ON" } else { "OFF" };
     let cap2 = format!(
-        "[A/D] Rotate 360 | Shine:{:.0}% | Cape:{}",
-        comb.avg_shininess * 100.0,
+        "[V] Flip 180 | [T] Spin:{} | Cape:{}",
+        spin_lbl,
         state.player.armor_loadout.cape.stats().name
     );
-    let cap1_c: String = cap1.chars().take(preview_w.saturating_sub(2)).collect();
-    let cap2_c: String = cap2.chars().take(preview_w.saturating_sub(2)).collect();
-    term.draw_text(2, 1, &cap1_c, Rgb::GOLD, PANEL_BG, true);
-    term.draw_text(2, h.saturating_sub(2), &cap2_c, Rgb::PALE_FLAME, PANEL_BG, false);
+    let left_max = preview_w.saturating_sub(2);
+    put(term, 2, 1, left_max, &cap1, Rgb::GOLD, PANEL_BG, true);
+    if h > 6 {
+        put(term, 2, 2, left_max, &cap_sub, Rgb::ASH, PANEL_BG, false);
+    }
+    put(term, 2, h.saturating_sub(2), left_max, &cap2, Rgb::PALE_FLAME, PANEL_BG, false);
 
-    // Right-half Equipment, Modular Wardrobe, Capes & Ray Tracing Panel
+    // Right-half Equipment, Items, Status & Settings Panel
+    let tab_name = GameState::INV_TABS.get(state.inv_tab).copied().unwrap_or("INVENTORY");
+    let panel_title = format!("INVENTORY - {}", tab_name);
     term.draw_box(
         bx,
         by,
@@ -698,11 +728,11 @@ fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
         box_h,
         Rgb::IRON,
         PANEL_BG,
-        Some("WARDROBE, HANDS, CAPES & RT"),
+        Some(&panel_title),
     );
 
-    // Tab strip (10 tabs): scrolls so the active tab is always visible on narrow screens.
-    let tab_room = box_w.saturating_sub(4);
+    // Tab strip (12 tabs): scrolls so the active tab is always visible, with bright pill highlight.
+    let tab_room = inner_w;
     let tabs: Vec<String> = GameState::INV_TABS
         .iter()
         .enumerate()
@@ -719,61 +749,79 @@ fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
     while first < state.inv_tab && width_from(first, state.inv_tab) + 2 > tab_room {
         first += 1;
     }
-    let mut strip = String::new();
-    if first > 0 {
-        strip.push('<');
+    term.fill_rect(bx + 2, by + 1, tab_room, 1, TAB_BAR_BG);
+    let mut tx = bx + 2;
+    let max_tx = bx + 2 + tab_room;
+    if first > 0 && tx < max_tx {
+        term.draw_text(tx, by + 1, "<", Rgb::EMBER, TAB_BAR_BG, true);
+        tx += 1;
     }
     let mut last = first;
     for (ti, t) in tabs.iter().enumerate().skip(first) {
-        if strip.len() + t.len() + 1 > tab_room {
+        let reserve_right = if ti + 1 < tabs.len() { 1 } else { 0 };
+        if tx + t.len() + reserve_right > max_tx {
             break;
         }
-        strip.push_str(t);
+        let is_active = ti == state.inv_tab;
+        let tfg = if is_active { Rgb::GOLD } else { Rgb::ASH };
+        let tbg = if is_active { SELECT_BG } else { TAB_BAR_BG };
+        term.draw_text(tx, by + 1, t, tfg, tbg, is_active);
+        tx += t.len();
         last = ti;
     }
-    if last + 1 < tabs.len() {
-        strip.push('>');
+    if last + 1 < tabs.len() && tx < max_tx {
+        term.draw_text(max_tx - 1, by + 1, ">", Rgb::EMBER, TAB_BAR_BG, true);
     }
-    term.fill_rect(bx + 2, by + 1, tab_room, 1, SELECT_BG);
-    term.draw_text(bx + 2, by + 1, &strip, Rgb::GOLD, SELECT_BG, true);
 
-    // Combined stat summary bar
+    // Combined stat summary bar with color-coded roll tier
     let cur_load = state.player.current_equip_load();
     let max_load = state.player.max_equip_load();
     let roll_tier = state.player.roll_tier();
+    let roll_fg = match roll_tier {
+        RollTier::Fast => GOOD_FG,
+        RollTier::Mid => Rgb::GOLD,
+        RollTier::Fat => BAD_FG,
+    };
     let stat_bar = format!(
-        "LD:{:.1}/{:.0}[{}] DEF:{:.0}% EL:{:.0}% PS:{:.0} SHINE:{:.0}%",
+        "HP:{:.0}/{:.0} FP:{:.0}/{:.0} LD:{:.1}/{:.0}[{}] DEF:{:.0}% PS:{:.0}",
+        state.player.hp,
+        state.player.max_hp,
+        state.player.fp,
+        state.player.max_fp,
         cur_load,
         max_load,
         roll_tier.label(),
         comb.phys_def * 100.0,
-        comb.elem_def * 100.0,
         state.player.max_poise,
-        comb.avg_shininess * 100.0,
     );
-    let stat_c: String = stat_bar.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + 2, &stat_c, Rgb::ASH, PANEL_BG, false);
+    put(term, bx + 2, by + 2, inner_w, &stat_bar, roll_fg, PANEL_BG, false);
 
     // Active loadout strip
     let load_bar = format!(
-        "R:{} | L:{} | CP:{}",
-        state.player.active_weapon().stats().name,
-        state.player.active_left_hand().label(),
+        "R:{} | L:{} | C:{}",
+        state.player.active_right_hand_label(),
+        if state.player.is_two_handing_weapon() {
+            "2H Grip"
+        } else {
+            state.player.active_left_hand().label()
+        },
         state.player.armor_loadout.cape.stats().name,
     );
-    let load_c: String = load_bar.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + 3, &load_c, Rgb::PALE_FLAME, PANEL_BG, false);
+    put(term, bx + 2, by + 3, inner_w, &load_bar, Rgb::PALE_FLAME, PANEL_BG, false);
 
     let list_top = by + 5;
-    let max_visible = box_h.saturating_sub(9).max(4);
+    let inspector_sep = by + box_h - 5;
+    let max_visible = inspector_sep.saturating_sub(list_top).max(3);
     let lh_opts = state.left_hand_inventory_options();
     let total_rows = match state.inv_tab {
-        0 => state.player.unlocked_weapons.len(),
+        0 => state.player.unlocked_weapons.len() + 1,
         1 => lh_opts.len(),
         2..=6 => state.player.unlocked_armors.len(),
         7 => state.player.unlocked_capes.len(),
         8 => state.player.unlocked_spells.len(),
-        9 => 2,
+        9 => state.player.item_belt.slots.len(),
+        10 => 0, // Status sheet renders directly
+        11 => crate::game::state::SETTINGS_ROWS,
         _ => 0,
     };
     let cursor = if total_rows == 0 {
@@ -787,110 +835,550 @@ fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
         0
     };
 
-    if total_rows == 0 {
+    // Section divider with range / count indicator
+    let sec_label = if state.inv_tab == 10 {
+        format!(" CHARACTER STATUS - {} ", state.save_data.profile_name)
+    } else if state.inv_tab == 11 {
+        " GRAPHICS, CAMERA & PREVIEW SETTINGS ".to_string()
+    } else if total_rows == 0 {
+        format!(" {} (0 unlocked) ", tab_name)
+    } else {
+        let end_vis = (scroll + max_visible).min(total_rows);
+        format!(" {} ({}-{} of {}) ", tab_name, scroll + 1, end_vis, total_rows)
+    };
+    let mut div_line = String::with_capacity(inner_w);
+    div_line.push_str("--");
+    div_line.push_str(&sec_label);
+    while div_line.len() < inner_w {
+        div_line.push('-');
+    }
+    put(term, bx + 2, by + 4, inner_w, &div_line, DIVIDER_FG, PANEL_BG, false);
+
+    // Main content area: Status sheet (tab 10) vs Scrollable List (all other tabs)
+    if state.inv_tab == 10 {
+        let p = &state.player;
+        let bosses_defeated = state.defeated_bosses.iter().filter(|&&b| b).count();
+        let tombs_lit = state.discovered_tombs.iter().filter(|&&b| b).count();
+        let chests_opened = state.opened_chests.iter().filter(|&&b| b).count();
+        let shortcuts_open = state.unlocked_shortcuts.iter().filter(|&&b| b).count();
+        let att_max = Player::calc_attunement_slots(p.mnd);
+        let status_lines: [(&str, String, Rgb); 11] = [
+            (
+                "PROFILE ",
+                format!("Lv.{}  {}  |  Ash: {}", p.level, p.zone.display_name(), p.ash),
+                Rgb::GOLD,
+            ),
+            (
+                "VITALS  ",
+                format!(
+                    "HP {:.0}/{:.0} | FP {:.0}/{:.0} | ST {:.0}/{:.0}",
+                    p.hp, p.max_hp, p.fp, p.max_fp, p.stamina, p.max_stamina
+                ),
+                Rgb::PALE_FLAME,
+            ),
+            (
+                "STATS 1 ",
+                format!(
+                    "VIG:{:<2}  MND:{:<2}  END:{:<2}  STR:{:<2}",
+                    p.vit, p.mnd, p.end, p.str_stat
+                ),
+                Rgb::ASH,
+            ),
+            (
+                "STATS 2 ",
+                format!(
+                    "DEX:{:<2}  INT:{:<2}  FTH:{:<2}  ARC:{:<2}",
+                    p.dex, p.int, p.fth, p.arc
+                ),
+                Rgb::ASH,
+            ),
+            (
+                "OFFENSE ",
+                format!(
+                    "R-Hand DMG:{:.0} | Attune:{}/{} | Shine:{:.0}%",
+                    p.weapon_damage(p.active_weapon()),
+                    p.attuned_spells.len(),
+                    att_max,
+                    comb.avg_shininess * 100.0
+                ),
+                ACCENT_FG,
+            ),
+            (
+                "DEFENSE ",
+                format!(
+                    "Phys:{:.0}% | Elem:{:.0}% | Poise:{:.0} | Roll:{}",
+                    comb.phys_def * 100.0,
+                    comb.elem_def * 100.0,
+                    p.max_poise,
+                    roll_tier.label()
+                ),
+                roll_fg,
+            ),
+            (
+                "UPGRADES",
+                format!(
+                    "Shards:{} | Large:{} | Chunks:{} | Slabs:{}",
+                    p.black_iron_shards,
+                    p.large_iron_shards,
+                    p.black_iron_chunks,
+                    p.pale_ash_slabs
+                ),
+                Rgb::EMBER,
+            ),
+            (
+                "ARSENAL ",
+                format!(
+                    "Weapons:{} | Armors:{} | Capes:{} | Spells:{}",
+                    p.unlocked_weapons.len(),
+                    p.unlocked_armors.len(),
+                    p.unlocked_capes.len(),
+                    p.unlocked_spells.len()
+                ),
+                Rgb::ASH,
+            ),
+            (
+                "WORLD 1 ",
+                format!(
+                    "Bosses:{}/{} | Tombs Lit:{}/{}",
+                    bosses_defeated,
+                    state.defeated_bosses.len(),
+                    tombs_lit,
+                    state.discovered_tombs.len()
+                ),
+                GOOD_FG,
+            ),
+            (
+                "WORLD 2 ",
+                format!(
+                    "Chests:{}/{} | Shortcuts:{}/{}",
+                    chests_opened,
+                    state.opened_chests.len(),
+                    shortcuts_open,
+                    state.unlocked_shortcuts.len()
+                ),
+                GOOD_FG,
+            ),
+            (
+                "TAVERNS ",
+                format!(
+                    "Inn Rooms Unlocked:{}/{}",
+                    state.unlocked_tavern_rooms.iter().filter(|&&b| b).count(),
+                    state.unlocked_tavern_rooms.len()
+                ),
+                Rgb::PALE_FLAME,
+            ),
+        ];
+        for (i, (k, v, col)) in status_lines.iter().enumerate() {
+            if i >= max_visible {
+                break;
+            }
+            let row_str = format!("  {} {}", k, v);
+            put(term, bx + 2, list_top + i, inner_w, &row_str, *col, PANEL_BG, i == 0);
+        }
+    } else if total_rows == 0 {
         put(
             term,
             bx + 2,
             list_top,
-            box_w.saturating_sub(4),
+            inner_w,
             "   (None unlocked yet - explore dungeons & chests!)",
             Rgb::STONE,
             PANEL_BG,
             false,
         );
-    }
+    } else {
+        let has_scroll = total_rows > max_visible;
+        let list_w = if has_scroll { inner_w.saturating_sub(2) } else { inner_w };
 
-    for row in 0..max_visible {
-        let idx = scroll + row;
-        if idx >= total_rows {
-            break;
-        }
-        let y = list_top + row;
-        let sel = idx == cursor;
-        let fg = if sel { Rgb::GOLD } else { Rgb::ASH };
-        let bg = if sel { SELECT_BG } else { PANEL_BG };
-        let prefix = if sel { ">> " } else { "   " };
+        for row in 0..max_visible {
+            let idx = scroll + row;
+            if idx >= total_rows {
+                break;
+            }
+            let y = list_top + row;
+            let sel = idx == cursor;
+            let fg = if sel { Rgb::GOLD } else { Rgb::ASH };
+            let bg = if sel { SELECT_BG } else { PANEL_BG };
+            let prefix = if sel { "> " } else { "  " };
 
-        let line = match state.inv_tab {
-            0 => {
-                let wid = state.player.unlocked_weapons[idx];
-                let st = wid.stats();
-                let lvl = state.player.temper_levels[wid.index()];
-                let dmg = state.player.weapon_damage(wid);
-                let eq = if wid == state.player.primary_weapon {
-                    "[R1]"
-                } else if Some(wid) == state.player.secondary_weapon {
-                    "[R2]"
-                } else {
-                    "    "
-                };
-                let trick = if wid.is_trick_weapon() { "[TRK]" } else { "" };
-                format!("{}{} {}{} +{} DMG:{:.0} WT:{:.1}", prefix, eq, st.name, trick, lvl, dmg, st.weight)
+            if sel {
+                term.fill_rect(bx + 2, y, list_w, 1, SELECT_BG);
             }
-            1 => {
-                let eq_opt = lh_opts[idx];
-                let tag = if eq_opt == state.player.left_hand {
-                    "[L1]"
-                } else if eq_opt == state.player.left_hand_alt {
-                    "[L2]"
-                } else {
-                    "    "
-                };
-                let kind_str = match eq_opt {
-                    HandEquipment::Shield(s) => format!("SHD BLK:{:.0}% BSH:{:.0}", s.stats().phys_block * 100.0, s.stats().bash_damage),
-                    HandEquipment::Catalyst(_) => "CAT +25% Magic".to_string(),
-                    HandEquipment::Weapon(w) => format!("WPN DMG:{:.0}", state.player.weapon_damage(w)),
-                    HandEquipment::Empty => "UNARMED".to_string(),
-                };
-                format!("{}{} {:<22} {}", prefix, tag, eq_opt.label(), kind_str)
-            }
-            2..=6 => {
-                let slot = ArmorSlot::ALL[state.inv_tab - 2];
-                let aid = state.player.unlocked_armors[idx];
-                let st = aid.stats();
-                let eq = if state.player.armor_loadout.piece(slot) == aid { "[EQ]" } else { "    " };
-                format!(
-                    "{}{} {:<20} DEF:{:.0}% SHN:{:.0}% WT:{:.1}",
-                    prefix,
-                    eq,
-                    st.name,
-                    st.phys_def * 100.0,
-                    st.rt_shininess * 100.0,
-                    st.weight * slot.weight_share()
-                )
-            }
-            7 => {
-                let cid = state.player.unlocked_capes[idx];
-                let cs = cid.stats();
-                let eq = if state.player.armor_loadout.cape == cid { "[EQ]" } else { "    " };
-                let glow = if cs.emits_light { " [RT LIGHT]" } else if cs.is_animated { " [ANIM]" } else { "" };
-                format!("{}{} [{}] {}{}", prefix, eq, cs.rarity, cs.name, glow)
-            }
-            8 => {
-                let sid = state.player.unlocked_spells[idx];
-                let ss = sid.stats();
-                let att = if state.player.attuned_spells.contains(&sid) { "[ATT]" } else { "     " };
-                format!("{}{} {:<20} {} FP:{:.0}", prefix, att, ss.name, ss.school.label(), ss.fp_cost)
-            }
-            9 => {
-                if idx == 0 {
-                    format!("{}Ray Tracing Mode:    < {} >", prefix, rt_mode_str(state.rt_config.mode))
-                } else {
-                    format!("{}Ray Tracing Quality: < {} >", prefix, rt_quality_str(state.rt_config.quality))
+
+            let line = match state.inv_tab {
+                0 => {
+                    if idx == state.player.unlocked_weapons.len() {
+                        let eq = if state.player.right_hand_unarmed { "[R1]" } else { "    " };
+                        let fist_dmg = 12.0
+                            + (state.player.str_stat as f32 * 1.15)
+                            + (state.player.dex as f32 * 0.75);
+                        format!(
+                            "{}{} {:<18}  FIST DMG:{:>3.0} WT:0.0  GRD:{:.0}%",
+                            prefix,
+                            eq,
+                            "Bare Fists",
+                            fist_dmg,
+                            crate::game::weapons::WeaponGuardStats::UNARMED.phys_block * 100.0
+                        )
+                    } else {
+                        let wid = state.player.unlocked_weapons[idx];
+                        let st = wid.stats();
+                        let lvl = state.player.temper_levels[wid.index()];
+                        let dmg = state.player.weapon_damage(wid);
+                        let eq = if !state.player.right_hand_unarmed && wid == state.player.primary_weapon {
+                            "[R1]"
+                        } else if Some(wid) == state.player.secondary_weapon {
+                            "[R2]"
+                        } else {
+                            "    "
+                        };
+                        let trick = if wid.is_trick_weapon() { "*" } else { " " };
+                        format!(
+                            "{}{} {:<18}{} +{:<2} DMG:{:>3.0} WT:{:<4.1} GRD:{:.0}%",
+                            prefix,
+                            eq,
+                            st.name,
+                            trick,
+                            lvl,
+                            dmg,
+                            st.weight,
+                            wid.guard_stats().phys_block * 100.0
+                        )
+                    }
                 }
+                1 => {
+                    let eq_opt = lh_opts[idx];
+                    let tag = if eq_opt == state.player.left_hand {
+                        "[L1]"
+                    } else if eq_opt == state.player.left_hand_alt {
+                        "[L2]"
+                    } else {
+                        "    "
+                    };
+                    let kind_str = match eq_opt {
+                        HandEquipment::Shield(s) => format!(
+                            "SHD BLK:{:.0}% WT:{:.1}",
+                            s.stats().phys_block * 100.0,
+                            s.stats().weight
+                        ),
+                        HandEquipment::Catalyst(_) => "CAT +25% Magic".to_string(),
+                        HandEquipment::Weapon(w) => format!(
+                            "WPN DMG:{:.0} WT:{:.1}",
+                            state.player.weapon_damage(w),
+                            w.stats().weight
+                        ),
+                        HandEquipment::Empty => "UNARMED (0 WT)".to_string(),
+                    };
+                    format!("{}{} {:<20} {}", prefix, tag, eq_opt.label(), kind_str)
+                }
+                2..=6 => {
+                    let slot = ArmorSlot::ALL[state.inv_tab - 2];
+                    let aid = state.player.unlocked_armors[idx];
+                    let st = aid.stats();
+                    let eq = if state.player.armor_loadout.piece(slot) == aid {
+                        "[EQ]"
+                    } else {
+                        "    "
+                    };
+                    format!(
+                        "{}{} {:<19} DEF:{:>2.0}% SHN:{:>2.0}% WT:{:.1}",
+                        prefix,
+                        eq,
+                        st.name,
+                        st.phys_def * 100.0,
+                        st.rt_shininess * 100.0,
+                        st.weight * slot.weight_share()
+                    )
+                }
+                7 => {
+                    let cid = state.player.unlocked_capes[idx];
+                    let cs = cid.stats();
+                    let eq = if state.player.armor_loadout.cape == cid {
+                        "[EQ]"
+                    } else {
+                        "    "
+                    };
+                    let glow = if cs.emits_light {
+                        " [RT LIGHT]"
+                    } else if cs.is_animated {
+                        " [ANIM]"
+                    } else {
+                        ""
+                    };
+                    format!("{}{} [{}] {}{}", prefix, eq, cs.rarity, cs.name, glow)
+                }
+                8 => {
+                    let sid = state.player.unlocked_spells[idx];
+                    let ss = sid.stats();
+                    let att = if state.player.attuned_spells.contains(&sid) {
+                        "[ATT]"
+                    } else {
+                        "     "
+                    };
+                    format!(
+                        "{}{} {:<19} {:<9} FP:{:.0}",
+                        prefix,
+                        att,
+                        ss.name,
+                        ss.school.label(),
+                        ss.fp_cost
+                    )
+                }
+                9 => {
+                    let slot = state.player.item_belt.slots[idx];
+                    let tag = if idx == state.player.item_belt.active_slot {
+                        "[BELT]"
+                    } else {
+                        "      "
+                    };
+                    format!(
+                        "{}{} {:<18} x{:<2} (Res:{})",
+                        prefix,
+                        tag,
+                        slot.id.name(),
+                        slot.carried,
+                        slot.reserve
+                    )
+                }
+                11 => match idx {
+                    0 => format!("{}Ray Tracing Mode:    [ {} ]", prefix, rt_mode_str(state.rt_config.mode)),
+                    1 => format!("{}Ray Tracing Quality: [ {} ]", prefix, rt_quality_str(state.rt_config.quality)),
+                    2 => format!("{}ASCII Graphics:      [ {} ]", prefix, state.rt_config.ascii_style.label()),
+                    3 => {
+                        let lvl = state.save_data.resolution_level as usize;
+                        let n = crate::engine::raytracer::RESOLUTION_PRESETS.len();
+                        let lbl = crate::engine::raytracer::resolution_label(state.save_data.resolution_level);
+                        format!("{}Render Resolution:   {} {}", prefix, slider_bar(lvl, n), lbl)
+                    }
+                    4 => {
+                        let lvl = state.save_data.ui_scale_level as usize;
+                        let n = crate::engine::raytracer::UI_SCALE_PRESETS.len();
+                        let lbl = crate::engine::raytracer::ui_scale_label(state.save_data.ui_scale_level);
+                        format!("{}UI Scale:            {} {}", prefix, slider_bar(lvl, n), lbl)
+                    }
+                    5 => format!("{}Camera View:         [ {} ]", prefix, state.camera.mode.as_str()),
+                    6 => format!(
+                        "{}Preview Turntable:   [ {} ]",
+                        prefix,
+                        if state.inv_auto_spin { "Auto-Spin ON" } else { "Static (Manual)" }
+                    ),
+                    7 => {
+                        let pct = (state.audio.master_volume * 100.0).round() as u32;
+                        let lbl = if state.audio.muted || pct == 0 {
+                            "MUTED".to_string()
+                        } else {
+                            format!("{}%", pct)
+                        };
+                        format!("{}Master Audio Volume: [ {} ]", prefix, lbl)
+                    }
+                    8 => {
+                        let lvl = state.save_data.render_distance_level;
+                        let n = crate::game::world_stream::RENDER_DISTANCE_PRESETS.len();
+                        let lbl = crate::game::world_stream::render_distance_label(lvl);
+                        format!("{}Render Distance:     {} {}", prefix, slider_bar(lvl as usize, n), lbl)
+                    }
+                    9 => format!("{}Return to Main Menu  (saves your progress)", prefix),
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
+            put(term, bx + 2, y, list_w, &line, fg, bg, sel);
+        }
+
+        // Right-edge scrollbar when list overflows
+        if has_scroll {
+            let sb_x = bx + 2 + inner_w - 1;
+            let thumb_pos = (cursor * max_visible) / total_rows.max(1);
+            for row in 0..max_visible {
+                let ch = if row == thumb_pos { "#" } else { "|" };
+                let col = if row == thumb_pos { Rgb::GOLD } else { DIVIDER_FG };
+                term.draw_text(sb_x, list_top + row, ch, col, PANEL_BG, row == thumb_pos);
             }
-            _ => String::new(),
-        };
-        let clipped: String = line.chars().take(box_w.saturating_sub(4)).collect();
-        term.draw_text(bx + 2, y, &clipped, fg, bg, sel);
+        }
     }
 
-    // Selected entry detail / lore line
+    // Inspector divider line
+    let sep_str: String = std::iter::repeat('-').take(inner_w).collect();
+    put(term, bx + 2, inspector_sep, inner_w, &sep_str, DIVIDER_FG, PANEL_BG, false);
+
+    // Live Comparison / Summary line (inspector_sep + 1)
+    let (cmp_line, cmp_color) = match state.inv_tab {
+        0 if cursor == state.player.unlocked_weapons.len() => {
+            let cur_wt = if state.player.right_hand_unarmed {
+                0.0
+            } else {
+                state.player.primary_weapon.stats().weight
+            };
+            let new_roll = compute_roll_tier((cur_load - cur_wt).max(0.0), max_load);
+            (
+                format!(
+                    "UNARMED: Fast 3-hit Strike punches | WT: 0.0 | Roll: {}",
+                    new_roll.label()
+                ),
+                ACCENT_FG,
+            )
+        }
+        0 if cursor < state.player.unlocked_weapons.len() => {
+            let wid = state.player.unlocked_weapons[cursor];
+            let cur_w = state.player.primary_weapon;
+            let new_dmg = state.player.weapon_damage(wid);
+            let cur_dmg = state.player.weapon_damage(cur_w);
+            let d_dmg = new_dmg - cur_dmg;
+            let d_wt = wid.stats().weight - cur_w.stats().weight;
+            let new_roll = compute_roll_tier((cur_load + d_wt).max(0.0), max_load);
+            let meets = state.player.meets_weapon_requirements(wid);
+            let col = if !meets {
+                BAD_FG
+            } else if d_dmg > 0.5 {
+                GOOD_FG
+            } else if d_dmg < -0.5 {
+                BAD_FG
+            } else {
+                ACCENT_FG
+            };
+            let st = wid.stats();
+            let req = format!(
+                "Req S{} D{}{}",
+                st.req_str,
+                st.req_dex,
+                if meets { "" } else { " (!)" }
+            );
+            (
+                format!(
+                    "CMP vs R1: DMG {:+.0} ({:.0}) | STR {} DEX {} | {} | +{}/{} | WT {:+.1} | Roll: {}",
+                    d_dmg,
+                    new_dmg,
+                    st.str_scaling.label(),
+                    st.dex_scaling.label(),
+                    req,
+                    state.player.temper_levels[wid.index()],
+                    wid.max_temper(),
+                    d_wt,
+                    new_roll.label()
+                ),
+                col,
+            )
+        }
+        1 if cursor < lh_opts.len() => {
+            let sel_eq = lh_opts[cursor];
+            let cur_wt = state.player.left_hand.weight();
+            let new_wt = sel_eq.weight();
+            let d_wt = new_wt - cur_wt;
+            let new_roll = compute_roll_tier((cur_load + d_wt).max(0.0), max_load);
+            (
+                format!(
+                    "CMP vs L1: WT {:+.1} ({:.1}) | Roll: {} -> {}",
+                    d_wt,
+                    new_wt,
+                    roll_tier.label(),
+                    new_roll.label()
+                ),
+                ACCENT_FG,
+            )
+        }
+        2..=6 if cursor < state.player.unlocked_armors.len() => {
+            let slot = ArmorSlot::ALL[state.inv_tab - 2];
+            let aid = state.player.unlocked_armors[cursor];
+            let cur_aid = state.player.armor_loadout.piece(slot);
+            let d_def = (aid.stats().phys_def - cur_aid.stats().phys_def) * 100.0;
+            let d_el = (aid.stats().elem_def - cur_aid.stats().elem_def) * 100.0;
+            let d_wt = (aid.stats().weight - cur_aid.stats().weight) * slot.weight_share();
+            let new_roll = compute_roll_tier((cur_load + d_wt).max(0.0), max_load);
+            let col = if d_def > 0.5 {
+                GOOD_FG
+            } else if d_def < -0.5 {
+                BAD_FG
+            } else {
+                ACCENT_FG
+            };
+            (
+                format!(
+                    "CMP vs {}: DEF {:+.0}% | EL {:+.0}% | WT {:+.1} | Roll:{}",
+                    slot.label(),
+                    d_def,
+                    d_el,
+                    d_wt,
+                    new_roll.label()
+                ),
+                col,
+            )
+        }
+        7 if cursor < state.player.unlocked_capes.len() => {
+            let cs = state.player.unlocked_capes[cursor].stats();
+            (
+                format!("COSMETIC (0 WT) | Rarity: {} | {}", cs.rarity, cs.name),
+                ACCENT_FG,
+            )
+        }
+        8 if cursor < state.player.unlocked_spells.len() => {
+            let ss = state.player.unlocked_spells[cursor].stats();
+            let att_max = Player::calc_attunement_slots(state.player.mnd);
+            let meets = state.player.int >= ss.req_int && state.player.fth >= ss.req_fth;
+            let col = if meets { GOOD_FG } else { BAD_FG };
+            (
+                format!(
+                    "REQ INT:{} FTH:{} ({}) | Slots: {}/{}",
+                    ss.req_int,
+                    ss.req_fth,
+                    if meets { "OK" } else { "LOW STAT" },
+                    state.player.attuned_spells.len(),
+                    att_max
+                ),
+                col,
+            )
+        }
+        9 if cursor < state.player.item_belt.slots.len() => {
+            let slot = state.player.item_belt.slots[cursor];
+            let spec = slot.id.spec();
+            (
+                format!(
+                    "Carried:{}/{} | Reserve:{}/{} | Refill at Tomb:{}",
+                    slot.carried,
+                    spec.carry_cap,
+                    slot.reserve,
+                    spec.reserve_cap,
+                    if spec.refills_base_on_tomb_rest || spec.refills_from_reserve_on_tomb_rest {
+                        "Yes"
+                    } else {
+                        "No"
+                    }
+                ),
+                ACCENT_FG,
+            )
+        }
+        10 => (
+            format!(
+                "Last Note: {}",
+                if state.last_interaction_message.is_empty() {
+                    "Rest at Iron Spike Tombs to Ascend or Temper gear."
+                } else {
+                    &state.last_interaction_message
+                }
+            ),
+            ACCENT_FG,
+        ),
+        11 => (
+            "Press [Enter/Space] to cycle forward, [R] to cycle back. [A/D] switches tabs!".to_string(),
+            GOOD_FG,
+        ),
+        _ => (state.last_interaction_message.clone(), ACCENT_FG),
+    };
+    put(term, bx + 2, inspector_sep + 1, inner_w, &cmp_line, cmp_color, PANEL_BG, false);
+
+    // Selected entry detail / lore line (by + box_h - 3)
     let detail = match state.inv_tab {
+        0 if cursor == state.player.unlocked_weapons.len() => {
+            "Bare-knuckle brawling: fast 3-hit Strike punches, heavy uppercut, zero equip load.".to_string()
+        }
         0 if cursor < state.player.unlocked_weapons.len() => {
             let st = state.player.unlocked_weapons[cursor].stats();
             if let Some(tf) = st.trick_form {
-                format!("TRICK [T]: {} -> {} | ART: {}", st.name, tf.transformed_name, st.weapon_art.map_or("-", |a| a.name))
+                format!(
+                    "TRICK [T]: {} -> {} | ART: {}",
+                    st.name,
+                    tf.transformed_name,
+                    st.weapon_art.map_or("-", |a| a.name)
+                )
             } else {
                 format!("ART [U]: {} - {}", st.weapon_art.map_or("-", |a| a.name), st.lore)
             }
@@ -907,21 +1395,45 @@ fn draw_inventory_menu(state: &GameState, term: &mut TerminalBuffer) {
         }
         7 if cursor < state.player.unlocked_capes.len() => {
             let cs = state.player.unlocked_capes[cursor].stats();
-            format!("[0 WT / COSMETIC] {}", cs.lore)
+            cs.lore.to_string()
         }
         8 if cursor < state.player.unlocked_spells.len() => {
             let ss = state.player.unlocked_spells[cursor].stats();
-            format!("REQ INT:{} FTH:{} - {}", ss.req_int, ss.req_fth, ss.lore)
+            ss.lore.to_string()
         }
-        9 => "Left/Right: Adjust GPU/CPU Ray Tracing preset live.".to_string(),
+        9 if cursor < state.player.item_belt.slots.len() => {
+            state.player.item_belt.slots[cursor].id.description().to_string()
+        }
+        10 => "Use [A/D] or [Left/Right] or [1/2] or [Tab] to browse Equipment, Items & Settings.".to_string(),
+        11 => match cursor {
+            0 => "Switches live GPU/CPU Ray Tracing mode (Off / Hybrid / Full).".to_string(),
+            1 => "Adjusts Ray Tracing sample quality (Low / Medium / High).".to_string(),
+            2 => state.rt_config.ascii_style.description().to_string(),
+            3 => "3D detail only (Enter: finer / R: coarser, also +/- keys). Text size is UI Scale.".to_string(),
+            4 => "HUD & menu text size (Enter: bigger / R: smaller). Does not change 3D detail.".to_string(),
+            5 => "Switches between Third-Person orbital and First-Person camera.".to_string(),
+            6 => "Toggles automatic 360-degree turntable spin in the 3D preview.".to_string(),
+            7 => "Adjusts Master Procedural 3D Audio volume (MUTED to 100%).".to_string(),
+            8 => "How far the world is drawn. Farther tiles unload automatically (Enter: farther / R: nearer).".to_string(),
+            9 => "Enter: save and go back to the title screen (Continue resumes here).".to_string(),
+            _ => String::new(),
+        },
         _ => state.last_interaction_message.clone(),
     };
-    let det_c: String = detail.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + box_h - 3, &det_c, Rgb::EMBER, PANEL_BG, false);
+    put(term, bx + 2, by + box_h - 3, inner_w, &detail, Rgb::EMBER, PANEL_BG, false);
 
-    let hint = "Left/Right: Tab | Up/Down: Pick | Enter: Equip | R: Alt/Full Set | Esc: Close";
-    let hint_c: String = hint.chars().take(box_w.saturating_sub(4)).collect();
-    term.draw_text(bx + 2, by + box_h - 2, &hint_c, Rgb::STONE, PANEL_BG, false);
+    // Context-sensitive footer hint (by + box_h - 2)
+    let hint = match state.inv_tab {
+        0 | 1 => "A/D:Tab | W/S:Pick | Enter:Equip | R:Alt Slot | V:Flip | Esc:Close",
+        2..=6 => "A/D:Tab | W/S:Pick | Enter:Equip Piece | R:Full Set | V:Flip | Esc:Close",
+        7 => "A/D:Tab | W/S:Pick | Enter:Equip Cape | V:Flip | T:Spin | Esc:Close",
+        8 => "A/D:Tab | W/S:Pick | Enter:Attune/Remove | Esc:Close",
+        9 => "A/D:Tab | W/S:Pick | Enter:Set Active Belt Item | Esc:Close",
+        10 => "A/D or 1/2:Tab | V:Flip Preview | T:Spin | Esc:Close",
+        11 => "A/D:Tab | W/S:Pick | Enter:Next Val | R:Prev Val | Esc:Close",
+        _ => "A/D:Tab | W/S:Pick | Enter:Select | Esc:Close",
+    };
+    put(term, bx + 2, by + box_h - 2, inner_w, hint, Rgb::STONE, PANEL_BG, false);
 }
 
 fn draw_npc_dialogue_menu(state: &GameState, term: &mut TerminalBuffer) {
@@ -1225,5 +1737,62 @@ mod tests {
             .project_world_point(st.player.pos + glam::Vec3::Y)
             .expect("player in front of the camera");
         assert!(sx < 180 * 42 / 100, "inventory character at x={} sits under the panel", sx);
+    }
+
+    #[test]
+    fn settings_tab_never_traps_navigation_and_cycles_options_with_confirm() {
+        use crate::engine::input::FrameInput;
+        let mut st = fresh("inv_settings_nav");
+        st.app_state = AppState::Inventory;
+        st.inv_tab = GameState::INV_TABS.len() - 1; // SETTINGS tab
+        st.inv_cursor = 0;
+
+        let init_mode = st.rt_config.mode;
+        let mut confirm = FrameInput::default();
+        confirm.confirm = true;
+        st.step_simulation(1.0 / 60.0, &confirm, None);
+        assert_ne!(st.rt_config.mode, init_mode, "Enter/confirm should cycle RT mode");
+        assert_eq!(st.inv_tab, GameState::INV_TABS.len() - 1, "Confirm must stay on SETTINGS tab");
+
+        // Pressing nav_left (A / Left) must leave SETTINGS cleanly instead of trapping the player!
+        let mut left = FrameInput::default();
+        left.nav_left = true;
+        st.step_simulation(1.0 / 60.0, &left, None);
+        assert_eq!(st.inv_tab, GameState::INV_TABS.len() - 2, "nav_left must leave SETTINGS tab");
+
+        // Pressing nav_right (D / Right) enters SETTINGS, and pressing nav_right again wraps to tab 0!
+        let mut right = FrameInput::default();
+        right.nav_right = true;
+        st.step_simulation(1.0 / 60.0, &right, None);
+        assert_eq!(st.inv_tab, GameState::INV_TABS.len() - 1);
+        st.step_simulation(1.0 / 60.0, &right, None);
+        assert_eq!(st.inv_tab, 0, "nav_right from SETTINGS must wrap cleanly to R-HAND");
+
+        // Verify all 4 ASCII graphics styles cycle cleanly and produce distinct 3D rendered frames
+        use crate::engine::raytracer::AsciiStyle;
+        st.inv_tab = GameState::INV_TABS.len() - 1;
+        st.inv_cursor = 2;
+        let mut frame_sigs = std::collections::HashSet::new();
+        for expected in AsciiStyle::ALL {
+            assert_eq!(st.rt_config.ascii_style, expected);
+            let mut t = TerminalBuffer::new(80, 24);
+            let _ = st.render_3d(&mut t);
+            let sig: u64 = t
+                .back
+                .iter()
+                .enumerate()
+                .map(|(i, c)| {
+                    (i as u64 + 1)
+                        .wrapping_mul((c.ch as u64) * 31 + (c.fg.r as u64) * 7 + (c.bg.g as u64) * 13)
+                })
+                .fold(0u64, |acc, v| acc.wrapping_add(v));
+            assert!(
+                frame_sigs.insert(sig),
+                "ASCII style {:?} should produce visually distinct rendered output",
+                expected
+            );
+            st.step_simulation(1.0 / 60.0, &confirm, None);
+        }
+        assert_eq!(st.rt_config.ascii_style, AsciiStyle::Classic, "4 confirm presses should wrap back to Classic");
     }
 }

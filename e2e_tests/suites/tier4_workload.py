@@ -70,7 +70,7 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             ],
             reset_save=False,
         )
-        self.assertEqual(s1["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(s1["world"]["discovered_tombs"], [True, False, True] + [False] * 13)
         self.assertTrue(s1["world"]["defeated_bosses"][0])
 
         # 6-7: Rust Cloister -> Shortcut 3 -> Malakor -> Sepulcher Nave -> Shortcut 4 -> Vaelor -> Victory
@@ -124,7 +124,7 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             ],
             reset_save=False,
         )
-        self.assertEqual(s2["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(s2["world"]["discovered_tombs"], [True, False, True] + [False] * 13)
         self.assertEqual(s2["world"]["unlocked_shortcuts"][:4], [True, True, True, True])
         self.assertEqual(s2["world"]["defeated_bosses"][:3], [True, True, True])
         owned = {w["id"] for w in s2["inventory"]["weapons"]}
@@ -157,6 +157,10 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
                 {"action": "Press", "button": "DPadRight"},
                 {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
                 {"action": "ApproachLandmark", "target": "HollowHusk"},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
                 {"action": "Press", "button": "RT"},
                 {"action": "NavigateToZone", "zone": "SunkenBasin"},
                 {"action": "ApproachLandmark", "target": "SunkenBasinTomb"},
@@ -223,8 +227,11 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             {"action": "Wait", "duration_ms": 2500},
             {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
             {"action": "ApproachLandmark", "target": "HollowHusk"},
+            {"action": "SelectMenuOption", "label": "EquipWeapon", "arg": "RustedClaymore"},
             {"action": "Press", "button": "RT"},
-            {"action": "Wait", "duration_ms": 600},
+            {"action": "Wait", "duration_ms": 900},
+            {"action": "Press", "button": "RT"},
+            {"action": "Wait", "duration_ms": 900},
             {"action": "Press", "button": "RT"},
             {"action": "Wait", "duration_ms": 1500},
             {"action": "SelectMenuOption", "label": "SelectItem", "arg": "CinderShard"},
@@ -299,13 +306,13 @@ class TestTier4WorkloadScenarios(AshAndIronTestCase):
             reset_save=False,
         )
         _, resumed = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(resumed["world"]["discovered_tombs"], [True, False, True, False, False, False, False, False])
+        self.assertEqual(resumed["world"]["discovered_tombs"], [True, False, True] + [False] * 13)
         self.assertTrue(resumed["world"]["unlocked_shortcuts"][0])
         self.assertTrue(resumed["world"]["defeated_bosses"][0])
 
         self.session.save_path.write_text("{truncated_json", encoding="utf-8")
         _, recovered = self.session.run_script_file(SCRIPTS_DIR / "wait_5ticks.json")
-        self.assertEqual(recovered["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(recovered["world"]["discovered_tombs"], [True] + [False] * 15)
 
         res = self.session.reset_save()
         self.assertEqual(res.returncode, 0)

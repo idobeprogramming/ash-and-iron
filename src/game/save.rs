@@ -19,14 +19,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub const SAVE_VERSION: u32 = 1;
 pub const DEFAULT_SAVE_FILENAME: &str = "ash_and_iron_save.json";
-pub const TOMB_COUNT: usize = 8;
-pub const SHORTCUT_COUNT: usize = 9;
-pub const BOSS_COUNT: usize = 4;
-pub const ZONE_COUNT: usize = 19;
+pub const TOMB_COUNT: usize = 55;
+pub const SHORTCUT_COUNT: usize =
+    crate::game::world_manor::FIRST_MANOR_SHORTCUT + crate::game::world_manor::MANOR_SHORTCUT_COUNT;
+pub const BOSS_COUNT: usize = crate::game::world_manor::MANOR_BOSS_SLOT + 1;
+pub const ZONE_COUNT: usize = 38;
 pub const DESTROYABLE_WALL_COUNT: usize = crate::game::world3d::DESTROYABLE_WALL_COUNT;
 pub const INVADER_COUNT: usize = crate::game::enemies::INVADER_COUNT;
 pub const CHEST_COUNT: usize = crate::game::loot::CHEST_COUNT;
-pub const NPC_COUNT: usize = 5;
+pub const NPC_COUNT: usize = crate::game::npcs::NPC_COUNT;
+pub const TAVERN_ROOM_COUNT: usize = 10;
 pub const MAX_PROFILES: usize = 6;
 
 fn default_profile_name() -> String {
@@ -95,6 +97,43 @@ pub fn delete_profile_at(path: &Path) -> io::Result<()> {
         fs::remove_file(path)?;
     }
     Ok(())
+}
+
+fn default_opened_chests() -> [bool; CHEST_COUNT] {
+    [false; CHEST_COUNT]
+}
+
+fn serialize_bool_array<S: serde::Serializer, const N: usize>(
+    arr: &[bool; N],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(N))?;
+    for &b in arr {
+        seq.serialize_element(&b)?;
+    }
+    seq.end()
+}
+
+/// Any fixed array as a JSON list (serde's own impls stop at 32 elements).
+fn serialize_array<S: serde::Serializer, T: Serialize, const N: usize>(
+    arr: &[T; N],
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    use serde::ser::SerializeSeq;
+    let mut seq = serializer.serialize_seq(Some(N))?;
+    for v in arr {
+        seq.serialize_element(v)?;
+    }
+    seq.end()
+}
+
+fn default_zero_array<const N: usize>() -> [u8; N] {
+    [0; N]
+}
+
+fn default_false_array<const N: usize>() -> [bool; N] {
+    [false; N]
 }
 
 fn default_discovered_tombs() -> [bool; TOMB_COUNT] {
@@ -265,9 +304,12 @@ pub struct SaveData {
     /// 0 = primary_weapon active, 1 = secondary_weapon active.
     pub active_weapon_slot: u8,
     pub unlocked_weapons: Vec<WeaponId>,
-    #[serde(default = "default_temper_levels", deserialize_with = "deserialize_u8_array_compat")]
+    #[serde(default = "default_temper_levels", serialize_with = "serialize_array", deserialize_with = "deserialize_u8_array_compat")]
     pub temper_levels: [u8; WEAPON_COUNT],
-    #[serde(default = "default_weapon_infusions", deserialize_with = "deserialize_infusion_array_compat")]
+    /// Regular weapons reinforce to +25 (saves before it stopped at +10 are doubled once).
+    #[serde(default)]
+    pub temper_track_v2: bool,
+    #[serde(default = "default_weapon_infusions", serialize_with = "serialize_array", deserialize_with = "deserialize_infusion_array_compat")]
     pub weapon_infusions: [WeaponInfusion; WEAPON_COUNT],
     // Symmetrical Left-Hand equipment (Shield, Weapon, or Catalyst)
     #[serde(default = "default_left_hand")]
@@ -302,31 +344,83 @@ pub struct SaveData {
     pub item_belt: ItemBelt,
 
     // World progression (backward-compatible with V1 [bool;2] / [bool;4] / [bool;3] saves)
-    #[serde(default = "default_discovered_tombs", deserialize_with = "deserialize_bool_array_compat")]
+    #[serde(
+        default = "default_discovered_tombs",
+        serialize_with = "serialize_bool_array",
+        deserialize_with = "deserialize_bool_array_compat"
+    )]
     pub discovered_tombs: [bool; TOMB_COUNT],
     pub last_tomb: usize,
     #[serde(default)]
     pub zone_idx: usize,
     #[serde(default)]
     pub player_pos: Option<Vec3>,
-    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
+    #[serde(
+        default = "default_false_array",
+        serialize_with = "serialize_bool_array",
+        deserialize_with = "deserialize_bool_array_compat"
+    )]
     pub unlocked_shortcuts: [bool; SHORTCUT_COUNT],
     #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
     pub defeated_bosses: [bool; BOSS_COUNT],
-    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
+    #[serde(default = "default_false_array", serialize_with = "serialize_bool_array", deserialize_with = "deserialize_bool_array_compat")]
     pub destroyed_walls: [bool; DESTROYABLE_WALL_COUNT],
     #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
     pub defeated_invaders: [bool; INVADER_COUNT],
-    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
+    #[serde(
+        default = "default_opened_chests",
+        serialize_with = "serialize_bool_array",
+        deserialize_with = "deserialize_bool_array_compat"
+    )]
     pub opened_chests: [bool; CHEST_COUNT],
-    #[serde(default = "default_quest_stages", deserialize_with = "deserialize_u8_array_compat")]
+    #[serde(default = "default_quest_stages", serialize_with = "serialize_array", deserialize_with = "deserialize_u8_array_compat")]
     pub quest_stages: [u8; NPC_COUNT],
+    #[serde(default, deserialize_with = "deserialize_bool_array_compat")]
+    pub unlocked_tavern_rooms: [bool; TAVERN_ROOM_COUNT],
+    #[serde(default = "default_zero_array", serialize_with = "serialize_array", deserialize_with = "deserialize_u8_array_compat")]
+    pub npc_hits: [u8; NPC_COUNT],
+    #[serde(default = "default_false_array", serialize_with = "serialize_bool_array", deserialize_with = "deserialize_bool_array_compat")]
+    pub npc_hostile: [bool; NPC_COUNT],
+    #[serde(default = "default_false_array", serialize_with = "serialize_bool_array", deserialize_with = "deserialize_bool_array_compat")]
+    pub npc_dead: [bool; NPC_COUNT],
     pub collected_pickups: Vec<u32>,
+    /// Names of the open-world places already visited (charted on the world map).
+    #[serde(default)]
+    pub visited_locations: Vec<String>,
+    /// Legends of the open world already slain (indices into `world_legends::LEGENDS`).
+    #[serde(default)]
+    pub slain_legends: Vec<u32>,
     pub bloodstain: Option<BloodstainData>,
 
-    // Graphics / Ray-Tracing settings
+    // Graphics / Ray-Tracing & Audio settings
     pub rt_mode: RtMode,
     pub rt_quality: RtQuality,
+    #[serde(default)]
+    pub ascii_style: crate::engine::raytracer::AsciiStyle,
+    #[serde(default = "default_resolution_level")]
+    pub resolution_level: u8,
+    #[serde(default = "default_ui_scale_level")]
+    pub ui_scale_level: u8,
+    #[serde(default = "default_audio_volume")]
+    pub audio_volume: f32,
+    #[serde(default = "default_render_distance_level")]
+    pub render_distance_level: u8,
+}
+
+fn default_render_distance_level() -> u8 {
+    crate::game::world_stream::DEFAULT_RENDER_DISTANCE_LEVEL
+}
+
+fn default_resolution_level() -> u8 {
+    crate::engine::raytracer::DEFAULT_RESOLUTION_LEVEL
+}
+
+fn default_ui_scale_level() -> u8 {
+    crate::engine::raytracer::DEFAULT_UI_SCALE_LEVEL
+}
+
+fn default_audio_volume() -> f32 {
+    0.75
 }
 
 impl Default for SaveData {
@@ -360,6 +454,7 @@ impl Default for SaveData {
             active_weapon_slot: 0,
             unlocked_weapons: vec![WeaponId::ForgottenBlade, WeaponId::RustedClaymore],
             temper_levels: [0; WEAPON_COUNT],
+            temper_track_v2: true,
             weapon_infusions: [WeaponInfusion::Standard; WEAPON_COUNT],
             left_hand: default_left_hand(),
             left_hand_alt: default_left_hand_alt(),
@@ -385,10 +480,21 @@ impl Default for SaveData {
             defeated_invaders: [false; INVADER_COUNT],
             opened_chests: [false; CHEST_COUNT],
             quest_stages: [0; NPC_COUNT],
+            unlocked_tavern_rooms: [false; TAVERN_ROOM_COUNT],
+            npc_hits: [0; NPC_COUNT],
+            npc_hostile: [false; NPC_COUNT],
+            npc_dead: [false; NPC_COUNT],
             collected_pickups: Vec::new(),
+            visited_locations: Vec::new(),
+            slain_legends: Vec::new(),
             bloodstain: None,
             rt_mode: RtMode::default(),
             rt_quality: RtQuality::default(),
+            ascii_style: crate::engine::raytracer::AsciiStyle::default(),
+            resolution_level: default_resolution_level(),
+            ui_scale_level: default_ui_scale_level(),
+            audio_volume: default_audio_volume(),
+            render_distance_level: default_render_distance_level(),
         }
     }
 }
@@ -484,9 +590,16 @@ impl SaveData {
         }
         self.unlocked_weapons = deduped_weapons;
 
-        for level in &mut self.temper_levels {
-            *level = (*level).min(MAX_TEMPER_LEVEL);
+        for (i, level) in self.temper_levels.iter_mut().enumerate() {
+            let w = WeaponId::from_index(i);
+            if !self.temper_track_v2 && w.is_some_and(|w| !w.is_somber()) {
+                // +10 on the old single track deals what +20 does on the +25 track.
+                *level = level.saturating_mul(2);
+            }
+            let max = w.map_or(MAX_TEMPER_LEVEL, |w| w.max_temper());
+            *level = (*level).min(max);
         }
+        self.temper_track_v2 = true;
 
         let mut deduped_armors: Vec<ArmorId> = Vec::with_capacity(self.unlocked_armors.len() + 2);
         for &a in &self.unlocked_armors {
@@ -549,12 +662,12 @@ impl SaveData {
 
     #[inline]
     pub fn temper_level(&self, id: WeaponId) -> u8 {
-        self.temper_levels[id.index()].min(MAX_TEMPER_LEVEL)
+        self.temper_levels[id.index()].min(id.max_temper())
     }
 
     #[inline]
     pub fn set_temper_level(&mut self, id: WeaponId, level: u8) {
-        self.temper_levels[id.index()] = level.min(MAX_TEMPER_LEVEL);
+        self.temper_levels[id.index()] = level.min(id.max_temper());
     }
 
     #[inline]
@@ -780,7 +893,7 @@ fn migrate_external_save(val: &serde_json::Value) -> SaveData {
             if let Some(wid) = w.get("id").and_then(|v| v.as_str()).and_then(weapon_from_str_compat) {
                 data.unlock_weapon(wid);
                 if let Some(t) = w.get("temper").and_then(|v| v.as_u64()) {
-                    data.temper_levels[wid.index()] = t.min(MAX_TEMPER_LEVEL as u64) as u8;
+                    data.temper_levels[wid.index()] = t.min(wid.max_temper() as u64) as u8;
                 }
             }
         }
@@ -1137,7 +1250,9 @@ mod tests {
         assert_eq!(clean.hp, 0.0);
         assert_eq!(clean.active_weapon_slot, 0);
         assert_eq!(clean.last_tomb, 0);
-        assert_eq!(clean.temper_levels, [MAX_TEMPER_LEVEL; WEAPON_COUNT]);
+        for w in WeaponId::ALL {
+            assert_eq!(clean.temper_levels[w.index()], 12.min(w.max_temper()));
+        }
         assert_eq!(
             clean.unlocked_weapons,
             vec![

@@ -1,8 +1,10 @@
 //! 3D combat resolution, Flashbang room illumination, 3D projectiles,
 //! boss weaknesses, bleed/burn/frost statuses, backstab/riposte, hitstop, and rumble.
 
+use crate::engine::audio::{ElementSoundKind, HitSoundKind, MonsterVoiceIntent, SoundEvent};
 use crate::engine::input::RumbleKind;
 use crate::engine::particles3d::ParticleSystem3D;
+use crate::engine::raytracer::RtScene;
 use crate::engine::renderer3d::PointLight;
 use crate::engine::terminal::Rgb;
 use crate::game::armors::ArmorId;
@@ -66,6 +68,7 @@ pub enum ProjectileKind {
     ExplosiveBolt,
     PaleFlameWave,
     EnemyCrossbowBolt,
+    TrapDart,
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +95,7 @@ pub struct CombatOutcomes {
     pub flash_tint: Option<(Rgb, f32)>,
     pub rumble: Option<RumbleKind>,
     pub events: Vec<String>,
+    pub sounds: Vec<(SoundEvent, Option<Vec3>)>,
     pub interaction_msg: Option<String>,
     pub boss_defeated: Option<(usize, WeaponId)>,
     pub player_died: bool,
@@ -100,6 +104,10 @@ pub struct CombatOutcomes {
 impl CombatOutcomes {
     pub fn add_rumble(&mut self, kind: RumbleKind) {
         self.rumble = Some(kind);
+    }
+
+    pub fn add_sound(&mut self, ev: SoundEvent, world_pos: Option<Vec3>) {
+        self.sounds.push((ev, world_pos));
     }
 }
 
@@ -190,8 +198,12 @@ pub fn apply_damage_to_enemy(
     }
 
     // Concealed Shadow Stalker cannot be hit cleanly in pitch darkness until illuminated
-    if enemy.archetype == EnemyArchetype::ShadowStalker && !enemy.illuminated {
-        out.interaction_msg = Some("Shadow Stalker concealed in darkness".to_string());
+    if enemy.is_concealed() {
+        out.interaction_msg = Some(if enemy.phantom {
+            "Your blade passes through something cold... light it up!".to_string()
+        } else {
+            "Shadow Stalker concealed in darkness".to_string()
+        });
         return 0.0;
     }
 
@@ -317,6 +329,35 @@ pub fn apply_damage_to_enemy(
     } else {
         RumbleKind::LightHit
     });
+    let hit_snd_kind = match dmg_type {
+        DamageType::Slash => HitSoundKind::Slash,
+        DamageType::Thrust => HitSoundKind::Thrust,
+        DamageType::Strike | DamageType::Arcane => HitSoundKind::Strike,
+    };
+    let elem_snd_kind = match element {
+        ElementKind::Fire => ElementSoundKind::Fire,
+        ElementKind::Frost => ElementSoundKind::Frost,
+        ElementKind::Physical => ElementSoundKind::Physical,
+        _ => ElementSoundKind::Arcane,
+    };
+    out.add_sound(
+        SoundEvent::WeaponHitEnemy {
+            damage_type: hit_snd_kind,
+            is_heavy,
+            is_critical: is_crit,
+            element: elem_snd_kind,
+        },
+        Some(enemy.pos),
+    );
+    if enemy.hp > 0.0 {
+        out.add_sound(
+            SoundEvent::MonsterVoice {
+                archetype_id: enemy.archetype.audio_id(),
+                intent: MonsterVoiceIntent::Hurt,
+            },
+            Some(enemy.pos),
+        );
+    }
 
     // Boss Phase 2 transition at <= 50% HP
     if enemy.archetype.is_boss() && enemy.hp > 0.0 && enemy.hp <= enemy.max_hp * 0.5 && enemy.phase == 1 {
@@ -334,6 +375,13 @@ pub fn apply_damage_to_enemy(
         out.shake_intensity = out.shake_intensity.max(0.36);
         out.shake_duration = out.shake_duration.max(0.40);
         out.add_rumble(RumbleKind::BossShockwave);
+        out.add_sound(
+            SoundEvent::MonsterVoice {
+                archetype_id: enemy.archetype.audio_id(),
+                intent: MonsterVoiceIntent::PhaseRoar,
+            },
+            Some(enemy.pos),
+        );
         out.events
             .push(format!("{} entered Phase 2", enemy.archetype.code_name()));
     }
@@ -342,15 +390,36 @@ pub fn apply_damage_to_enemy(
     if enemy.hp <= 0.0 {
         enemy.alive = false;
         player.ash = player.ash.saturating_add(enemy.ash_reward);
+        out.add_sound(
+            SoundEvent::MonsterVoice {
+                archetype_id: enemy.archetype.audio_id(),
+                intent: MonsterVoiceIntent::Death,
+            },
+            Some(enemy.pos),
+        );
+        if enemy.archetype.is_boss() {
+            out.add_sound(SoundEvent::BossDefeated, None);
+        }
         out.events.push(format!(
             "Defeated {} (+{} Ash)",
             enemy.archetype.code_name(),
             enemy.ash_reward
         ));
-        if let Some(bidx) = enemy.archetype.boss_index() {
+        if let Some(bidx) = enemy.boss_slot {
             if !defeated_bosses[bidx] {
                 defeated_bosses[bidx] = true;
-                if let Some(drop_w) = enemy.archetype.boss_weapon_drop() {
+                let manor = bidx == crate::game::world_manor::MANOR_BOSS_SLOT;
+                if manor {
+                    use crate::game::armors::CapeId;
+                    if player.unlock_armor(ArmorId::MourningGarb) {
+                        out.events.push("Acquired Hollowmere Mourning Garb".to_string());
+                    }
+                    if player.unlock_cape(CapeId::SpectralShroud) {
+                        out.events.push("Acquired Spectral Shroud".to_string());
+                    }
+                }
+                let drop = if manor { Some(WeaponId::WidowsCandleblade) } else { enemy.archetype.boss_weapon_drop() };
+                if let Some(drop_w) = drop {
                     player.unlock_weapon(drop_w);
                     out.boss_defeated = Some((bidx, drop_w));
                     out.events.push(format!("Acquired {:?}", drop_w));
@@ -586,20 +655,21 @@ pub fn resolve_player_attack_release(
         let (bash_dmg, bash_poise, bash_dtype, bash_elem, bash_status) =
             compute_shield_bash(sid, temper, player.str_stat);
         let forward = player.forward();
-        let reach: f32 = if s.is_greatshield { 2.55 } else { 2.05 };
+        // Shields are tight close-quarters shoves/slams with heavy stagger & knockback.
+        let reach: f32 = if s.is_greatshield { 1.65 } else { 1.35 };
         if s.bash_shockwave_radius > 0.1 {
             let col = if bash_elem == ElementKind::Fire { Rgb::EMBER } else { Rgb::GOLD };
             particles.spawn_shockwave_ring(
-                player.pos + forward * 1.1,
-                s.bash_shockwave_radius,
+                player.pos + forward * 0.9,
+                s.bash_shockwave_radius.min(2.2),
                 col,
                 22,
             );
             if bash_elem == ElementKind::Fire {
                 fire_patches.push(ActiveFirePatch {
-                    pos: player.pos + forward * 1.4,
+                    pos: player.pos + forward * 1.1,
                     zone: player.zone,
-                    radius: s.bash_shockwave_radius,
+                    radius: s.bash_shockwave_radius.min(2.2),
                     remaining_sec: 3.0,
                     tick_acc: 0.0,
                     color: Rgb::EMBER,
@@ -609,7 +679,7 @@ pub fn resolve_player_attack_release(
             out.shake_intensity = out.shake_intensity.max(0.28);
             out.shake_duration = out.shake_duration.max(0.25);
         } else {
-            particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.1, 0.0) + forward * 0.8, Rgb::IRON, 10);
+            particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.1, 0.0) + forward * 0.7, Rgb::IRON, 12);
         }
         out.events.push(format!("{} bash!", s.name));
         for e in enemies.iter_mut() {
@@ -618,8 +688,13 @@ pub fn resolve_player_attack_release(
             }
             let to_e = Vec3::new(e.pos.x - player.pos.x, 0.0, e.pos.z - player.pos.z);
             let dist = to_e.length();
-            let max_d = reach.max(s.bash_shockwave_radius) + e.collision_radius + 0.35;
-            if dist <= max_d && (dist < 1.2 || s.bash_shockwave_radius > 0.1 || to_e.normalize_or_zero().dot(forward) >= 0.25) {
+            let shock_r = s.bash_shockwave_radius.min(2.2);
+            let max_d = reach.max(shock_r) + e.collision_radius + 0.15;
+            if dist <= max_d
+                && (dist < 1.05
+                    || shock_r > 0.1
+                    || to_e.normalize_or_zero().dot(forward) >= 0.38)
+            {
                 apply_damage_to_enemy(
                     e,
                     player,
@@ -630,7 +705,7 @@ pub fn resolve_player_attack_release(
                     bash_status,
                     s.is_greatshield,
                     false,
-                    if s.is_greatshield { 1.85 } else { 1.30 },
+                    if s.is_greatshield { 2.15 } else { 1.55 },
                     defeated_bosses,
                     particles,
                     out,
@@ -709,9 +784,71 @@ pub fn resolve_player_attack_release(
         return;
     }
 
+    // Unarmed Bare-Fist Punching (when right-hand weapon is unequipped)
+    if player.right_hand_unarmed {
+        let is_heavy = matches!(
+            kind,
+            AttackKind::Heavy
+                | AttackKind::ChargedHeavy { .. }
+                | AttackKind::GuardCounter
+                | AttackKind::JumpHeavy
+        );
+        let combo_mult = match kind {
+            AttackKind::Light(2) => 1.22,
+            AttackKind::Heavy | AttackKind::ChargedHeavy { .. } => 1.55,
+            AttackKind::GuardCounter => 1.65,
+            AttackKind::JumpLight => 1.28,
+            AttackKind::JumpHeavy => 1.60,
+            _ => 1.0,
+        };
+        let reach = if is_heavy { 1.65 } else { 1.35 };
+        let forward = player.forward();
+        particles.spawn_sparks(
+            player.pos + Vec3::new(0.0, 1.15, 0.0) + forward * 0.85,
+            Rgb::ASH,
+            if is_heavy { 10 } else { 5 },
+        );
+        for e in enemies.iter_mut() {
+            if !e.alive || e.zone != player.zone {
+                continue;
+            }
+            let to_e = Vec3::new(e.pos.x - player.pos.x, 0.0, e.pos.z - player.pos.z);
+            let dist = to_e.length();
+            if dist > reach + e.collision_radius + 0.25 {
+                continue;
+            }
+            if dist >= 0.95 && to_e.normalize_or_zero().dot(forward) < 0.35 {
+                continue;
+            }
+            let raw_dmg = breakdown.total * combo_mult;
+            let poise_dmg = if is_heavy { 28.0 } else { 15.0 };
+            let backstab = force_backstab
+                || (dist < 1.85 && to_e.normalize_or_zero().dot(e.forward()) > 0.62);
+            apply_damage_to_enemy(
+                e,
+                player,
+                raw_dmg,
+                poise_dmg,
+                DamageType::Strike,
+                ElementKind::Physical,
+                None,
+                is_heavy,
+                backstab,
+                1.0,
+                defeated_bosses,
+                particles,
+                out,
+            );
+        }
+        return;
+    }
+
     // Ranged primary weapons (Bows, Greatbows, Crossbows, Siege Arbalests, Censer) launch 3D projectiles
     if stats.is_ranged && !matches!(kind, AttackKind::WeaponArt(_)) {
-        let dir = if let Some(ti) = locked_target_idx.filter(|&i| i < enemies.len() && enemies[i].alive) {
+        let fp_aiming = player.is_aiming_ranged && player.aim_dir.is_some();
+        let dir = if let Some(aim) = player.aim_dir.filter(|_| player.is_aiming_ranged) {
+            aim.normalize_or_zero()
+        } else if let Some(ti) = locked_target_idx.filter(|&i| i < enemies.len() && enemies[i].alive) {
             ((enemies[ti].pos + Vec3::new(0.0, 1.1, 0.0)) - (player.pos + Vec3::new(0.0, 1.25, 0.0)))
                 .normalize_or_zero()
         } else {
@@ -723,8 +860,12 @@ pub fn resolve_player_attack_release(
             }
             _ => 1.0,
         };
+        let fp_precision_mult = if fp_aiming { 1.20 } else { 1.0 };
         let is_heavy = matches!(kind, AttackKind::Heavy | AttackKind::JumpHeavy | AttackKind::ChargedHeavy { .. });
-        let dmg = breakdown.total * if is_heavy { stats.heavy_damage_mult } else { 1.0 } * charge_bonus;
+        let dmg = breakdown.total
+            * if is_heavy { stats.heavy_damage_mult } else { 1.0 }
+            * charge_bonus
+            * fp_precision_mult;
         let burst = stats.burst_count.max(1) as i32;
         let proj_kind = if stats.explosive_radius > 0.5 {
             ProjectileKind::ExplosiveBolt
@@ -733,6 +874,8 @@ pub fn resolve_player_attack_release(
         } else {
             ProjectileKind::CrossbowBolt
         };
+        let origin_y = if fp_aiming { 1.48 } else { 1.25 };
+        let base_grav = if stats.weight >= 14.0 { -2.2 } else { -1.4 };
         for bi in 0..burst {
             let spread_yaw = if burst > 1 {
                 (bi as f32 - (burst - 1) as f32 * 0.5) * 0.09
@@ -742,11 +885,14 @@ pub fn resolve_player_attack_release(
             let rot_dir = glam::Mat3::from_rotation_y(spread_yaw) * dir;
             projectiles.push(Projectile3D {
                 kind: proj_kind,
-                pos: player.pos + Vec3::new(0.0, 1.25, 0.0) + rot_dir * 0.65,
-                vel: rot_dir * stats.projectile_speed.max(16.0) * (1.0 + (charge_bonus - 1.0) * 0.35),
-                gravity: if stats.weight >= 14.0 { -2.2 } else { -1.4 },
+                pos: player.pos + Vec3::new(0.0, origin_y, 0.0) + rot_dir * 0.65,
+                vel: rot_dir
+                    * stats.projectile_speed.max(16.0)
+                    * (1.0 + (charge_bonus - 1.0) * 0.35)
+                    * fp_precision_mult,
+                gravity: if fp_aiming { base_grav * 0.72 } else { base_grav },
                 damage: dmg,
-                poise_damage: stats.poise_damage * if is_heavy { 1.35 * charge_bonus } else { 1.0 },
+                poise_damage: stats.poise_damage * if is_heavy { 1.35 * charge_bonus } else { 1.0 } * fp_precision_mult,
                 damage_type: stats.damage_type,
                 element: breakdown.active_element,
                 color: stats.trail_color,
@@ -755,8 +901,22 @@ pub fn resolve_player_attack_release(
                 zone: player.zone,
             });
         }
-        particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.25, 0.0) + dir * 0.6, stats.trail_color, 8);
-        out.events.push(format!("Fired 3D projectile from {:?}", w_id));
+        particles.spawn_sparks(player.pos + Vec3::new(0.0, origin_y, 0.0) + dir * 0.6, stats.trail_color, 8);
+        let is_crossbow = matches!(
+            w_id,
+            WeaponId::BoneCrossbow | WeaponId::RepeatingCrossbow
+        ) || stats.explosive_radius > 0.5;
+        let is_greatbow = w_id == WeaponId::BlackIronGreatbow || stats.explosive_radius > 0.5;
+        if w_id == WeaponId::CursedCenser {
+            out.add_sound(SoundEvent::SpellCast { element: ElementSoundKind::Arcane }, None);
+        } else {
+            out.add_sound(SoundEvent::BowRelease { is_crossbow, is_greatbow }, None);
+        }
+        out.events.push(if fp_aiming {
+            format!("Fired aimed shot from {:?}", w_id)
+        } else {
+            format!("Fired 3D projectile from {:?}", w_id)
+        });
         return;
     }
 
@@ -940,9 +1100,27 @@ pub fn resolve_player_attack_release(
         AttackKind::TransformAttack => 1.48,
         _ => 1.0,
     };
-    let reach = active_range + if is_heavy { 0.55 } else if is_jump { 0.35 } else { 0.15 };
-    let cos_half = (active_arc.max(0.85) * 0.5).cos().min(0.45);
+    let is_thrust = active_dtype == DamageType::Thrust;
+    let reach = active_range
+        + if is_heavy {
+            if is_thrust { 0.75 } else { 0.55 }
+        } else if is_jump {
+            0.35
+        } else if is_thrust {
+            0.35
+        } else {
+            0.12
+        };
+    // Honor narrow spear/thrust corridors while keeping sweeping greatswords/scythes wide!
+    let cos_half = (active_arc.clamp(0.55, std::f32::consts::PI * 1.65) * 0.5).cos();
     let forward = player.forward();
+    if is_thrust {
+        particles.spawn_sparks(
+            player.pos + Vec3::new(0.0, 1.15, 0.0) + forward * (reach * 0.85),
+            stats.trail_color,
+            8,
+        );
+    }
 
     // Charged Heavy full-release burst, Guard Counter chime, Transform Attack sparks, or Hammer/Jump shockwave
     if let AttackKind::ChargedHeavy { charge_ratio_pct } = kind {
@@ -988,15 +1166,17 @@ pub fn resolve_player_attack_release(
             continue;
         }
 
-        // Sweet-spot tip bonus for Polearms & Whips
-        let tip_mult = if stats.sweet_spot_tip_mult > 1.0 && dist >= active_range * 0.65 {
+        // Sweet-spot tip bonus for Spears, Polearms & Whips at extended spacing
+        let tip_mult = if stats.sweet_spot_tip_mult > 1.0 && dist >= active_range * 0.58 {
             stats.sweet_spot_tip_mult
         } else {
             1.0
         };
         let raw_dmg = breakdown.total * combo_mult * tip_mult * tf_dmg_mult;
+        let two_hand_poise_mult = if player.is_two_handing_weapon() { 1.25 } else { 1.0 };
         let poise_dmg = stats.poise_damage
             * tf_poise_mult
+            * two_hand_poise_mult
             * match kind {
                 AttackKind::ChargedHeavy { charge_ratio_pct } => {
                     1.45 + 0.85 * (charge_ratio_pct as f32 / 100.0)
@@ -1058,6 +1238,7 @@ pub fn resolve_enemy_hit_on_player(
             out.shake_intensity = out.shake_intensity.max(0.24);
             out.shake_duration = out.shake_duration.max(0.24);
             out.add_rumble(RumbleKind::Parry);
+            out.add_sound(SoundEvent::ParryClang, None);
             out.events
                 .push(format!("Parried {}", enemy.archetype.code_name()));
             return;
@@ -1081,17 +1262,23 @@ pub fn resolve_enemy_hit_on_player(
     let mitigated_dmg = (raw_dmg * (1.0 - def_ratio) * vow_mult).max(1.0);
 
     if player.is_guarding || player.is_shield_bash_guarding() {
-        let shield_st = player.equipped_shield().map(|s| s.stats());
-        let stam_mult = shield_st.map_or(1.0, |s| s.guard_stamina_mult);
-        let block_ratio = match shield_st {
-            Some(s) => {
-                if attack_kind == EnemyAttackKind::DarknessCast {
-                    s.elem_block
-                } else {
-                    s.phys_block
-                }
+        let shield_st = if player.is_two_handing_weapon() {
+            None
+        } else {
+            player.equipped_shield().map(|s| s.stats())
+        };
+        // No shield in hand (or two-handing): the weapon itself takes the blow.
+        let (phys_block, elem_block, stam_mult) = match shield_st {
+            Some(s) => (s.phys_block, s.elem_block, s.guard_stamina_mult),
+            None => {
+                let g = player.weapon_guard_stats();
+                (g.phys_block, g.elem_block, g.guard_stamina_mult)
             }
-            None => 0.72,
+        };
+        let block_ratio = if attack_kind == EnemyAttackKind::DarknessCast {
+            elem_block
+        } else {
+            phys_block
         };
         let stam_cost = (if attack_kind == EnemyAttackKind::Slam { 28.0 } else { 18.0 }) * stam_mult;
         if player.stamina < 10.0 && !player.is_shield_bash_guarding() {
@@ -1103,6 +1290,7 @@ pub fn resolve_enemy_hit_on_player(
             player.hit_flash_timer = 0.22;
             particles.spawn_sparks(player.pos + Vec3::Y, Rgb::BLOOD, 14);
             out.add_rumble(RumbleKind::PlayerDamaged);
+            out.add_sound(SoundEvent::GuardBreak, None);
             out.events.push("Guard broken".to_string());
         } else {
             player.stamina = (player.stamina - stam_cost).max(0.0);
@@ -1111,6 +1299,13 @@ pub fn resolve_enemy_hit_on_player(
             player.hp = (player.hp - mitigated_dmg * (1.0 - block_ratio)).max(0.0);
             particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.15, 0.0), Rgb::IRON, 12);
             out.add_rumble(RumbleKind::LightHit);
+            out.add_sound(
+                SoundEvent::ShieldBlock {
+                    is_heavy_shield: shield_st.map_or(false, |s| s.weight >= 8.0),
+                    is_two_hand_weapon: player.is_two_handing_weapon(),
+                },
+                None,
+            );
             out.events.push("Guarded incoming strike".to_string());
         }
     } else {
@@ -1121,6 +1316,12 @@ pub fn resolve_enemy_hit_on_player(
         out.shake_intensity = out.shake_intensity.max(0.22);
         out.shake_duration = out.shake_duration.max(0.22);
         out.add_rumble(RumbleKind::PlayerDamaged);
+        out.add_sound(
+            SoundEvent::PlayerHurt {
+                heavy: matches!(attack_kind, EnemyAttackKind::Slam),
+            },
+            None,
+        );
 
         if matches!(
             enemy.archetype,
@@ -1157,6 +1358,7 @@ pub fn resolve_enemy_hit_on_player(
 
 /// Updates flying 3D projectiles, checking wall/pillar occlusion and actor collisions.
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 pub fn tick_projectiles(
     dt: f32,
     projectiles: &mut Vec<Projectile3D>,
@@ -1167,6 +1369,9 @@ pub fn tick_projectiles(
     world: &World3D,
     unlocked_shortcuts: &[bool],
     defeated_bosses: &mut [bool],
+    destroyed_walls: &[bool],
+    rt_scene: Option<&RtScene>,
+    active_mask: u64,
     particles: &mut ParticleSystem3D,
     out: &mut CombatOutcomes,
 ) {
@@ -1182,10 +1387,20 @@ pub fn tick_projectiles(
         let mut hit_surface = projectiles[i].life <= 0.0;
         if step_len > 1e-4 {
             let dir = step / step_len;
-            if world
-                .raycast_walls(old_pos, dir, step_len, unlocked_shortcuts)
-                .is_some()
-            {
+            let hit_collider = world
+                .raycast_walls_complete(
+                    old_pos,
+                    dir,
+                    step_len,
+                    unlocked_shortcuts,
+                    defeated_bosses,
+                    destroyed_walls,
+                )
+                .is_some();
+            let hit_bvh = rt_scene
+                .and_then(|rt| rt.raycast_static_solid(old_pos, dir, step_len, active_mask))
+                .is_some();
+            if hit_collider || hit_bvh {
                 hit_surface = true;
                 if projectiles[i].kind == ProjectileKind::EnemyCrossbowBolt {
                     out.events
@@ -1193,7 +1408,9 @@ pub fn tick_projectiles(
                 }
             }
         }
-        if let Some((gy, _)) = world.sample_ground(new_pos.x, old_pos.y, new_pos.z, unlocked_shortcuts) {
+        if let Some((gy, _)) =
+            world.sample_ground_full(new_pos.x, old_pos.y, new_pos.z, unlocked_shortcuts, destroyed_walls)
+        {
             if new_pos.y <= gy + 0.08 {
                 hit_surface = true;
             }
@@ -1207,6 +1424,7 @@ pub fn tick_projectiles(
         let p_poise = projectiles[i].poise_damage;
         let p_dtype = projectiles[i].damage_type;
         let p_elem = projectiles[i].element;
+        let p_vel = projectiles[i].vel;
 
         if p_from_player {
             for e in enemies.iter_mut() {
@@ -1239,9 +1457,96 @@ pub fn tick_projectiles(
         } else {
             let p_center = player.pos + Vec3::new(0.0, 1.0, 0.0);
             if p_center.distance(new_pos) <= 0.75 {
-                hit_actor = true;
-                // Attribute the hit to the shooter (not just the first enemy in the zone).
-                crate::game::enemy_ai::resolve_enemy_projectile_hit(enemies, p_zone, player, particles, out);
+                if p_kind == ProjectileKind::TrapDart {
+                    // Dodge rolls / tomb transitions cleanly bypass incoming trap darts
+                    if player.iframe_timer <= 0.0 {
+                        hit_actor = true;
+                        let armor = player.combined_armor_stats();
+                        let def_ratio = if p_elem == ElementKind::Physical {
+                            armor.phys_def
+                        } else {
+                            armor.elem_def
+                        };
+                        let vow_mult = if player.iron_vow_timer > 0.0 { 0.75 } else { 1.0 };
+                        let mitigated = (p_dmg * (1.0 - def_ratio) * vow_mult).max(2.0);
+                        let pf = Vec3::new(player.yaw.sin(), 0.0, player.yaw.cos());
+                        let incoming = Vec3::new(-p_vel.x, 0.0, -p_vel.z).normalize_or_zero();
+                        let blocked = (player.is_guarding || player.is_shield_bash_guarding())
+                            && (incoming.length_squared() < 1e-4 || pf.dot(incoming) > -0.15);
+                        if blocked {
+                            let shield_st = if player.is_two_handing_weapon() {
+                                None
+                            } else {
+                                player.equipped_shield().map(|s| s.stats())
+                            };
+                            let (phys_block, elem_block, stam_mult) = match shield_st {
+                                Some(s) => (s.phys_block, s.elem_block, s.guard_stamina_mult),
+                                None => {
+                                    let g = player.weapon_guard_stats();
+                                    (g.phys_block, g.elem_block, g.guard_stamina_mult)
+                                }
+                            };
+                            let block_ratio = if p_elem == ElementKind::Physical {
+                                phys_block
+                            } else {
+                                elem_block
+                            };
+                            let stam_cost = 14.0 * stam_mult;
+                            if player.stamina < 8.0 && !player.is_shield_bash_guarding() {
+                                player.guard_broken = true;
+                                player.is_guarding = false;
+                                player.stamina = 0.0;
+                                player.action = PlayerAction::Staggered { remaining_ms: 480 };
+                                player.hp = (player.hp - mitigated * 0.75).max(0.0);
+                                player.hit_flash_timer = 0.22;
+                                particles.spawn_sparks(player.pos + Vec3::Y, Rgb::BLOOD, 14);
+                                out.add_rumble(RumbleKind::PlayerDamaged);
+                                out.add_sound(SoundEvent::GuardBreak, None);
+                                out.events.push("Guard broken by Trap Dart".to_string());
+                            } else {
+                                player.stamina = (player.stamina - stam_cost).max(0.0);
+                                player.stamina_regen_delay = 0.45;
+                                player.guard_counter_window = 0.55;
+                                player.hp = (player.hp - mitigated * (1.0 - block_ratio)).max(0.0);
+                                particles.spawn_sparks(player.pos + Vec3::new(0.0, 1.15, 0.0), Rgb::IRON, 10);
+                                out.add_rumble(RumbleKind::LightHit);
+                                out.add_sound(
+                                    SoundEvent::ShieldBlock {
+                                        is_heavy_shield: shield_st.map_or(false, |s| s.weight >= 8.0),
+                                        is_two_hand_weapon: player.is_two_handing_weapon(),
+                                    },
+                                    None,
+                                );
+                                out.events.push("Blocked Trap Dart".to_string());
+                            }
+                        } else {
+                            player.hp = (player.hp - mitigated).max(0.0);
+                            player.hit_flash_timer = 0.20;
+                            particles.spawn_blood_burst(player.pos + Vec3::Y, player.pos.y, 12, false);
+                            out.flash_tint = Some((Rgb::DARK_BLOOD, 0.30));
+                            out.shake_intensity = out.shake_intensity.max(0.18);
+                            out.shake_duration = out.shake_duration.max(0.18);
+                            out.add_rumble(RumbleKind::PlayerDamaged);
+                            out.add_sound(SoundEvent::PlayerHurt { heavy: false }, None);
+                            let bleed_add = 14.0 * (1.0 - armor.bleed_res);
+                            player.bleed_buildup += bleed_add;
+                            if player.bleed_buildup >= 100.0 {
+                                player.bleed_buildup = 0.0;
+                                player.hp = (player.hp - player.max_hp * 0.18).max(0.0);
+                                out.events.push("Player suffered Bleed hemorrhage".to_string());
+                            }
+                            out.events.push("Struck by Trap Dart".to_string());
+                        }
+                        if player.hp <= 0.0 {
+                            out.player_died = true;
+                            out.add_rumble(RumbleKind::Death);
+                        }
+                    }
+                } else {
+                    hit_actor = true;
+                    // Attribute the hit to the shooter (not just the first enemy in the zone).
+                    crate::game::enemy_ai::resolve_enemy_projectile_hit(enemies, p_zone, player, particles, out);
+                }
             }
         }
 
@@ -1249,9 +1554,25 @@ pub fn tick_projectiles(
             let impact_pos = if hit_surface { old_pos } else { new_pos };
             match p_kind {
                 ProjectileKind::Flashbang => {
+                    out.add_sound(
+                        SoundEvent::ProjectileImpact {
+                            is_explosive: false,
+                            is_flashbang: true,
+                            is_firebomb: false,
+                        },
+                        Some(impact_pos),
+                    );
                     detonate_flashbang(impact_pos, p_zone, flashbangs, enemies, particles, out);
                 }
                 ProjectileKind::Firebomb => {
+                    out.add_sound(
+                        SoundEvent::ProjectileImpact {
+                            is_explosive: false,
+                            is_flashbang: false,
+                            is_firebomb: true,
+                        },
+                        Some(impact_pos),
+                    );
                     particles.spawn_fire_patch(impact_pos, impact_pos.y);
                     fire_patches.push(ActiveFirePatch {
                         pos: impact_pos,
@@ -1327,6 +1648,12 @@ pub fn tick_projectiles(
                 }
                 _ => {
                     particles.spawn_sparks(impact_pos, projectiles[i].color, 10);
+                    if hit_surface {
+                        out.add_sound(
+                            SoundEvent::WeaponHitWall { is_metal_surface: false },
+                            Some(impact_pos),
+                        );
+                    }
                 }
             }
             projectiles.swap_remove(i);
@@ -1580,5 +1907,175 @@ mod tests {
             p.action,
             PlayerAction::Attacking { kind: AttackKind::DualPowerstance, .. }
         ));
+    }
+
+    #[test]
+    fn shield_bash_hits_close_while_spears_attack_much_further() {
+        use crate::game::shields::ShieldId;
+        let mut p = Player::from_save(&SaveData::default());
+        p.pos = Vec3::ZERO;
+        p.yaw = 0.0; // facing +Z
+        p.zone = ZoneId::AshenSanctuary;
+        let mut projs = Vec::new();
+        let mut fbs = Vec::new();
+        let mut fps = Vec::new();
+        let mut parts = ParticleSystem3D::new();
+        let mut bosses = [false; crate::game::save::BOSS_COUNT];
+
+        // 1. Shield Bash hits up close (1.5m), but MISSES at mid-range (2.6m)
+        let close_enemy = Enemy::spawn("CloseHusk", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 1.5), false);
+        let mid_enemy = Enemy::spawn("MidHusk", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 2.6), false);
+        let close_hp0 = close_enemy.hp;
+        let mid_hp0 = mid_enemy.hp;
+        let mut out = CombatOutcomes::default();
+        let mut bash_targets = [close_enemy, mid_enemy];
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::ShieldBash(ShieldId::SpikedBoneShield),
+            &mut bash_targets,
+            &mut projs, &mut fbs, &mut fps, &mut parts, &mut bosses, None, false, &mut out,
+        );
+        assert!(bash_targets[0].hp < close_hp0, "Shield bash must hit close-range enemy at 1.5m");
+        assert!((bash_targets[1].hp - mid_hp0).abs() < 0.01, "Shield bash must NOT hit mid-range enemy at 2.6m");
+
+        // 2. At 4.2m: Straight Sword MISSES, while Crypt Spear HITS with long thrust reach!
+        let mut far_sword = Enemy::spawn("FarHuskSword", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 4.2), false);
+        let mut far_spear = Enemy::spawn("FarHuskSpear", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 4.2), false);
+        let far_hp0 = far_sword.hp;
+        p.primary_weapon = WeaponId::ForgottenBlade;
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::Light(0),
+            std::slice::from_mut(&mut far_sword),
+            &mut projs, &mut fbs, &mut fps, &mut parts, &mut bosses, None, false, &mut out,
+        );
+        assert!((far_sword.hp - far_hp0).abs() < 0.01, "Straight sword should miss at 4.2m");
+
+        p.primary_weapon = WeaponId::CryptSpear;
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::Light(0),
+            std::slice::from_mut(&mut far_spear),
+            &mut projs, &mut fbs, &mut fps, &mut parts, &mut bosses, None, false, &mut out,
+        );
+        assert!(far_spear.hp < far_hp0, "Crypt Spear must hit at 4.2m long thrust range");
+    }
+
+    #[test]
+    fn unarmed_bare_fists_zero_weight_punch_hits_close_and_hides_weapon_mesh() {
+        let mut save = SaveData::default();
+        save.primary_weapon = WeaponId::ForgottenBlade;
+        save.str_stat = 20;
+        save.dex = 14;
+        let mut p = Player::from_save(&save);
+        let armed_load = p.current_equip_load();
+        let armed_mesh = crate::engine::mesh::build_player_mesh(&p.build_pose(), p.weapon_mesh_kind());
+
+        p.right_hand_unarmed = true;
+        let unarmed_load = p.current_equip_load();
+        assert!(unarmed_load < armed_load, "Unequipping weapon must reduce equip load");
+        assert_eq!(p.active_right_hand_label(), "Bare Fists");
+
+        let unarmed_mesh = crate::engine::mesh::build_player_mesh(&p.build_pose(), p.weapon_mesh_kind());
+        assert!(unarmed_mesh.len() < armed_mesh.len(), "Unarmed pose must omit right-hand weapon mesh");
+
+        p.pos = Vec3::ZERO;
+        p.yaw = 0.0;
+        p.zone = ZoneId::AshenSanctuary;
+        p.try_start_attack(false).expect("unarmed light punch");
+        let close_e = Enemy::spawn("CloseFist", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 1.3), false);
+        let far_e = Enemy::spawn("FarFist", EnemyArchetype::HollowHusk, ZoneId::AshenSanctuary, Vec3::new(0.0, 0.0, 2.8), false);
+        let hp0 = close_e.hp;
+        let mut projs = Vec::new();
+        let mut fbs = Vec::new();
+        let mut fps = Vec::new();
+        let mut parts = ParticleSystem3D::new();
+        let mut bosses = [false; crate::game::save::BOSS_COUNT];
+        let mut out = CombatOutcomes::default();
+        let mut targets = [close_e, far_e];
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::Light(0),
+            &mut targets,
+            &mut projs, &mut fbs, &mut fps, &mut parts, &mut bosses, None, false, &mut out,
+        );
+        assert!(targets[0].hp < hp0, "Bare fist punch must damage close enemy at 1.3m");
+        assert!((targets[1].hp - hp0).abs() < 0.01, "Bare fist punch must not hit enemy at 2.8m");
+    }
+
+    #[test]
+    fn two_handing_any_weapon_boosts_str_damage_poise_and_sets_2h_pose() {
+        let mut save = SaveData::default();
+        save.primary_weapon = WeaponId::ForgottenBlade;
+        save.str_stat = 24;
+        save.dex = 12;
+        let mut p = Player::from_save(&save);
+        let dmg_1h = p.active_weapon_damage_breakdown().total;
+        assert!(!p.is_two_handing_weapon());
+        assert!(!p.build_pose().force_two_handed);
+
+        let msg = p.toggle_two_hand();
+        assert!(msg.contains("Two-Handing"), "Toggle message should confirm Two-Handing: {msg}");
+        assert!(p.is_two_handing_weapon());
+        assert_eq!(p.effective_str(), 36, "Two-handing must grant 1.5x effective STR");
+        let dmg_2h = p.active_weapon_damage_breakdown().total;
+        assert!(dmg_2h > dmg_1h, "Two-handing must boost STR-scaled damage ({dmg_2h} > {dmg_1h})");
+
+        let pose_2h = p.build_pose();
+        assert!(pose_2h.force_two_handed, "2H pose must set force_two_handed");
+        assert!(pose_2h.has_shield, "2H pose keeps the shield slung on the hip");
+        assert_eq!(p.weapon_guard_stats(), WeaponId::ForgottenBlade.guard_stats().two_handed(), "2H guard blocks with the weapon");
+    }
+
+    #[test]
+    fn first_person_ranged_aim_fires_along_3d_aim_vector_with_precision_bonus() {
+        let mut save = SaveData::default();
+        save.primary_weapon = WeaponId::HuntersShortbow;
+        save.unlocked_weapons = vec![WeaponId::HuntersShortbow];
+        save.dex = 18;
+        let mut p = Player::from_save(&save);
+        p.pos = Vec3::ZERO;
+        p.yaw = 0.0;
+        p.zone = ZoneId::AshenSanctuary;
+
+        let mut enemies = Vec::new();
+        let mut fbs = Vec::new();
+        let mut fps = Vec::new();
+        let mut parts = ParticleSystem3D::new();
+        let mut bosses = [false; crate::game::save::BOSS_COUNT];
+        let mut out = CombatOutcomes::default();
+
+        // Hip-fire shot (no FP aim)
+        let mut hip_projs = Vec::new();
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::Light(0),
+            &mut enemies,
+            &mut hip_projs, &mut fbs, &mut fps, &mut parts, &mut bosses, None, false, &mut out,
+        );
+        assert_eq!(hip_projs.len(), 1);
+
+        // First-Person aimed shot looking upward at an angle
+        let aim_vec = Vec3::new(0.2, 0.45, 0.87).normalize();
+        p.is_aiming_ranged = true;
+        p.aim_dir = Some(aim_vec);
+        let mut aimed_projs = Vec::new();
+        resolve_player_attack_release(
+            &mut p,
+            AttackKind::Light(0),
+            &mut enemies,
+            &mut aimed_projs, &mut fbs, &mut fps, &mut parts, &mut bosses, None, false, &mut out,
+        );
+        assert_eq!(aimed_projs.len(), 1);
+        let dir_dot = aimed_projs[0].vel.normalize().dot(aim_vec);
+        assert!(dir_dot > 0.995, "FP aimed projectile must fire along exact 3D camera aim_dir (dot={dir_dot})");
+        assert!(
+            aimed_projs[0].damage > hip_projs[0].damage * 1.15,
+            "FP aimed shot must deal +20% precision damage"
+        );
+        assert!(
+            aimed_projs[0].vel.length() > hip_projs[0].vel.length() * 1.15,
+            "FP aimed shot must fly faster with precision bonus"
+        );
     }
 }

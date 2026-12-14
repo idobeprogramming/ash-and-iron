@@ -3,17 +3,31 @@ use crate::engine::terminal::Rgb;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec3A};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 
 const T_MIN: f32 = 1e-4;
-const MAX_BVH_DEPTH: usize = 58;
+/// Deepest split level of a BLAS (its root is level 0, so a BLAS spans at most
+/// `MAX_BVH_DEPTH + 1` levels). Kept low so the composed world tree (a median top level over
+/// up to [`MAX_TOP_TILES`] tile roots, then each tile BLAS) never exceeds [`GPU_STACK_DEPTH`]
+/// levels: the GPU traversal stacks are that small to keep shader occupancy high.
+const MAX_BVH_DEPTH: usize = 19;
+/// Levels a BLAS spans at most (root included).
+pub const MAX_BLAS_LEVELS: u32 = MAX_BVH_DEPTH as u32 + 1;
+/// Traversal stack entries of the GPU kernels (`array<u32, 32>` in WGSL).
+pub const GPU_STACK_DEPTH: u32 = 32;
+/// Resident tiles the 32-entry GPU stack covers (top level of depth 12).
+pub const MAX_TOP_TILES: usize = 1 << 12;
 const TRAVERSAL_STACK_CAP: usize = 64;
 const SAH_BINS: usize = 12;
 
 /// Default mask bit for standard dynamic meshes (enemies, tombs, gates).
-pub const RT_MASK_DYNAMIC_DEFAULT: u32 = 1 << 0;
+pub const RT_MASK_DYNAMIC_DEFAULT: u64 = 1 << 0;
 /// Dedicated mask bit for the player's own 3D mesh so player-attached lights
 /// (belt lantern, Pale Flame blade) never self-occlude inside the player's torso.
-pub const RT_MASK_PLAYER_BODY: u32 = 1 << 30;
+/// Uses bit 54 (fits inside 55-bit GPU mask: 32 bits in `mask` + 23 bits in `flags >> 9`).
+pub const RT_MASK_PLAYER_BODY: u64 = 1 << 54;
+/// All 55 valid GPU-representable mask bits.
+pub const RT_MASK_ALL: u64 = (1u64 << 55) - 1;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum RtMode {
@@ -31,12 +45,150 @@ pub enum RtQuality {
     High,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[repr(u32)]
+pub enum AsciiStyle {
+    #[default]
+    Classic = 0,
+    InkCrosshatch = 1,
+    ChunkyRetro = 2,
+    PhosphorNoir = 3,
+    MatrixGreen = 4,
+    ParchmentScroll = 5,
+    BloodMoon = 6,
+    BlueprintDraft = 7,
+    ThermalVision = 8,
+    CyberNeon = 9,
+    GameBoyPocket = 10,
+    ChalkCharcoal = 11,
+    StainedGlass = 12,
+    MicroHalftone = 13,
+}
+
+impl AsciiStyle {
+    pub const ALL: [Self; 14] = [
+        Self::Classic,
+        Self::InkCrosshatch,
+        Self::ChunkyRetro,
+        Self::PhosphorNoir,
+        Self::MatrixGreen,
+        Self::ParchmentScroll,
+        Self::BloodMoon,
+        Self::BlueprintDraft,
+        Self::ThermalVision,
+        Self::CyberNeon,
+        Self::GameBoyPocket,
+        Self::ChalkCharcoal,
+        Self::StainedGlass,
+        Self::MicroHalftone,
+    ];
+
+    #[inline]
+    pub const fn as_u32(self) -> u32 {
+        self as u32
+    }
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic Detailed (67-Char)",
+            Self::InkCrosshatch => "Ink Crosshatch (Woodcut)",
+            Self::ChunkyRetro => "Chunky Retro (Dithered Fill)",
+            Self::PhosphorNoir => "Phosphor Noir (Amber CRT)",
+            Self::MatrixGreen => "Matrix Terminal (Green CRT)",
+            Self::ParchmentScroll => "Illuminated Parchment (Light)",
+            Self::BloodMoon => "Blood Moon (Crimson Gothic)",
+            Self::BlueprintDraft => "Architect Blueprint (Cyan)",
+            Self::ThermalVision => "Thermal Predator (Infrared)",
+            Self::CyberNeon => "Synthwave Neon (Magenta/Cyan)",
+            Self::GameBoyPocket => "Handheld DMG (4-Shade Olive)",
+            Self::ChalkCharcoal => "Charcoal Sketch (Slate Chalk)",
+            Self::StainedGlass => "Stained Glass (Jewel Mosaic)",
+            Self::MicroHalftone => "Ultra-Sharp Halftone (Hi-Res)",
+        }
+    }
+
+    #[inline]
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Classic => "Fine 67-character luminance ramp with subtle edges & tinted shadows.",
+            Self::InkCrosshatch => "High-contrast dark fantasy woodcut ink with bold crosshatch & crisp outlines.",
+            Self::ChunkyRetro => "Bold 10-step Bayer-dithered glyphs with rich volumetric cell backgrounds.",
+            Self::PhosphorNoir => "Glowing amber CRT terminal with scanlines + fire/magic color accents.",
+            Self::MatrixGreen => "Glowing emerald green phosphor terminal with digital code glyphs & scanlines.",
+            Self::ParchmentScroll => "Warm aged parchment light-mode with dark sepia ink & crimson/gold illumination.",
+            Self::BloodMoon => "Pitch-black gothic contrast with bone-silver stone & crimson fire/blood.",
+            Self::BlueprintDraft => "Prussian-blue architectural blueprint with crisp white/cyan wireframe edges.",
+            Self::ThermalVision => "Infrared heat-map palette from deep indigo shadows to blazing yellow-white fire.",
+            Self::CyberNeon => "Synthwave dark violet shadows, electric cyan rims & hot-magenta highlights.",
+            Self::GameBoyPocket => "Authentic 4-shade Bayer-dithered olive-green handheld pocket LCD palette.",
+            Self::ChalkCharcoal => "Soft charcoal slate paper with chalk-white highlights & warm ochre torches.",
+            Self::StainedGlass => "Hyper-saturated jewel-tone mosaic fills framed by bold cathedral lead lines.",
+            Self::MicroHalftone => "High-contrast micro-sharpened shading tuned for high Resolution Slider detail.",
+        }
+    }
+}
+
+/// Resolution slider presets controlling ASCII cell pixel size (`cell_w x cell_h`) in the native GPU window.
+/// Higher levels shrink cell size to pack up to 4x more ASCII cells on screen for ultra-crisp 3D detail!
+pub const RESOLUTION_PRESETS: [(u32, u32, &str); 7] = [
+    (12, 24, "50% Retro"),
+    (10, 20, "75% Chunky"),
+    (8, 16, "100% Standard"),
+    (7, 14, "115% Sharp"),
+    (6, 12, "135% High Detail"),
+    (5, 10, "160% Ultra Detail"),
+    (4, 8, "200% Hyper Micro"),
+];
+
+pub const DEFAULT_RESOLUTION_LEVEL: u8 = 2;
+
+#[inline]
+pub fn resolution_cell_px(level: u8) -> (u32, u32) {
+    let idx = (level as usize).min(RESOLUTION_PRESETS.len() - 1);
+    (RESOLUTION_PRESETS[idx].0, RESOLUTION_PRESETS[idx].1)
+}
+
+#[inline]
+pub fn resolution_label(level: u8) -> &'static str {
+    let idx = (level as usize).min(RESOLUTION_PRESETS.len() - 1);
+    RESOLUTION_PRESETS[idx].2
+}
+
+/// HUD / menu text size presets (`cell_w x cell_h` pixels per UI character) in the native GPU
+/// window. Independent of [`RESOLUTION_PRESETS`], which only sets the 3D scene's cell size.
+pub const UI_SCALE_PRESETS: [(u32, u32, &str); 7] = [
+    (6, 12, "75%"),
+    (7, 14, "88%"),
+    (8, 16, "100%"),
+    (10, 20, "125%"),
+    (12, 24, "150%"),
+    (14, 28, "175%"),
+    (16, 32, "200%"),
+];
+
+pub const DEFAULT_UI_SCALE_LEVEL: u8 = 2;
+
+#[inline]
+pub fn ui_scale_cell_px(level: u8) -> (u32, u32) {
+    let idx = (level as usize).min(UI_SCALE_PRESETS.len() - 1);
+    (UI_SCALE_PRESETS[idx].0, UI_SCALE_PRESETS[idx].1)
+}
+
+#[inline]
+pub fn ui_scale_label(level: u8) -> &'static str {
+    let idx = (level as usize).min(UI_SCALE_PRESETS.len() - 1);
+    UI_SCALE_PRESETS[idx].2
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RtConfig {
     pub mode: RtMode,
     pub quality: RtQuality,
     /// 0 = auto-detect via std::thread::available_parallelism()
     pub threads: usize,
+    #[serde(default)]
+    pub ascii_style: AsciiStyle,
 }
 
 impl Default for RtConfig {
@@ -45,6 +197,7 @@ impl Default for RtConfig {
             mode: RtMode::Hybrid,
             quality: RtQuality::Medium,
             threads: 0,
+            ascii_style: AsciiStyle::Classic,
         }
     }
 }
@@ -61,7 +214,7 @@ pub struct RtStats {
 #[derive(Debug, Clone, Copy)]
 pub struct RtSourceTri {
     pub tri: Triangle3D,
-    pub mask: u32,
+    pub mask: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -114,7 +267,68 @@ struct RtTri {
     emissive: f32,
     material: u8,
     double_sided: bool,
-    mask: u32,
+    mask: u64,
+}
+
+impl RtTri {
+    const EMPTY: RtTri = RtTri {
+        v0: Vec3::ZERO,
+        e1: Vec3::ZERO,
+        e2: Vec3::ZERO,
+        normal: Vec3::Y,
+        color: Rgb { r: 0, g: 0, b: 0 },
+        emissive: 0.0,
+        material: 0,
+        double_sided: false,
+        mask: 0,
+    };
+}
+
+/// Median-split binary tree over tile root nodes. Leaves are copies of the (already
+/// relocated) tile roots, so traversal continues seamlessly into each tile's BLAS.
+fn build_top_level(nodes: &mut [BvhNode], next: &mut u32, idx: u32, items: &mut [BvhNode]) {
+    if items.len() == 1 {
+        nodes[idx as usize] = items[0];
+        return;
+    }
+    let mut bmin = Vec3::splat(f32::INFINITY);
+    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
+    let mut cmin = Vec3::splat(f32::INFINITY);
+    let mut cmax = Vec3::splat(f32::NEG_INFINITY);
+    for it in items.iter() {
+        let lo = Vec3::from(it.aabb_min);
+        let hi = Vec3::from(it.aabb_max);
+        bmin = bmin.min(lo);
+        bmax = bmax.max(hi);
+        let c = (lo + hi) * 0.5;
+        cmin = cmin.min(c);
+        cmax = cmax.max(c);
+    }
+    let ext = cmax - cmin;
+    let axis = if ext.x >= ext.y && ext.x >= ext.z {
+        0
+    } else if ext.y >= ext.z {
+        1
+    } else {
+        2
+    };
+    let mid = items.len() / 2;
+    items.select_nth_unstable_by(mid, |a, b| {
+        let ca = a.aabb_min[axis] + a.aabb_max[axis];
+        let cb = b.aabb_min[axis] + b.aabb_max[axis];
+        ca.partial_cmp(&cb).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    let left = *next;
+    *next += 2;
+    nodes[idx as usize] = BvhNode {
+        aabb_min: bmin.into(),
+        left_or_first: left,
+        aabb_max: bmax.into(),
+        count: 0,
+    };
+    let (l, r) = items.split_at_mut(mid);
+    build_top_level(nodes, next, left, l);
+    build_top_level(nodes, next, left + 1, r);
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -151,24 +365,18 @@ impl Aabb {
     }
 }
 
-pub struct RtScene {
-    static_nodes: Vec<BvhNode>,
-    static_tris: Vec<RtTri>,
-    active_mask: u32,
-
-    // Reusable per-frame dynamic BVH buffers (zero allocations after warmup)
-    dyn_nodes: Vec<BvhNode>,
-    dyn_tris: Vec<RtTri>,
-    dyn_ordered: Vec<RtTri>,
-    dyn_prims: Vec<DynPrim>,
+/// Self-contained bottom-level BVH (one world tile). Pure data: built on worker threads by
+/// the world streamer, cached in RAM, then relocated into the scene's static pool.
+#[derive(Clone)]
+pub struct Blas {
+    nodes: Vec<BvhNode>,
+    tris: Vec<RtTri>,
+    bounds_min: Vec3,
+    bounds_max: Vec3,
 }
 
-impl RtScene {
-    pub fn empty() -> Self {
-        Self::build_static(&[])
-    }
-
-    pub fn build_static(tris: &[RtSourceTri]) -> Self {
+impl Blas {
+    pub fn build(tris: &[RtSourceTri]) -> Self {
         let mut raw_tris = Vec::with_capacity(tris.len());
         let mut centroids = Vec::with_capacity(tris.len());
         let mut mins = Vec::with_capacity(tris.len());
@@ -186,12 +394,11 @@ impl RtScene {
             }
         }
 
-        let mut static_nodes = Vec::new();
-        let mut static_tris = Vec::with_capacity(raw_tris.len());
-
+        let mut nodes = Vec::new();
+        let mut ordered = Vec::with_capacity(raw_tris.len());
         if !raw_tris.is_empty() {
-            static_nodes.reserve(raw_tris.len() * 2);
-            static_nodes.push(BvhNode::default());
+            nodes.reserve(raw_tris.len() * 2);
+            nodes.push(BvhNode::default());
             build_static_sah(
                 0,
                 0,
@@ -202,20 +409,548 @@ impl RtScene {
                 &mins,
                 &maxs,
                 &mut indices,
-                &mut static_nodes,
-                &mut static_tris,
+                &mut nodes,
+                &mut ordered,
             );
+            nodes.shrink_to_fit();
         }
-
+        let (bounds_min, bounds_max) = match nodes.first() {
+            Some(r) => (Vec3::from(r.aabb_min), Vec3::from(r.aabb_max)),
+            None => (Vec3::ZERO, Vec3::ZERO),
+        };
         Self {
-            static_nodes,
-            static_tris,
-            active_mask: u32::MAX,
+            nodes,
+            tris: ordered,
+            bounds_min,
+            bounds_max,
+        }
+    }
+
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.nodes.is_empty()
+    }
+
+    #[inline]
+    pub fn tri_count(&self) -> usize {
+        self.tris.len()
+    }
+
+    #[inline]
+    pub fn node_count(&self) -> usize {
+        self.nodes.len()
+    }
+
+    #[inline]
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        (self.bounds_min, self.bounds_max)
+    }
+
+    /// Approximate RAM footprint, used by the streamer's LRU cache budget.
+    #[inline]
+    pub fn byte_size(&self) -> usize {
+        self.nodes.len() * std::mem::size_of::<BvhNode>()
+            + self.tris.len() * std::mem::size_of::<RtTri>()
+            + std::mem::size_of::<Self>()
+    }
+}
+
+/// A range of the static pool that changed since the last [`RtScene::begin_static_frame`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StaticDirtyRange {
+    /// `true` = BVH node range, `false` = triangle range.
+    pub nodes: bool,
+    pub start: u32,
+    pub len: u32,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ResidentBlas {
+    node_off: u32,
+    node_len: u32,
+    tri_off: u32,
+    tri_len: u32,
+}
+
+/// First-fit free-list allocator over `[base, cap)` with coalescing.
+#[derive(Debug, Clone)]
+struct RangeAlloc {
+    free: Vec<(u32, u32)>, // sorted (start, len)
+}
+
+impl RangeAlloc {
+    fn new(base: u32, cap: u32) -> Self {
+        let free = if cap > base { vec![(base, cap - base)] } else { Vec::new() };
+        Self { free }
+    }
+
+    fn alloc(&mut self, len: u32) -> Option<u32> {
+        if len == 0 {
+            return Some(0);
+        }
+        let pos = self.free.iter().position(|&(_, l)| l >= len)?;
+        let (start, l) = self.free[pos];
+        if l == len {
+            self.free.remove(pos);
+        } else {
+            self.free[pos] = (start + len, l - len);
+        }
+        Some(start)
+    }
+
+    fn release(&mut self, start: u32, len: u32) {
+        if len == 0 {
+            return;
+        }
+        let pos = self.free.partition_point(|&(s, _)| s < start);
+        self.free.insert(pos, (start, len));
+        // Coalesce with right neighbour, then left neighbour.
+        if pos + 1 < self.free.len() {
+            let (s, l) = self.free[pos];
+            let (ns, nl) = self.free[pos + 1];
+            if s + l == ns {
+                self.free[pos] = (s, l + nl);
+                self.free.remove(pos + 1);
+            }
+        }
+        if pos > 0 {
+            let (ps, pl) = self.free[pos - 1];
+            let (s, l) = self.free[pos];
+            if ps + pl == s {
+                self.free[pos - 1] = (ps, pl + l);
+                self.free.remove(pos);
+            }
+        }
+    }
+
+    fn free_total(&self) -> u32 {
+        self.free.iter().map(|&(_, l)| l).sum()
+    }
+}
+
+/// Streaming state of the static pool: a small top-level tree over resident tile BLASes
+/// lives in nodes `[0, top_cap)`; tile BLASes are relocated into the rest of the pool.
+/// The composed tree uses the exact same node layout as a single SAH BVH, so the CPU and
+/// GPU traversal code is unchanged.
+struct StreamPool {
+    top_cap: u32,
+    residents: HashMap<u64, ResidentBlas>,
+    node_alloc: RangeAlloc,
+    tri_alloc: RangeAlloc,
+    gen: u64,
+    /// Every change after `dirty_floor_gen` is recorded in `dirty`, stamped with its generation.
+    dirty_floor_gen: u64,
+    dirty: Vec<(u64, StaticDirtyRange)>,
+    /// Generations at the last few frame starts; the log keeps a few frames of history so a
+    /// consumer that skipped a frame can still patch incrementally.
+    frame_marks: std::collections::VecDeque<u64>,
+    live_tris: usize,
+    /// Hard capacity limits (GPU buffer budget). The pool never grows past these.
+    max_nodes: u32,
+    max_tris: u32,
+}
+
+impl StreamPool {
+    #[inline]
+    fn mark(&mut self, nodes: bool, start: u32, len: u32) {
+        self.gen += 1;
+        if len > 0 {
+            self.dirty.push((self.gen, StaticDirtyRange { nodes, start, len }));
+        }
+    }
+}
+
+const STREAM_INITIAL_NODES: u32 = 1 << 17;
+const STREAM_INITIAL_TRIS: u32 = 1 << 16;
+
+pub struct RtScene {
+    static_nodes: Vec<BvhNode>,
+    static_tris: Vec<RtTri>,
+    /// `false` when the static tree holds no geometry (traversal must not start at node 0).
+    static_live: bool,
+    pool: Option<StreamPool>,
+    active_mask: u64,
+
+    // Reusable per-frame dynamic BVH buffers (zero allocations after warmup)
+    dyn_nodes: Vec<BvhNode>,
+    dyn_tris: Vec<RtTri>,
+    dyn_ordered: Vec<RtTri>,
+    dyn_prims: Vec<DynPrim>,
+}
+
+impl RtScene {
+    pub fn empty() -> Self {
+        Self::build_static(&[])
+    }
+
+    pub fn build_static(tris: &[RtSourceTri]) -> Self {
+        let blas = Blas::build(tris);
+        let static_live = !blas.nodes.is_empty();
+        Self {
+            static_nodes: blas.nodes,
+            static_tris: blas.tris,
+            static_live,
+            pool: None,
+            active_mask: RT_MASK_ALL,
             dyn_nodes: Vec::with_capacity(512),
             dyn_tris: Vec::with_capacity(512),
             dyn_ordered: Vec::with_capacity(512),
             dyn_prims: Vec::with_capacity(512),
         }
+    }
+
+    /// Creates an empty scene whose static geometry is streamed in and out per tile with
+    /// [`RtScene::insert_blas`] / [`RtScene::remove_blas`]. `max_resident_hint` sizes the
+    /// top-level tree (it grows automatically if exceeded).
+    pub fn new_streaming(max_resident_hint: usize) -> Self {
+        let top_cap = ((max_resident_hint.max(16) * 2) as u32).next_power_of_two();
+        let node_cap = top_cap + STREAM_INITIAL_NODES;
+        let tri_cap = STREAM_INITIAL_TRIS;
+        Self {
+            static_nodes: vec![BvhNode::default(); node_cap as usize],
+            static_tris: vec![RtTri::EMPTY; tri_cap as usize],
+            static_live: false,
+            pool: Some(StreamPool {
+                top_cap,
+                residents: HashMap::new(),
+                node_alloc: RangeAlloc::new(top_cap, node_cap),
+                tri_alloc: RangeAlloc::new(0, tri_cap),
+                gen: 1,
+                dirty_floor_gen: 1,
+                dirty: Vec::new(),
+                frame_marks: std::collections::VecDeque::new(),
+                live_tris: 0,
+                max_nodes: u32::MAX / 2,
+                max_tris: u32::MAX / 2,
+            }),
+            active_mask: RT_MASK_ALL,
+            dyn_nodes: Vec::with_capacity(512),
+            dyn_tris: Vec::with_capacity(512),
+            dyn_ordered: Vec::with_capacity(512),
+            dyn_prims: Vec::with_capacity(512),
+        }
+    }
+
+    #[inline]
+    pub fn is_streaming(&self) -> bool {
+        self.pool.is_some()
+    }
+
+    #[inline]
+    pub fn static_live(&self) -> bool {
+        self.static_live
+    }
+
+    #[inline]
+    pub fn has_blas(&self, key: u64) -> bool {
+        self.pool.as_ref().is_some_and(|p| p.residents.contains_key(&key))
+    }
+
+    #[inline]
+    pub fn resident_blas_count(&self) -> usize {
+        self.pool.as_ref().map_or(0, |p| p.residents.len())
+    }
+
+    /// Number of live static triangles (streamed scenes) or all static triangles.
+    #[inline]
+    pub fn resident_static_tris(&self) -> usize {
+        match &self.pool {
+            Some(p) => p.live_tris,
+            None => self.static_tris.len(),
+        }
+    }
+
+    /// Monotonic counter bumped by every change of the static pool.
+    #[inline]
+    pub fn static_generation(&self) -> u64 {
+        self.pool.as_ref().map_or(0, |p| p.gen)
+    }
+
+    /// `(floor_generation, log)`: every change after `floor_generation` is in `log`, stamped
+    /// with the generation that produced it. A consumer whose copy is at generation
+    /// `g >= floor_generation` patches the entries stamped `> g`; an older consumer must
+    /// re-upload the whole pool.
+    #[inline]
+    pub fn static_dirty(&self) -> (u64, &[(u64, StaticDirtyRange)]) {
+        match &self.pool {
+            Some(p) => (p.dirty_floor_gen, &p.dirty),
+            None => (u64::MAX, &[]),
+        }
+    }
+
+    /// Marks a frame boundary and trims dirty history older than a few frames.
+    pub fn begin_static_frame(&mut self) {
+        const KEEP_FRAMES: usize = 4;
+        if let Some(p) = self.pool.as_mut() {
+            p.frame_marks.push_back(p.gen);
+            while p.frame_marks.len() > KEEP_FRAMES {
+                p.frame_marks.pop_front();
+            }
+            let floor = *p.frame_marks.front().expect("non-empty");
+            if floor > p.dirty_floor_gen {
+                p.dirty.retain(|(g, _)| *g > floor);
+                p.dirty_floor_gen = floor;
+            }
+        }
+    }
+
+    /// Caps how large the streamed pool may grow (set from the GPU memory budget).
+    /// Inserts that cannot fit under the cap are refused instead of overflowing the GPU.
+    pub fn set_static_pool_limits(&mut self, max_nodes: usize, max_tris: usize) {
+        if let Some(p) = self.pool.as_mut() {
+            p.max_nodes = max_nodes.clamp(1 << 16, (u32::MAX / 2) as usize) as u32;
+            p.max_tris = max_tris.clamp(1 << 16, (u32::MAX / 2) as usize) as u32;
+        }
+    }
+
+    /// Grows the streaming pool in one step to hold `residents` tiles and about `nodes` /
+    /// `tris` BLAS entries (clamped to the pool limits). Never shrinks.
+    pub fn reserve_static(&mut self, residents: usize, nodes: usize, tris: usize) {
+        let Some(pool) = self.pool.as_ref() else {
+            return;
+        };
+        let top_need = ((residents.max(16) * 2) as u32).next_power_of_two();
+        let top_cap = pool.top_cap.max(top_need.min(pool.max_nodes / 4));
+        let node_cap = (top_cap as usize + nodes).min(pool.max_nodes as usize) as u32;
+        let tri_cap = tris.min(pool.max_tris as usize) as u32;
+        let cur_nodes = self.static_nodes.len() as u32;
+        let cur_tris = self.static_tris.len() as u32;
+        if top_cap > pool.top_cap || node_cap > cur_nodes || tri_cap > cur_tris {
+            let node_cap = node_cap.max(cur_nodes - pool.top_cap + top_cap);
+            self.repack(top_cap, node_cap, tri_cap.max(cur_tris));
+        }
+    }
+
+    /// `(max_nodes, max_tris)` the pool may grow to.
+    pub fn static_pool_limits(&self) -> (usize, usize) {
+        self.pool
+            .as_ref()
+            .map_or((usize::MAX, usize::MAX), |p| (p.max_nodes as usize, p.max_tris as usize))
+    }
+
+    #[inline]
+    pub fn static_node_capacity(&self) -> usize {
+        self.static_nodes.len()
+    }
+
+    #[inline]
+    pub fn static_tri_capacity(&self) -> usize {
+        self.static_tris.len()
+    }
+
+    /// Converts `len` pool triangles starting at `start` into GPU structs (appends to `out`).
+    pub fn write_static_gpu_tris_range(&self, start: usize, len: usize, out: &mut Vec<GpuTri>) {
+        let end = (start + len).min(self.static_tris.len());
+        out.clear();
+        if start >= end {
+            return;
+        }
+        out.reserve(end - start);
+        for t in &self.static_tris[start..end] {
+            out.push(rt_tri_to_gpu(t));
+        }
+    }
+
+    /// Relocates a tile BLAS into the static pool and recomposes the top-level tree.
+    /// Replaces any BLAS already resident under `key`. Returns `false` on non-streamed scenes.
+    pub fn insert_blas(&mut self, key: u64, blas: &Blas) -> bool {
+        if self.pool.is_none() {
+            return false;
+        }
+        self.remove_blas_inner(key);
+        let n_len = blas.nodes.len() as u32;
+        let t_len = blas.tris.len() as u32;
+        let Some((node_off, tri_off)) = self.alloc_ranges(n_len, t_len) else {
+            self.rebuild_top();
+            return false;
+        };
+
+        for (i, n) in blas.nodes.iter().enumerate() {
+            let mut m = *n;
+            if m.count > 0 {
+                m.left_or_first += tri_off;
+            } else {
+                m.left_or_first += node_off;
+            }
+            self.static_nodes[node_off as usize + i] = m;
+        }
+        if t_len > 0 {
+            self.static_tris[tri_off as usize..(tri_off + t_len) as usize]
+                .copy_from_slice(&blas.tris);
+        }
+
+        let pool = self.pool.as_mut().expect("streaming pool");
+        pool.residents.insert(
+            key,
+            ResidentBlas {
+                node_off,
+                node_len: n_len,
+                tri_off,
+                tri_len: t_len,
+            },
+        );
+        pool.live_tris += t_len as usize;
+        pool.mark(true, node_off, n_len);
+        pool.mark(false, tri_off, t_len);
+        self.rebuild_top();
+        true
+    }
+
+    /// Drops a tile BLAS from the pool (its ranges become free). Returns whether it was resident.
+    pub fn remove_blas(&mut self, key: u64) -> bool {
+        let removed = self.remove_blas_inner(key);
+        if removed {
+            self.rebuild_top();
+        }
+        removed
+    }
+
+    fn remove_blas_inner(&mut self, key: u64) -> bool {
+        let Some(pool) = self.pool.as_mut() else {
+            return false;
+        };
+        let Some(r) = pool.residents.remove(&key) else {
+            return false;
+        };
+        pool.node_alloc.release(r.node_off, r.node_len);
+        pool.tri_alloc.release(r.tri_off, r.tri_len);
+        pool.live_tris -= r.tri_len as usize;
+        pool.gen += 1;
+        true
+    }
+
+    /// Allocates node & triangle ranges, compacting or growing the pool when needed.
+    /// Returns `None` when the GPU budget caps would be exceeded.
+    fn alloc_ranges(&mut self, n_len: u32, t_len: u32) -> Option<(u32, u32)> {
+        for attempt in 0..3 {
+            let pool = self.pool.as_mut().expect("streaming pool");
+            let n = pool.node_alloc.alloc(n_len);
+            let t = pool.tri_alloc.alloc(t_len);
+            match (n, t) {
+                (Some(n), Some(t)) => return Some((n, t)),
+                (n, t) => {
+                    if let Some(n) = n {
+                        pool.node_alloc.release(n, n_len);
+                    }
+                    if let Some(t) = t {
+                        pool.tri_alloc.release(t, t_len);
+                    }
+                    let node_cap = self.static_nodes.len() as u32;
+                    let tri_cap = self.static_tris.len() as u32;
+                    let top_cap = pool.top_cap;
+                    let fits_after_compaction = pool.node_alloc.free_total() >= n_len
+                        && pool.tri_alloc.free_total() >= t_len;
+                    if attempt == 0 && fits_after_compaction {
+                        self.repack(top_cap, node_cap, tri_cap);
+                    } else {
+                        let (lim_n, lim_t) = (pool.max_nodes, pool.max_tris);
+                        let used_n = node_cap - pool.node_alloc.free_total();
+                        let used_t = tri_cap - pool.tri_alloc.free_total();
+                        let need_n = used_n.saturating_add(n_len);
+                        let need_t = used_t.saturating_add(t_len);
+                        if need_n > lim_n || need_t > lim_t {
+                            return None;
+                        }
+                        let new_nodes = node_cap
+                            .saturating_mul(2)
+                            .max(node_cap.saturating_add(n_len.saturating_mul(2)))
+                            .min(lim_n)
+                            .max(node_cap);
+                        let new_tris = tri_cap
+                            .saturating_mul(2)
+                            .max(tri_cap.saturating_add(t_len.saturating_mul(2)))
+                            .min(lim_t)
+                            .max(tri_cap);
+                        self.repack(top_cap, new_nodes, new_tris);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    /// Re-packs all resident BLASes contiguously into freshly sized arrays.
+    fn repack(&mut self, top_cap: u32, node_cap: u32, tri_cap: u32) {
+        let pool = self.pool.as_mut().expect("streaming pool");
+        let mut keys: Vec<u64> = pool.residents.keys().copied().collect();
+        keys.sort_unstable();
+        let used_nodes: u32 = pool.residents.values().map(|r| r.node_len).sum();
+        let used_tris: u32 = pool.residents.values().map(|r| r.tri_len).sum();
+        let node_cap = node_cap.max(top_cap + used_nodes);
+        let tri_cap = tri_cap.max(used_tris).max(1);
+
+        let mut nodes = vec![BvhNode::default(); node_cap as usize];
+        let mut tris = vec![RtTri::EMPTY; tri_cap as usize];
+        let mut next_node = top_cap;
+        let mut next_tri = 0u32;
+        for key in keys {
+            let r = pool.residents.get_mut(&key).expect("resident");
+            for i in 0..r.node_len {
+                let mut m = self.static_nodes[(r.node_off + i) as usize];
+                if m.count > 0 {
+                    m.left_or_first = m.left_or_first - r.tri_off + next_tri;
+                } else {
+                    m.left_or_first = m.left_or_first - r.node_off + next_node;
+                }
+                nodes[(next_node + i) as usize] = m;
+            }
+            tris[next_tri as usize..(next_tri + r.tri_len) as usize].copy_from_slice(
+                &self.static_tris[r.tri_off as usize..(r.tri_off + r.tri_len) as usize],
+            );
+            r.node_off = next_node;
+            r.tri_off = next_tri;
+            next_node += r.node_len;
+            next_tri += r.tri_len;
+        }
+        pool.top_cap = top_cap;
+        pool.node_alloc = RangeAlloc::new(next_node, node_cap);
+        pool.tri_alloc = RangeAlloc::new(next_tri, tri_cap);
+        pool.mark(true, 0, node_cap);
+        pool.mark(false, 0, tri_cap);
+        self.static_nodes = nodes;
+        self.static_tris = tris;
+    }
+
+    /// Rebuilds the top-level tree over resident tile roots into nodes `[0, top_cap)`.
+    fn rebuild_top(&mut self) {
+        let Some(pool) = self.pool.as_ref() else {
+            return;
+        };
+        let mut items: Vec<(u64, BvhNode)> = pool
+            .residents
+            .iter()
+            .filter(|(_, r)| r.node_len > 0)
+            .map(|(&k, r)| (k, self.static_nodes[r.node_off as usize]))
+            .collect();
+        if items.is_empty() {
+            self.static_nodes[0] = BvhNode::default();
+            self.static_live = false;
+            let pool = self.pool.as_mut().expect("streaming pool");
+            pool.mark(true, 0, 1);
+            return;
+        }
+        let needed = (items.len() * 2 - 1) as u32;
+        if needed > pool.top_cap {
+            let new_top = needed.next_power_of_two().max(pool.top_cap * 2);
+            let node_cap = self.static_nodes.len() as u32 + (new_top - pool.top_cap);
+            let tri_cap = self.static_tris.len() as u32;
+            self.repack(new_top, node_cap, tri_cap);
+            // Roots moved: recollect them.
+            let pool = self.pool.as_ref().expect("streaming pool");
+            items = pool
+                .residents
+                .iter()
+                .filter(|(_, r)| r.node_len > 0)
+                .map(|(&k, r)| (k, self.static_nodes[r.node_off as usize]))
+                .collect();
+        }
+        items.sort_unstable_by_key(|(k, _)| *k);
+        let mut roots: Vec<BvhNode> = items.into_iter().map(|(_, n)| n).collect();
+        let mut next = 1u32;
+        build_top_level(&mut self.static_nodes, &mut next, 0, &mut roots);
+        self.static_live = true;
+        let pool = self.pool.as_mut().expect("streaming pool");
+        pool.mark(true, 0, next);
     }
 
     pub fn begin_dynamic(&mut self) {
@@ -245,7 +980,7 @@ impl RtScene {
         transform: Mat4,
         color_override: Option<Rgb>,
         emissive_boost: f32,
-        mask: u32,
+        mask: u64,
     ) {
         for tri in tris {
             let mut t = *tri;
@@ -307,12 +1042,12 @@ impl RtScene {
     }
 
     #[inline]
-    pub fn set_active_mask(&mut self, mask: u32) {
+    pub fn set_active_mask(&mut self, mask: u64) {
         self.active_mask = mask;
     }
 
     #[inline]
-    pub fn active_mask(&self) -> u32 {
+    pub fn active_mask(&self) -> u64 {
         self.active_mask
     }
 
@@ -324,6 +1059,29 @@ impl RtScene {
     #[inline]
     pub fn dyn_nodes(&self) -> &[BvhNode] {
         &self.dyn_nodes
+    }
+
+    /// Deepest leaf of the static and dynamic trees (root = depth 1): GPU traversal stacks
+    /// must hold at least this many entries.
+    pub fn max_bvh_depths(&self) -> (u32, u32) {
+        fn depth(nodes: &[BvhNode]) -> u32 {
+            if nodes.is_empty() {
+                return 0;
+            }
+            let mut best = 0;
+            let mut stack = vec![(0u32, 1u32)];
+            while let Some((i, d)) = stack.pop() {
+                let n = nodes[i as usize];
+                if n.count > 0 {
+                    best = best.max(d);
+                } else {
+                    stack.push((n.left_or_first, d + 1));
+                    stack.push((n.left_or_first + 1, d + 1));
+                }
+            }
+            best
+        }
+        (if self.static_live { depth(&self.static_nodes) } else { 0 }, depth(&self.dyn_nodes))
     }
 
     #[inline]
@@ -365,7 +1123,7 @@ impl RtScene {
         origin: Vec3,
         dir: Vec3,
         max_t: f32,
-        ignore_dynamic_mask: u32,
+        ignore_dynamic_mask: u64,
     ) -> bool {
         if !max_t.is_finite() || max_t <= T_MIN || !origin.is_finite() || !dir.is_finite() {
             return false;
@@ -377,7 +1135,7 @@ impl RtScene {
         let dir = dir / len_sq.sqrt();
         let inv_dir = safe_inv_dir(dir);
 
-        if !self.static_nodes.is_empty()
+        if self.static_live
             && any_hit_bvh(
                 &self.static_nodes,
                 &self.static_tris,
@@ -424,7 +1182,7 @@ impl RtScene {
         let mut best_t = max_t;
         let mut best_hit: Option<RtHit> = None;
 
-        if !self.static_nodes.is_empty() {
+        if self.static_live {
             closest_hit_bvh(
                 &self.static_nodes,
                 &self.static_tris,
@@ -441,7 +1199,7 @@ impl RtScene {
             closest_hit_bvh(
                 &self.dyn_nodes,
                 &self.dyn_tris,
-                u32::MAX,
+                u64::MAX,
                 origin,
                 dir,
                 inv_dir,
@@ -452,13 +1210,53 @@ impl RtScene {
 
         best_hit
     }
+
+    /// Raycasts against static solid BVH triangles matching `active_mask`, skipping translucent
+    /// water, weapon trails, and fog gates, and testing double-sided so curved cliffs & vaults
+    /// never suffer backface pass-through. Returns `(t, unit_normal, material)`.
+    pub fn raycast_static_solid(
+        &self,
+        origin: Vec3,
+        dir: Vec3,
+        max_t: f32,
+        active_mask: u64,
+    ) -> Option<(f32, Vec3, u8)> {
+        if !self.static_live
+            || !max_t.is_finite()
+            || max_t <= T_MIN
+            || !origin.is_finite()
+            || !dir.is_finite()
+        {
+            return None;
+        }
+        let len_sq = dir.length_squared();
+        if !len_sq.is_finite() || len_sq < 1e-12 {
+            return None;
+        }
+        let dir = dir / len_sq.sqrt();
+        let inv_dir = safe_inv_dir(dir);
+        let mut best_t = max_t;
+        let mut best_hit: Option<(f32, Vec3, u8)> = None;
+        closest_hit_solid_bvh(
+            &self.static_nodes,
+            &self.static_tris,
+            active_mask,
+            origin,
+            dir,
+            inv_dir,
+            &mut best_t,
+            &mut best_hit,
+        );
+        best_hit
+    }
 }
 
 #[inline]
 fn rt_tri_to_gpu(t: &RtTri) -> GpuTri {
     let color_packed =
         (t.color.r as u32) | ((t.color.g as u32) << 8) | ((t.color.b as u32) << 16);
-    let flags = (t.material as u32) | ((t.double_sided as u32) << 8);
+    let mask_hi = ((t.mask >> 32) as u32) & 0x007F_FFFF;
+    let flags = (t.material as u32) | ((t.double_sided as u32) << 8) | (mask_hi << 9);
     GpuTri {
         v0: t.v0.to_array(),
         emissive: t.emissive,
@@ -467,12 +1265,12 @@ fn rt_tri_to_gpu(t: &RtTri) -> GpuTri {
         e2: t.e2.to_array(),
         flags,
         normal: t.normal.to_array(),
-        mask: t.mask,
+        mask: t.mask as u32,
     }
 }
 
 #[inline]
-fn convert_tri(tri: &Triangle3D, mask: u32) -> Option<(RtTri, Vec3, Vec3, Vec3)> {
+fn convert_tri(tri: &Triangle3D, mask: u64) -> Option<(RtTri, Vec3, Vec3, Vec3)> {
     let v0 = tri.v[0];
     let v1 = tri.v[1];
     let v2 = tri.v[2];
@@ -895,7 +1693,7 @@ fn intersect_aabb(origin: Vec3, inv_dir: Vec3, min: [f32; 3], max: [f32; 3], t_m
 fn any_hit_bvh(
     nodes: &[BvhNode],
     tris: &[RtTri],
-    active_mask: u32,
+    active_mask: u64,
     origin: Vec3,
     dir: Vec3,
     inv_dir: Vec3,
@@ -956,7 +1754,7 @@ fn any_hit_bvh(
 fn closest_hit_bvh(
     nodes: &[BvhNode],
     tris: &[RtTri],
-    active_mask: u32,
+    active_mask: u64,
     origin: Vec3,
     dir: Vec3,
     inv_dir: Vec3,
@@ -1011,6 +1809,117 @@ fn closest_hit_bvh(
             match (tl.is_finite(), tr.is_finite()) {
                 (true, true) => {
                     // Push farther child first so nearer child is popped first
+                    if tl < tr {
+                        if sp < TRAVERSAL_STACK_CAP {
+                            stack[sp] = (right, tr);
+                            sp += 1;
+                        }
+                        if sp < TRAVERSAL_STACK_CAP {
+                            stack[sp] = (left, tl);
+                            sp += 1;
+                        }
+                    } else {
+                        if sp < TRAVERSAL_STACK_CAP {
+                            stack[sp] = (left, tl);
+                            sp += 1;
+                        }
+                        if sp < TRAVERSAL_STACK_CAP {
+                            stack[sp] = (right, tr);
+                            sp += 1;
+                        }
+                    }
+                }
+                (true, false) => {
+                    if sp < TRAVERSAL_STACK_CAP {
+                        stack[sp] = (left, tl);
+                        sp += 1;
+                    }
+                }
+                (false, true) => {
+                    if sp < TRAVERSAL_STACK_CAP {
+                        stack[sp] = (right, tr);
+                        sp += 1;
+                    }
+                }
+                (false, false) => {}
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn closest_hit_solid_bvh(
+    nodes: &[BvhNode],
+    tris: &[RtTri],
+    active_mask: u64,
+    origin: Vec3,
+    dir: Vec3,
+    inv_dir: Vec3,
+    best_t: &mut f32,
+    best_hit: &mut Option<(f32, Vec3, u8)>,
+) {
+    let root = &nodes[0];
+    let root_t = intersect_aabb(origin, inv_dir, root.aabb_min, root.aabb_max, *best_t);
+    if !root_t.is_finite() {
+        return;
+    }
+
+    let mut stack = [(0u32, 0.0f32); TRAVERSAL_STACK_CAP];
+    stack[0] = (0, root_t);
+    let mut sp = 1usize;
+
+    while sp > 0 {
+        sp -= 1;
+        let (node_idx, box_t) = stack[sp];
+        if box_t >= *best_t {
+            continue;
+        }
+        let node = &nodes[node_idx as usize];
+        if node.count > 0 {
+            let start = node.left_or_first as usize;
+            let end = start + node.count as usize;
+            for tri in &tris[start..end] {
+                if (tri.mask & active_mask) == 0 {
+                    continue;
+                }
+                if tri.material == MAT_FOG_GATE
+                    || tri.material == MAT_WEAPON_TRAIL
+                    || tri.material == MAT_WATER
+                {
+                    continue;
+                }
+                let pvec = dir.cross(tri.e2);
+                let det = tri.e1.dot(pvec);
+                if det.abs() < 1e-7 {
+                    continue;
+                }
+                let inv_det = 1.0 / det;
+                let tvec = origin - tri.v0;
+                let u = tvec.dot(pvec) * inv_det;
+                if !(0.0..=1.0).contains(&u) {
+                    continue;
+                }
+                let qvec = tvec.cross(tri.e1);
+                let v = dir.dot(qvec) * inv_det;
+                if v < 0.0 || u + v > 1.0 {
+                    continue;
+                }
+                let t = tri.e2.dot(qvec) * inv_det;
+                if t > T_MIN && t < *best_t {
+                    *best_t = t;
+                    let normal = if det < 0.0 { -tri.normal } else { tri.normal };
+                    *best_hit = Some((t, normal, tri.material));
+                }
+            }
+        } else {
+            let left = node.left_or_first;
+            let right = left + 1;
+            let ln = &nodes[left as usize];
+            let rn = &nodes[right as usize];
+            let tl = intersect_aabb(origin, inv_dir, ln.aabb_min, ln.aabb_max, *best_t);
+            let tr = intersect_aabb(origin, inv_dir, rn.aabb_min, rn.aabb_max, *best_t);
+            match (tl.is_finite(), tr.is_finite()) {
+                (true, true) => {
                     if tl < tr {
                         if sp < TRAVERSAL_STACK_CAP {
                             stack[sp] = (right, tr);
@@ -1135,6 +2044,34 @@ mod tests {
                 double_sided,
             },
         ]
+    }
+
+    #[test]
+    fn lopsided_soups_stay_within_the_gpu_stack_and_hittable() {
+        // Exponential spacing makes the binned SAH peel a few quads per level (a lopsided,
+        // deep tree): it must stay within the GPU traversal stack and lose nothing.
+        let place = |i: usize| {
+            let x = 1.22f32.powi(i as i32);
+            (x, 0.1 + x * 0.01)
+        };
+        let mut src = Vec::new();
+        for i in 0..90 {
+            let (x, half) = place(i);
+            for t in make_quad_tris(Vec3::new(x, 0.0, -5.0), half, Rgb::STONE, MAT_STONE, true) {
+                src.push(RtSourceTri { tri: t, mask: 1 });
+            }
+        }
+        let scene = RtScene::build_static(&src);
+        let (depth, _) = scene.max_bvh_depths();
+        assert!((12..=MAX_BLAS_LEVELS).contains(&depth), "depth {depth}");
+        for i in 0..90 {
+            // Probe inside one triangle (not on the shared diagonal).
+            let (x, half) = place(i);
+            let o = Vec3::new(x + half * 0.3, -half * 0.2, 0.0);
+            let hit = scene.closest_hit(o, Vec3::NEG_Z, 20.0);
+            assert!(hit.is_some_and(|h| (h.t - 5.0).abs() < 1e-2), "quad {i} lost");
+            assert!(scene.any_hit(o, Vec3::NEG_Z, 20.0));
+        }
     }
 
     #[test]
@@ -1424,9 +2361,30 @@ mod tests {
             mode: RtMode::Full,
             quality: RtQuality::High,
             threads: 4,
+            ascii_style: AsciiStyle::InkCrosshatch,
         };
         let json = serde_json::to_string(&cfg).unwrap();
         let back: RtConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(cfg, back);
+    }
+
+    #[test]
+    fn all_14_ascii_styles_and_7_resolution_presets_are_valid_and_ordered() {
+        assert_eq!(AsciiStyle::ALL.len(), 14);
+        for (i, &s) in AsciiStyle::ALL.iter().enumerate() {
+            assert_eq!(s.as_u32(), i as u32);
+            assert!(!s.label().is_empty() && s.label().is_ascii());
+            assert!(!s.description().is_empty() && s.description().is_ascii());
+        }
+        assert_eq!(RESOLUTION_PRESETS.len(), 7);
+        for i in 1..RESOLUTION_PRESETS.len() {
+            assert!(
+                RESOLUTION_PRESETS[i].0 < RESOLUTION_PRESETS[i - 1].0
+                    && RESOLUTION_PRESETS[i].1 < RESOLUTION_PRESETS[i - 1].1,
+                "Higher resolution levels must strictly shrink cell size for finer detail"
+            );
+        }
+        assert_eq!(resolution_cell_px(DEFAULT_RESOLUTION_LEVEL), (8, 16));
+        assert_eq!(resolution_cell_px(6), (4, 8));
     }
 }

@@ -23,6 +23,7 @@ struct CliOptions {
     dump_state: bool,
     reset_save: bool,
     terminal: bool,
+    legacy_world: bool,
     cpu: bool,
     gpu: bool,
     script: Option<PathBuf>,
@@ -41,6 +42,7 @@ impl Default for CliOptions {
             dump_state: false,
             reset_save: false,
             terminal: false,
+            legacy_world: false,
             cpu: false,
             gpu: false,
             script: None,
@@ -63,6 +65,9 @@ fn parse_args(args: &[String]) -> Result<CliOptions, String> {
             "--headless" => opts.headless = true,
             "--dump-state" => opts.dump_state = true,
             "--reset-save" => opts.reset_save = true,
+            "--open-world" => ash_and_iron::game::open_world::START_IN_OPEN_WORLD
+                .store(true, std::sync::atomic::Ordering::Relaxed),
+            "--legacy-world" => opts.legacy_world = true,
             "--terminal" => opts.terminal = true,
             "--cpu" => opts.cpu = true,
             "--gpu" => opts.gpu = true,
@@ -145,6 +150,8 @@ Usage: ash-and-iron [OPTIONS]\n\
   --script <path>        Execute JSON input script\n\
   --dump-state           Print final JSON game state to stdout\n\
   --reset-save           Reset save file to clean defaults\n\
+  --open-world           New game (and --bench) starts on the Pantheon summit\n\
+  --legacy-world         Play the old 32-zone realm instead of the open world\n\
 \n\
 Controls (Gamepad / Keyboard):\n\
   Left Stick / WASD      Move 3D character\n\
@@ -178,6 +185,11 @@ fn main() -> ExitCode {
     if opts.help {
         print_help();
         return ExitCode::SUCCESS;
+    }
+    // A plain `cargo run` plays the current game: the open world. Benches and scripted
+    // headless runs keep their historical default (the legacy realm) unless asked.
+    if !opts.legacy_world && !opts.bench && !opts.headless && opts.script.is_none() {
+        ash_and_iron::game::open_world::START_IN_OPEN_WORLD.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     let save_path = resolve_save_path();
@@ -280,6 +292,7 @@ fn run_interactive_terminal(opts: CliOptions, save_path: PathBuf) -> std::io::Re
         });
         match GpuRayTracer::new(&instance, None, None, &state.rt_scene, term.width, term.height) {
             Ok((gpu, _)) => {
+                state.configure_gpu_stream_budget(gpu.static_pool_budget());
                 state.gpu_adapter_label = Some(format!(
                     "{} [{}]",
                     gpu.adapter_info.name, gpu.adapter_info.backend

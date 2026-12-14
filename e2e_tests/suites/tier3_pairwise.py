@@ -200,7 +200,11 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
                 {"action": "NavigateToZone", "zone": "WindsweptGraveyard"},
                 {"action": "ApproachLandmark", "target": "HollowHusk"},
                 {"action": "Press", "button": "RT"},
-                {"action": "Wait", "duration_ms": 600},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
                 {"action": "Press", "button": "RT"},
                 {"action": "NavigateToZone", "zone": "AshenSanctuary"},
                 {"action": "ApproachLandmark", "target": "SanctuaryTomb"},
@@ -256,7 +260,15 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
                 {"action": "ApproachLandmark", "target": "ShadowStalker"},
                 {"action": "Press", "button": "R3"},
                 {"action": "Press", "button": "RT"},
-                {"action": "Wait", "duration_ms": 600},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
+                {"action": "Press", "button": "RT"},
+                {"action": "Wait", "duration_ms": 900},
                 {"action": "Press", "button": "RT"},
             ],
             reset_save=True,
@@ -421,7 +433,7 @@ class TestTier3PairwiseCombinations(AshAndIronTestCase):
             ],
             reset_save=False,
         )
-        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 7)
+        self.assertEqual(st["world"]["discovered_tombs"], [True] + [False] * 15)
         self.assertEqual(st["world"]["tomb_warp_result"], "RejectedUndiscovered")
 
     def test_t3_18_f7_f12_f10_ashen_vial_and_guard_on_ossuary_span(self) -> None:

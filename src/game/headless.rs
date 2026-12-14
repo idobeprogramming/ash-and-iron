@@ -89,13 +89,23 @@ pub fn run_bench(
         state.time += 1.0 / 60.0;
         let angle = (f as f32) * 0.03;
         state.camera.yaw = angle.sin() * 0.35;
-        state.camera.update(
+        let active_mask = crate::game::world3d::World3D::compute_rt_mask_with_rooms(
+            &state.unlocked_shortcuts,
+            &state.defeated_bosses,
+            &state.destroyed_walls,
+            &state.unlocked_tavern_rooms,
+        );
+        state.camera.update_with_rt(
             1.0 / 60.0,
             Vec2::ZERO,
             state.player.pos,
             None,
             &state.world,
             &state.unlocked_shortcuts,
+            &state.defeated_bosses,
+            &state.destroyed_walls,
+            Some(&state.rt_scene),
+            active_mask,
             state.time,
         );
         let stats = state.render_3d(&mut term);
@@ -160,8 +170,10 @@ pub fn run_bench_gpu(
 ) -> Result<String, String> {
     use crate::engine::gpu_rt::GpuRayTracer;
 
-    let cols = 120usize;
-    let rows = 40usize;
+    // ASH_BENCH_COLS / ASH_BENCH_ROWS: scene grid size (default 120x40).
+    let env_dim = |k: &str, d: usize| std::env::var(k).ok().and_then(|v| v.parse().ok()).filter(|&v: &usize| v >= 16 && v <= 2048).unwrap_or(d);
+    let cols = env_dim("ASH_BENCH_COLS", 120);
+    let rows = env_dim("ASH_BENCH_ROWS", 40);
     let mut state = GameState::new(
         Some(resolve_save_path()),
         Some(rt_mode),
@@ -170,21 +182,34 @@ pub fn run_bench_gpu(
         rows,
     );
     state.app_state = AppState::Playing;
-    state.player.pos = ZoneId::AshenSanctuary.spawn_pos();
-    state.player.zone = ZoneId::AshenSanctuary;
+    // `--open-world` keeps the Pantheon summit spawn chosen by `GameState::new`.
+    if !crate::game::open_world::start_in_open_world() {
+        state.player.pos = ZoneId::AshenSanctuary.spawn_pos();
+        state.player.zone = ZoneId::AshenSanctuary;
+    }
     state.camera.yaw = 0.0;
     state.camera.pitch = 0.16;
+    // ASH_BENCH_POS=x,y,z: put the player (and camera) somewhere else in the open world.
+    if let Some(p) = std::env::var("ASH_BENCH_POS").ok().and_then(|v| {
+        let c: Vec<f32> = v.split(',').filter_map(|t| t.trim().parse().ok()).collect();
+        (c.len() == 3).then(|| Vec3::new(c[0], c[1], c[2]))
+    }) {
+        state.player.pos = p;
+        state.camera.pos = p + Vec3::new(0.0, 2.0, 4.0);
+    }
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
         ..Default::default()
     });
     let (mut gpu, _) = GpuRayTracer::new(&instance, None, None, &state.rt_scene, cols, rows)?;
+    let pool_budget = gpu.static_pool_budget();
+    state.configure_gpu_stream_budget(pool_budget);
 
     let mut out = CombatOutcomes::default();
     detonate_flashbang(
         state.player.pos + Vec3::new(0.0, 0.2, 5.0),
-        ZoneId::AshenSanctuary,
+        state.player.zone,
         &mut state.flashbangs,
         &mut state.enemies,
         &mut state.particles,
@@ -197,6 +222,7 @@ pub fn run_bench_gpu(
     let mut total_refl = 0u64;
     let mut total_ao = 0u64;
     let mut total_rt_ms = 0.0f64;
+    let mut pass_ms: Vec<(&'static str, f64)> = Vec::new();
 
     let min_frame_dur = if max_fps > 0 {
         Some(Duration::from_secs_f64(1.0 / max_fps as f64))
@@ -204,19 +230,31 @@ pub fn run_bench_gpu(
         None
     };
 
+    // ASH_BENCH_YAW=<radians>: base camera heading (inspect other views with ASH_BENCH_DUMP).
+    let bench_yaw: f32 = std::env::var("ASH_BENCH_YAW").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     let bench_start = Instant::now();
     for f in 0..frames {
         let f_start = Instant::now();
         state.time += 1.0 / 60.0;
         let angle = (f as f32) * 0.03;
-        state.camera.yaw = angle.sin() * 0.35;
-        state.camera.update(
+        state.camera.yaw = bench_yaw + angle.sin() * 0.35;
+        let active_mask = crate::game::world3d::World3D::compute_rt_mask_with_rooms(
+            &state.unlocked_shortcuts,
+            &state.defeated_bosses,
+            &state.destroyed_walls,
+            &state.unlocked_tavern_rooms,
+        );
+        state.camera.update_with_rt(
             1.0 / 60.0,
             Vec2::ZERO,
             state.player.pos,
             None,
             &state.world,
             &state.unlocked_shortcuts,
+            &state.defeated_bosses,
+            &state.destroyed_walls,
+            Some(&state.rt_scene),
+            active_mask,
             state.time,
         );
         let env = state.prepare_gpu_frame(cols, rows);
@@ -235,6 +273,13 @@ pub fn run_bench_gpu(
         total_refl += stats.reflection_rays;
         total_ao += stats.ao_rays;
         total_rt_ms += stats.rt_ms as f64;
+        for &(l, ms) in &gpu.last_pass_ms {
+            if let Some(e) = pass_ms.iter_mut().find(|e| e.0 == l) {
+                e.1 += ms as f64;
+            } else {
+                pass_ms.push((l, ms as f64));
+            }
+        }
 
         if let Some(target_dur) = min_frame_dur {
             let spent = f_start.elapsed();
@@ -242,6 +287,20 @@ pub fn run_bench_gpu(
                 std::thread::sleep(target_dur - spent);
             }
         }
+    }
+
+    // ASH_BENCH_DUMP=<file>: last GPU frame as `ch r g b` (fg) + bg per cell, for inspection.
+    if let Ok(path) = std::env::var("ASH_BENCH_DUMP") {
+        let mut txt = format!("{} {}
+", term.width, term.height);
+        for c in &term.back {
+            txt.push_str(&format!(
+                "{} {} {} {} {} {} {}
+",
+                c.ch as u32, c.fg.r, c.fg.g, c.fg.b, c.bg.r, c.bg.g, c.bg.b
+            ));
+        }
+        let _ = std::fs::write(path, txt);
     }
 
     let elapsed_s = bench_start.elapsed().as_secs_f64().max(1e-6);
@@ -265,6 +324,13 @@ pub fn run_bench_gpu(
 
     let payload = json!({
         "gpu_adapter": format!("{} [{}]", gpu.adapter_info.name, gpu.adapter_info.backend),
+        "gpu_vram_mb": pool_budget.vram_bytes.map(|v| v / (1 << 20)),
+        "world_pool_budget_mb": pool_budget.budget_bytes / (1 << 20),
+        "world_pool_max_tris": pool_budget.max_tris,
+        "stream_worker_threads": state.streamer.stats().worker_threads,
+        "stream_ram_cache_mb": state.stream_cache_budget / (1 << 20),
+        "render_distance_m": state.render_distance(),
+        "resident_static_tris": state.streamer.stats().resident_tris,
         "rt_mode": rt_mode_str,
         "rt_quality": rt_qual_str,
         "frames": frames,
@@ -276,6 +342,9 @@ pub fn run_bench_gpu(
         "reflection_rays": total_refl,
         "ao_rays": total_ao,
         "flashbang_active": !state.flashbangs.is_empty(),
+        "lights": state.lights_scratch.len(),
+        "bvh_depths": state.rt_scene.max_bvh_depths(),
+        "gpu_pass_ms": pass_ms.iter().map(|(l, ms)| (l.to_string(), json!((ms / frames.max(1) as f64 * 1000.0).round() / 1000.0))).collect::<serde_json::Map<String, serde_json::Value>>(),
         "terminal_cols": cols,
         "terminal_rows": rows,
     });
@@ -316,6 +385,19 @@ fn weapon_code_name(id: WeaponId) -> &'static str {
         WeaponId::BurialScythe => "BurialScythe",
         WeaponId::CalderaTwinEdge => "CalderaTwinEdge",
         WeaponId::ThreadedIronCane => "ThreadedIronCane",
+        WeaponId::StormcallerGlaive => "StormcallerGlaive",
+        WeaponId::EmberwyrmFang => "EmberwyrmFang",
+        WeaponId::MirewitchKris => "MirewitchKris",
+        WeaponId::DrownedKingsAnchor => "DrownedKingsAnchor",
+        WeaponId::SunpiercerLongbow => "SunpiercerLongbow",
+        WeaponId::GallowsropeLash => "GallowsropeLash",
+        WeaponId::WidowsCandleblade => "WidowsCandleblade",
+        WeaponId::NightfallKatana => "NightfallKatana",
+        WeaponId::GravewardenHalberd => "GravewardenHalberd",
+        WeaponId::ColossusCleaver => "ColossusCleaver",
+        WeaponId::StormbreakerAxe => "StormbreakerAxe",
+        WeaponId::HollowmereRapier => "HollowmereRapier",
+        WeaponId::PhantomCenser => "PhantomCenser",
     }
 }
 
@@ -669,14 +751,14 @@ pub fn run_headless_script(
 
     let world_json = json!({
         "total_tombs": state.discovered_tombs.len(),
-        "discovered_tombs": state.discovered_tombs,
+        "discovered_tombs": state.discovered_tombs.to_vec(),
         "last_tomb": state.last_tomb,
         "tomb_warp_result": state.tomb_warp_result.as_str(),
-        "unlocked_shortcuts": state.unlocked_shortcuts,
+        "unlocked_shortcuts": state.unlocked_shortcuts.to_vec(),
         "defeated_bosses": state.defeated_bosses,
         "destroyed_walls": state.destroyed_walls,
-        "opened_chests": state.opened_chests,
-        "quest_stages": state.quest_stages,
+        "opened_chests": state.opened_chests.as_slice(),
+        "quest_stages": state.quest_stages.to_vec(),
         "total_chests": crate::game::loot::CHEST_COUNT,
         "total_npcs": crate::game::npcs::NPC_COUNT,
         "boss_active": active_boss.map(|b| b.archetype.code_name()),
